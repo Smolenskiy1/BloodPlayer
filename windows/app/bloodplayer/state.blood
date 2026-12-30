@@ -156,6 +156,7 @@ pub enum Msg {
     YmLogin
     YmLogout
     YmSync
+    DownloadOffline(u32)
     ClearCache
     UpdateCheck
     UpdateInstall
