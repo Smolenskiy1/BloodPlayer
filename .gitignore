@@ -1,0 +1,28 @@
+# Build outputs & archives
+dist/
+build/
+DerivedData/
+*.ipa
+*.app
+*.dSYM
+*.zip
+
+# Xcode user data
+*.xcuserstate
+xcuserdata/
+*.xcworkspace/xcuserdata/
+
+# macOS
+.DS_Store
+
+# Secrets & env
+.env
+*.p8
+*.p12
+*.mobileprovision
+cookies.txt
+
+# Python backend
+__pycache__/
+*.pyc
+.venv/

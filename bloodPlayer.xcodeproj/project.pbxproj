@@ -1,0 +1,398 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 56;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		34EB5AF0EDCF770A7B1D4E84 /* RootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 299D36CBBEC80C91A8DF92E7 /* RootView.swift */; };
+		0527AAF358DF058C23A6C519 /* bloodPlayerApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = ABA9865F4E3B08DFC9A22B32 /* bloodPlayerApp.swift */; };
+		5477B09413492C888CE25C9B /* AudioEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = 823581B08007045BD0970F8F /* AudioEngine.swift */; };
+		8A59E131E0D30A53B8975AB2 /* NowPlayingBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = B7FD34505B3A15A93A071929 /* NowPlayingBridge.swift */; };
+		68EDEA3C5B8DC5A47CCBC8A4 /* SpectrumAnalyzer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 32B8343809D46C64E0A176FA /* SpectrumAnalyzer.swift */; };
+		C3D0EBB61233EB3CD8E912A8 /* AppState.swift in Sources */ = {isa = PBXBuildFile; fileRef = 89931DABE4AF6B586DB22970 /* AppState.swift */; };
+		84001623B67BD8D7F884D763 /* Queue.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5D70B40C442686FA4E804B51 /* Queue.swift */; };
+		CE5FA350EF4654675D3559D8 /* Song.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8D3F22BAC5ECFAB69FCC177D /* Song.swift */; };
+		06033BCA255E3574E0C52E5E /* CoverCache.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2E411E331857F03291C72DA2 /* CoverCache.swift */; };
+		49C19B388AD472F9E200EC0D /* KeychainStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = AF3BF482D0EBBCD46FBA6110 /* KeychainStore.swift */; };
+		C2331E9AD960187413FD94E9 /* LocalLibraryScanner.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1E2AFF77F7228058315FF07 /* LocalLibraryScanner.swift */; };
+		487C9309DE637CC2162276A3 /* LyricsClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 921A35C5FB8262BEBF93CE62 /* LyricsClient.swift */; };
+		ACCEC7500FE0757D2B0E0BD9 /* StatePersistence.swift in Sources */ = {isa = PBXBuildFile; fileRef = 83F127E074277EC4423CE60F /* StatePersistence.swift */; };
+		44482D9E635DA04E3021E0BE /* StreamExtractorClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0581508864568C112A197F6F /* StreamExtractorClient.swift */; };
+		29C138B6727F2B460AEBD9B9 /* YandexMusicClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = A6FFC70EC6094B890C86D9C4 /* YandexMusicClient.swift */; };
+		0635A95FCD6ECEF074E04E24 /* Components.swift in Sources */ = {isa = PBXBuildFile; fileRef = 759B12E6DB30DA70EA5BB492 /* Components.swift */; };
+		9DB9930FEA7C16D5D6697AB7 /* Palette.swift in Sources */ = {isa = PBXBuildFile; fileRef = E204518C89363F41F4E38C6A /* Palette.swift */; };
+		0466F1D354D04558EF3D8DB8 /* EqualizerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2483C97585C78F2E99CB1268 /* EqualizerView.swift */; };
+		3DEFECBB0DB580A3C8956C04 /* FullscreenPlayerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B552165B70C10199EAD35F82 /* FullscreenPlayerView.swift */; };
+		ED46A3B44A56F968EF714B88 /* HomeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7559C26C8CD2F8C8007DFF21 /* HomeView.swift */; };
+		9DED5B436946B3B91D85FEA2 /* LibraryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 48D1F8A640091BE8E9993A37 /* LibraryView.swift */; };
+		13C03122FA18FF501A1AE381 /* LinkImportSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1A6F9450C96D9EF2775EA9A /* LinkImportSheet.swift */; };
+		C2E84667B349FD760220A10B /* MiniPlayerBar.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9A0A3297AC8AAF2916EBDDC /* MiniPlayerBar.swift */; };
+		0F29822D4CE50C0B3E4969B8 /* PlayerStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4F6D351DC182D070A8BB3FAA /* PlayerStore.swift */; };
+		F2F3CE49AEB925A34D8BCB23 /* PlaylistDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 55FB8FB866EDAA8B89774E49 /* PlaylistDetailView.swift */; };
+		767A4A87FF265CB982355DA9 /* SearchView.swift in Sources */ = {isa = PBXBuildFile; fileRef = EFDDD6E66BBFD807B503262D /* SearchView.swift */; };
+		5955B8E12EC8BAC769DE8B89 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4EA5FCC169725443CC71CDE7 /* SettingsView.swift */; };
+		7330ECE55EA4440D4F026B31 /* VisualizerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 870F8309D693956D2743B750 /* VisualizerView.swift */; };
+		F64632309E3311E281520288 /* Shaders.metal in Sources */ = {isa = PBXBuildFile; fileRef = D1A4E1CDFF3CD986492FAEFF /* Shaders.metal */; };
+		E27FC72B6983F74B74F1C555 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 3AA133D5B7461C5A46B55E3D /* Assets.xcassets */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		388E224913FD6458BBB8E3F4 /* bloodPlayer.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = bloodPlayer.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		299D36CBBEC80C91A8DF92E7 /* RootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "RootView.swift"; path = "bloodPlayer/App/RootView.swift"; sourceTree = SOURCE_ROOT; };
+		ABA9865F4E3B08DFC9A22B32 /* bloodPlayerApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "bloodPlayerApp.swift"; path = "bloodPlayer/App/bloodPlayerApp.swift"; sourceTree = SOURCE_ROOT; };
+		823581B08007045BD0970F8F /* AudioEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "AudioEngine.swift"; path = "bloodPlayer/Audio/AudioEngine.swift"; sourceTree = SOURCE_ROOT; };
+		B7FD34505B3A15A93A071929 /* NowPlayingBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "NowPlayingBridge.swift"; path = "bloodPlayer/Audio/NowPlayingBridge.swift"; sourceTree = SOURCE_ROOT; };
+		32B8343809D46C64E0A176FA /* SpectrumAnalyzer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "SpectrumAnalyzer.swift"; path = "bloodPlayer/Audio/SpectrumAnalyzer.swift"; sourceTree = SOURCE_ROOT; };
+		89931DABE4AF6B586DB22970 /* AppState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "AppState.swift"; path = "bloodPlayer/Models/AppState.swift"; sourceTree = SOURCE_ROOT; };
+		5D70B40C442686FA4E804B51 /* Queue.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "Queue.swift"; path = "bloodPlayer/Models/Queue.swift"; sourceTree = SOURCE_ROOT; };
+		8D3F22BAC5ECFAB69FCC177D /* Song.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "Song.swift"; path = "bloodPlayer/Models/Song.swift"; sourceTree = SOURCE_ROOT; };
+		2E411E331857F03291C72DA2 /* CoverCache.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "CoverCache.swift"; path = "bloodPlayer/Services/CoverCache.swift"; sourceTree = SOURCE_ROOT; };
+		AF3BF482D0EBBCD46FBA6110 /* KeychainStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "KeychainStore.swift"; path = "bloodPlayer/Services/KeychainStore.swift"; sourceTree = SOURCE_ROOT; };
+		E1E2AFF77F7228058315FF07 /* LocalLibraryScanner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "LocalLibraryScanner.swift"; path = "bloodPlayer/Services/LocalLibraryScanner.swift"; sourceTree = SOURCE_ROOT; };
+		921A35C5FB8262BEBF93CE62 /* LyricsClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "LyricsClient.swift"; path = "bloodPlayer/Services/LyricsClient.swift"; sourceTree = SOURCE_ROOT; };
+		83F127E074277EC4423CE60F /* StatePersistence.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "StatePersistence.swift"; path = "bloodPlayer/Services/StatePersistence.swift"; sourceTree = SOURCE_ROOT; };
+		0581508864568C112A197F6F /* StreamExtractorClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "StreamExtractorClient.swift"; path = "bloodPlayer/Services/StreamExtractorClient.swift"; sourceTree = SOURCE_ROOT; };
+		A6FFC70EC6094B890C86D9C4 /* YandexMusicClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "YandexMusicClient.swift"; path = "bloodPlayer/Services/YandexMusicClient.swift"; sourceTree = SOURCE_ROOT; };
+		759B12E6DB30DA70EA5BB492 /* Components.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "Components.swift"; path = "bloodPlayer/Theme/Components.swift"; sourceTree = SOURCE_ROOT; };
+		E204518C89363F41F4E38C6A /* Palette.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "Palette.swift"; path = "bloodPlayer/Theme/Palette.swift"; sourceTree = SOURCE_ROOT; };
+		2483C97585C78F2E99CB1268 /* EqualizerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "EqualizerView.swift"; path = "bloodPlayer/Views/EqualizerView.swift"; sourceTree = SOURCE_ROOT; };
+		B552165B70C10199EAD35F82 /* FullscreenPlayerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "FullscreenPlayerView.swift"; path = "bloodPlayer/Views/FullscreenPlayerView.swift"; sourceTree = SOURCE_ROOT; };
+		7559C26C8CD2F8C8007DFF21 /* HomeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "HomeView.swift"; path = "bloodPlayer/Views/HomeView.swift"; sourceTree = SOURCE_ROOT; };
+		48D1F8A640091BE8E9993A37 /* LibraryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "LibraryView.swift"; path = "bloodPlayer/Views/LibraryView.swift"; sourceTree = SOURCE_ROOT; };
+		A1A6F9450C96D9EF2775EA9A /* LinkImportSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "LinkImportSheet.swift"; path = "bloodPlayer/Views/LinkImportSheet.swift"; sourceTree = SOURCE_ROOT; };
+		C9A0A3297AC8AAF2916EBDDC /* MiniPlayerBar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MiniPlayerBar.swift"; path = "bloodPlayer/Views/MiniPlayerBar.swift"; sourceTree = SOURCE_ROOT; };
+		4F6D351DC182D070A8BB3FAA /* PlayerStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "PlayerStore.swift"; path = "bloodPlayer/Views/PlayerStore.swift"; sourceTree = SOURCE_ROOT; };
+		55FB8FB866EDAA8B89774E49 /* PlaylistDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "PlaylistDetailView.swift"; path = "bloodPlayer/Views/PlaylistDetailView.swift"; sourceTree = SOURCE_ROOT; };
+		EFDDD6E66BBFD807B503262D /* SearchView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "SearchView.swift"; path = "bloodPlayer/Views/SearchView.swift"; sourceTree = SOURCE_ROOT; };
+		4EA5FCC169725443CC71CDE7 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "SettingsView.swift"; path = "bloodPlayer/Views/SettingsView.swift"; sourceTree = SOURCE_ROOT; };
+		870F8309D693956D2743B750 /* VisualizerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "VisualizerView.swift"; path = "bloodPlayer/Visualizers/VisualizerView.swift"; sourceTree = SOURCE_ROOT; };
+		D1A4E1CDFF3CD986492FAEFF /* Shaders.metal */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.metal; name = "Shaders.metal"; path = "bloodPlayer/Visualizers/Shaders.metal"; sourceTree = SOURCE_ROOT; };
+		3AA133D5B7461C5A46B55E3D /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; name = "Assets.xcassets"; path = "bloodPlayer/Resources/Assets.xcassets"; sourceTree = SOURCE_ROOT; };
+		1E4D3558E80D36F72F0861C2 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; name = "Info.plist"; path = "bloodPlayer/Resources/Info.plist"; sourceTree = SOURCE_ROOT; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		7D5941E3441F561E13576873 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		3516F2A740746B4E375FCF38 = {
+			isa = PBXGroup;
+			children = (
+				5281CB4FFB796214DB97F6A8 /* bloodPlayer */,
+				C4E1BA22244072B6948DC015 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		C4E1BA22244072B6948DC015 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				388E224913FD6458BBB8E3F4 /* bloodPlayer.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		5281CB4FFB796214DB97F6A8 /* bloodPlayer */ = {
+			isa = PBXGroup;
+			children = (
+				005DBA52B6B03C31FFE5EFB8,
+				300DC743ED21EEC883D1F3EE,
+				406FBE921860275906D21ACF,
+				44ADAB406F44FFB82A13E58A,
+				744AE6ECBBBD62E9E129D3A4,
+				B5DF89E9AF853E64F359A68D,
+				C634B7DBD1B340D3B2DBE855,
+				E7CD1830CAB51B68E5C405FA,
+			);
+			name = "bloodPlayer";
+			sourceTree = "<group>";
+		};
+		E7CD1830CAB51B68E5C405FA /* App */ = {
+			isa = PBXGroup;
+			children = (
+				299D36CBBEC80C91A8DF92E7,
+				ABA9865F4E3B08DFC9A22B32,
+			);
+			name = "App";
+			sourceTree = "<group>";
+		};
+		005DBA52B6B03C31FFE5EFB8 /* Audio */ = {
+			isa = PBXGroup;
+			children = (
+				823581B08007045BD0970F8F,
+				B7FD34505B3A15A93A071929,
+				32B8343809D46C64E0A176FA,
+			);
+			name = "Audio";
+			sourceTree = "<group>";
+		};
+		406FBE921860275906D21ACF /* Models */ = {
+			isa = PBXGroup;
+			children = (
+				89931DABE4AF6B586DB22970,
+				5D70B40C442686FA4E804B51,
+				8D3F22BAC5ECFAB69FCC177D,
+			);
+			name = "Models";
+			sourceTree = "<group>";
+		};
+		44ADAB406F44FFB82A13E58A /* Resources */ = {
+			isa = PBXGroup;
+			children = (
+				3AA133D5B7461C5A46B55E3D,
+				1E4D3558E80D36F72F0861C2,
+			);
+			name = "Resources";
+			sourceTree = "<group>";
+		};
+		300DC743ED21EEC883D1F3EE /* Services */ = {
+			isa = PBXGroup;
+			children = (
+				2E411E331857F03291C72DA2,
+				AF3BF482D0EBBCD46FBA6110,
+				E1E2AFF77F7228058315FF07,
+				921A35C5FB8262BEBF93CE62,
+				83F127E074277EC4423CE60F,
+				0581508864568C112A197F6F,
+				A6FFC70EC6094B890C86D9C4,
+			);
+			name = "Services";
+			sourceTree = "<group>";
+		};
+		C634B7DBD1B340D3B2DBE855 /* Theme */ = {
+			isa = PBXGroup;
+			children = (
+				759B12E6DB30DA70EA5BB492,
+				E204518C89363F41F4E38C6A,
+			);
+			name = "Theme";
+			sourceTree = "<group>";
+		};
+		B5DF89E9AF853E64F359A68D /* Views */ = {
+			isa = PBXGroup;
+			children = (
+				2483C97585C78F2E99CB1268,
+				B552165B70C10199EAD35F82,
+				7559C26C8CD2F8C8007DFF21,
+				48D1F8A640091BE8E9993A37,
+				A1A6F9450C96D9EF2775EA9A,
+				C9A0A3297AC8AAF2916EBDDC,
+				4F6D351DC182D070A8BB3FAA,
+				55FB8FB866EDAA8B89774E49,
+				EFDDD6E66BBFD807B503262D,
+				4EA5FCC169725443CC71CDE7,
+			);
+			name = "Views";
+			sourceTree = "<group>";
+		};
+		744AE6ECBBBD62E9E129D3A4 /* Visualizers */ = {
+			isa = PBXGroup;
+			children = (
+				870F8309D693956D2743B750,
+				D1A4E1CDFF3CD986492FAEFF,
+			);
+			name = "Visualizers";
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		A4D05465C15DA00BFCB3585E /* bloodPlayer */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 7F62D48D3D0E7DA20C867D8D /* Build configuration list for PBXNativeTarget "bloodPlayer" */;
+			buildPhases = (
+				30860C9C14AB6C75B1219B28 /* Sources */,
+				7D5941E3441F561E13576873 /* Frameworks */,
+				F4E8A4C83BA40CF9467F3547 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = bloodPlayer;
+			productName = bloodPlayer;
+			productReference = 388E224913FD6458BBB8E3F4 /* bloodPlayer.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		1781F676DEDF5767F3243DB0 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastUpgradeCheck = 1600;
+			};
+			buildConfigurationList = 14106D35A17AD4574F55E1ED /* Build configuration list for PBXProject "bloodPlayer" */;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = ru;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				ru,
+				Base,
+			);
+			mainGroup = 3516F2A740746B4E375FCF38;
+			productRefGroup = C4E1BA22244072B6948DC015 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				A4D05465C15DA00BFCB3585E /* bloodPlayer */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		F4E8A4C83BA40CF9467F3547 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				E27FC72B6983F74B74F1C555 /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		30860C9C14AB6C75B1219B28 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				34EB5AF0EDCF770A7B1D4E84 /* RootView.swift in Sources */,
+				0527AAF358DF058C23A6C519 /* bloodPlayerApp.swift in Sources */,
+				5477B09413492C888CE25C9B /* AudioEngine.swift in Sources */,
+				8A59E131E0D30A53B8975AB2 /* NowPlayingBridge.swift in Sources */,
+				68EDEA3C5B8DC5A47CCBC8A4 /* SpectrumAnalyzer.swift in Sources */,
+				C3D0EBB61233EB3CD8E912A8 /* AppState.swift in Sources */,
+				84001623B67BD8D7F884D763 /* Queue.swift in Sources */,
+				CE5FA350EF4654675D3559D8 /* Song.swift in Sources */,
+				06033BCA255E3574E0C52E5E /* CoverCache.swift in Sources */,
+				49C19B388AD472F9E200EC0D /* KeychainStore.swift in Sources */,
+				C2331E9AD960187413FD94E9 /* LocalLibraryScanner.swift in Sources */,
+				487C9309DE637CC2162276A3 /* LyricsClient.swift in Sources */,
+				ACCEC7500FE0757D2B0E0BD9 /* StatePersistence.swift in Sources */,
+				44482D9E635DA04E3021E0BE /* StreamExtractorClient.swift in Sources */,
+				29C138B6727F2B460AEBD9B9 /* YandexMusicClient.swift in Sources */,
+				0635A95FCD6ECEF074E04E24 /* Components.swift in Sources */,
+				9DB9930FEA7C16D5D6697AB7 /* Palette.swift in Sources */,
+				0466F1D354D04558EF3D8DB8 /* EqualizerView.swift in Sources */,
+				3DEFECBB0DB580A3C8956C04 /* FullscreenPlayerView.swift in Sources */,
+				ED46A3B44A56F968EF714B88 /* HomeView.swift in Sources */,
+				9DED5B436946B3B91D85FEA2 /* LibraryView.swift in Sources */,
+				13C03122FA18FF501A1AE381 /* LinkImportSheet.swift in Sources */,
+				C2E84667B349FD760220A10B /* MiniPlayerBar.swift in Sources */,
+				0F29822D4CE50C0B3E4969B8 /* PlayerStore.swift in Sources */,
+				F2F3CE49AEB925A34D8BCB23 /* PlaylistDetailView.swift in Sources */,
+				767A4A87FF265CB982355DA9 /* SearchView.swift in Sources */,
+				5955B8E12EC8BAC769DE8B89 /* SettingsView.swift in Sources */,
+				7330ECE55EA4440D4F026B31 /* VisualizerView.swift in Sources */,
+				F64632309E3311E281520288 /* Shaders.metal in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		D8A045AC7ECE0993B1DA2CCD /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				SDKROOT = iphoneos;
+				SWIFT_STRICT_CONCURRENCY = complete;
+				SWIFT_VERSION = 5.10;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ONLY_ACTIVE_ARCH = YES;
+			};
+			name = Debug;
+		};
+		D59C3432DC46498E98046531 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				SDKROOT = iphoneos;
+				SWIFT_STRICT_CONCURRENCY = complete;
+				SWIFT_VERSION = 5.10;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+			};
+			name = Release;
+		};
+		6C5477F5DE27FB09257BC989 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = bloodPlayer/Resources/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MARKETING_VERSION = 1.0.0;
+				PRODUCT_BUNDLE_IDENTIFIER = app.bloodplayer.ios;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_STRICT_CONCURRENCY = complete;
+				SWIFT_VERSION = 5.10;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		665851D7CCEA403CAE3A184E /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = bloodPlayer/Resources/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MARKETING_VERSION = 1.0.0;
+				PRODUCT_BUNDLE_IDENTIFIER = app.bloodplayer.ios;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_STRICT_CONCURRENCY = complete;
+				SWIFT_VERSION = 5.10;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		14106D35A17AD4574F55E1ED /* Build configuration list for PBXProject "bloodPlayer" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				D8A045AC7ECE0993B1DA2CCD /* Debug */,
+				D59C3432DC46498E98046531 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		7F62D48D3D0E7DA20C867D8D /* Build configuration list for PBXNativeTarget "bloodPlayer" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				6C5477F5DE27FB09257BC989 /* Debug */,
+				665851D7CCEA403CAE3A184E /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = 1781F676DEDF5767F3243DB0 /* Project object */;
+}

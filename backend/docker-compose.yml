@@ -1,0 +1,20 @@
+services:
+  blood-backend:
+    build: .
+    container_name: bloodplayer-backend
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      - BLOOD_API_TOKEN=${BLOOD_API_TOKEN:-change-me-strong-token}
+      - STREAM_DIR=/tmp/blood_streams
+      - STREAM_TTL_SECONDS=1800
+      - MAX_DISK_BYTES=2147483648
+      # Optional: uncomment after mounting cookies.txt below
+      # - YTDLP_COOKIES=/app/cookies.txt
+    volumes:
+      - blood_streams:/tmp/blood_streams
+      # - ./cookies.txt:/app/cookies.txt:ro
+
+volumes:
+  blood_streams:
