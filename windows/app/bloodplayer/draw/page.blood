@@ -270,8 +270,22 @@ fn draw_head(mut v: ui.View<Msg>, look: Look, s: State, w: f32, l: List, early: 
             }
             if sort is .Local { pill(mut v, "folder", "Добавить папку", "folder.badge.plus", false, .AddFolder) }
             if l.uri == WAVE && s.ym_enabled && !s.ym_user.is_empty() {
-                pill(mut v, "w_link", "По ссылке", "globe", s.wave_mode == 0, .WaveMode(0))
-                pill(mut v, "w_ym", "Яндекс Музыка", "waveform", s.wave_mode == 1, .WaveMode(1))
+                let w_loc_st = v.style(ui.Style { corners: .Capsule, bg: .Some(if s.wave_mode == 0 { ink(0x2563eb) } else { white(0.09) }), hover_bg: .Some(if s.wave_mode == 0 { ink(0x3b82f6) } else { white(0.15) }) })
+                v.row("w_link", ui.Box { w: .Hug, h: px(36.0), gap: 8.0, align: .Center, pad: ui.Insets.xy(16.0, 0.0), style: w_loc_st }) { v =>
+                    v.on_click(.WaveMode(0))
+                    symbol(mut v, s.way(), "i", "waveform", 16.0, 13.0, 2, ink(if s.wave_mode == 0 { 0xffffff } else { 0x60a5fa }))
+                    v.text("t", "Локальная", v.style(type_of(14.5, HALF, if s.wave_mode == 0 { 0xffffff } else { TEXT })))
+                }
+                let w_ym_st = v.style(if s.wave_mode == 1 {
+                    ui.Style { corners: .Capsule, gradient: .Some(ui.Gradient { from: ink(0xe52d27), to: ink(0xff9800), vertical: false }) }
+                } else {
+                    ui.Style { corners: .Capsule, bg: .Some(white(0.09)), hover_bg: .Some(white(0.15)) }
+                })
+                v.row("w_ym", ui.Box { w: .Hug, h: px(36.0), gap: 8.0, align: .Center, pad: ui.Insets.xy(16.0, 0.0), style: w_ym_st }) { v =>
+                    v.on_click(.WaveMode(1))
+                    symbol(mut v, s.way(), "i", "waveform", 16.0, 13.0, 2, ink(if s.wave_mode == 1 { 0xffffff } else { 0xff9800 }))
+                    v.text("t", "Я.Музыка", v.style(type_of(14.5, HALF, if s.wave_mode == 1 { 0xffffff } else { TEXT })))
+                }
             }
             icon(mut v, s.way(), "more", "ellipsis", "Ещё", 40.0, 18.0, DIM, .RightClick { on: .Card(l.uri.clone()), x: s.side_w() + 180.0, y: up + 56.0 - s.off() })
             v.space()
@@ -401,6 +415,9 @@ fn draw_song(mut v: ui.View<Msg>, look: Look, s: State, i: u64, w: f32) {
                 v.row("b", ui.Box { gap: 6.0, align: .Center }) { v =>
                     if song.explicit {
                         v.col("e", ui.Box { w: px(16.0), h: px(16.0), align: .Center, justify: .Center, style: v.style(ui.Style { radius: 3.0, bg: .Some(white(if dead { 0.08 } else { 0.18 })) }) }) { v => v.text("e", "E", v.style(ui.Style { color: .Some(ink(DIM)), font: ui.Font.aligned(10.0, BOLD, .Center) })) }
+                    }
+                    if song.lossless || song.uri.lower().ends_with(".flac") {
+                        v.col("fl", ui.Box { w: px(34.0), h: px(16.0), align: .Center, justify: .Center, style: v.style(ui.Style { radius: 3.0, bg: .Some(ink(0x1f6f43, if dead { 0.35 } else { 0.72 })) }) }) { v => v.text("fl", "FLAC", v.style(ui.Style { color: .Some(ink(0xd8ffe6)), font: ui.Font.aligned(9.0, BOLD, .Center) })) }
                     }
                     // While the page rolls a row stays one line of text.
                     if !s.rolling && !dead { artists(mut v, "a", song, type_of(14.0, REGULAR, DIM), 0.0) } else { line(mut v, "a", if dead { song.blocked } else { song.by }, .Fill, type_of(14.0, REGULAR, if dead { FAINT } else { DIM })) }

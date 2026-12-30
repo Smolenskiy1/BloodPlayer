@@ -160,7 +160,13 @@ priv fn window_loop(
     let ym_wave_autoplay: bool = false
     let ym_wave_seen: Set<str> = Set.new()
     let lrc_tried_for: u32 = 0
-    if s.queue.from == WAVE && s.queue.context.any({ n => let u = s.lib.songs.get(n).uri; u.starts_with("ym:") || (u.contains("ym_") && u.ends_with(".mp3")) }) {
+    WinWindow.ym_set_anticensor(if s.ym_anti_censor { 1 } else { 0 })
+    let cb = WinWindow.cache_size(0)
+    if cb > 0 { s.cache_bytes = cb.to_u64() }
+    let ob = WinWindow.cache_size(1)
+    if ob > 0 { s.offline_bytes = ob.to_u64() }
+    if !mode.quiet { WinWindow.update_check(0) }
+    if s.queue.from == WAVE && s.queue.context.any({ n => let u = s.lib.songs.get(n).uri; u.starts_with("ym:") || (u.contains("ym_") && (u.ends_with(".mp3") || u.ends_with(".flac") || u.ends_with(".m4a"))) }) {
         s.wave_mode = 1
         s.filter = ""
         s.filtering = false
@@ -327,12 +333,9 @@ priv fn window_loop(
                 } else if value == 2.0 {
                     s.dialog = .Some(.YtDlpMissing { url: yt_pending_url.clone(), save: yt_pending_save })
                 } else {
-                    if s.queue.from == WAVE && s.queue.peek(false) is .Some(_) {
-                        s.say("Трек недоступен — пропускаю…", .Grave, mut cmds)
-                        s.skip(false, mut cmds)
-                    } else {
-                        s.say("Не удалось получить аудиопоток", .Grave, mut cmds)
-                    }
+                    s.play.loading = false
+                    s.play.on = false
+                    s.say("Трек недоступен (проверьте сеть)", .Grave, mut cmds)
                 }
                 changed = true
             } else if what == 44 {
@@ -453,7 +456,9 @@ priv fn window_loop(
                             let title = c[1].trim()
                             let by = c[2].trim()
                             let ms = std.num.parse_u64(c[3].trim()) ?? 0
-                            let idx = s.lib.songs.put(Song { uri: "ym:$id", name: title, by, ms })
+                            let ex = c.len() >= 6 && c[5].trim() == "1"
+                            let ll = c.len() >= 7 && c[6].trim() == "1"
+                            let idx = s.lib.songs.put(Song { uri: "ym:$id", name: title, by, ms, explicit: ex, lossless: ll })
                             lrows.push(Row { mark: "yml:$id", song: idx })
                         }
                         s.lib.fresh(List { uri: YM_LIKED, name: "Мне нравится (Яндекс)", about: "Яндекс Музыка", cover: YM_LIKED, rows: lrows.clone(), total: lrows.len(), can_edit: false })
@@ -514,7 +519,9 @@ priv fn window_loop(
                             let title = c[1].trim()
                             let by = c[2].trim()
                             let ms = std.num.parse_u64(c[3].trim()) ?? 0
-                            let idx = s.lib.songs.put(Song { uri: "ym:$id", name: title.clone(), by: by.clone(), ms })
+                            let ex = c.len() >= 6 && c[5].trim() == "1"
+                            let ll = c.len() >= 7 && c[6].trim() == "1"
+                            let idx = s.lib.songs.put(Song { uri: "ym:$id", name: title.clone(), by: by.clone(), ms, explicit: ex, lossless: ll })
                             new_rows.push(Row { mark: "ymc:$id", song: idx })
                             if new_cards.len() < 24 {
                                 new_cards.push(Card { uri: "ym:chart", name: title, by: by.clone(), cover: "ym:$id" })
@@ -561,7 +568,9 @@ priv fn window_loop(
                             let title = c[1].trim()
                             let by = c[2].trim()
                             let ms = std.num.parse_u64(c[3].trim()) ?? 0
-                            let idx = s.lib.songs.put(Song { uri: "ym:$id", name: title, by, ms })
+                            let ex = c.len() >= 6 && c[5].trim() == "1"
+                            let ll = c.len() >= 7 && c[6].trim() == "1"
+                            let idx = s.lib.songs.put(Song { uri: "ym:$id", name: title, by, ms, explicit: ex, lossless: ll })
                             rows.push(Row { mark: "ymp:$kind:$id", song: idx })
                         }
                         let u = "$YM_PL$kind"
@@ -592,7 +601,8 @@ priv fn window_loop(
                 }
                 changed = true
             } else if what == 53 {
-                if value == 0.0 {
+                if value == 0.0 || value == 2.0 {
+                    let is_offline_dl = value == 2.0
                     let b: [u8; 2048] = [0; 2048]
                     loop {
                         let k = WinWindow.ym_result(53, mut b)
@@ -602,8 +612,11 @@ priv fn window_loop(
                         if parts.len() >= 2 {
                             let tid = parts[0].trim()
                             let file_uri = parts[1].trim()
-                            if s.queue.now is .Some(cur) && s.lib.songs.get(cur.song).uri == "ym:$tid" {
+                            let is_ll = parts.len() >= 3 && parts[2].trim() == "1"
+                            let is_ex = parts.len() >= 4 && parts[3].trim() == "1"
+                            if !is_offline_dl && s.queue.now is .Some(cur) && s.lib.songs.get(cur.song).uri == "ym:$tid" {
                                 s.lib.songs.resolve(cur.song, file_uri.clone(), "")
+                                s.lib.songs.mark_quality(cur.song, is_ll, is_ex)
                                 s.ticket += 1
                                 s.playing = s.ticket
                                 s.ready = .None
@@ -612,12 +625,22 @@ priv fn window_loop(
                                 s.stirs += 1
                             } else if s.lib.songs.find("ym:$tid") is .Some(idx) {
                                 s.lib.songs.resolve(idx, file_uri, "")
+                                s.lib.songs.mark_quality(idx, is_ll, is_ex)
                                 s.prepare()
                             }
                         }
                     }
+                    if is_offline_dl {
+                        let cb2 = WinWindow.cache_size(0)
+                        if cb2 >= 0 { s.cache_bytes = cb2.to_u64() }
+                        let ob2 = WinWindow.cache_size(1)
+                        if ob2 >= 0 { s.offline_bytes = ob2.to_u64() }
+                        s.say("Трек сохранён офлайн", .Plain, mut cmds)
+                    }
                 } else {
-                    s.say("Не удалось загрузить трек из Яндекс Музыки", .Grave, mut cmds)
+                    s.play.loading = false
+                    s.play.on = false
+                    s.say("Трек недоступен без сети", .Grave, mut cmds)
                 }
                 changed = true
             } else if what == 54 {
@@ -644,7 +667,9 @@ priv fn window_loop(
                         let title = c[1].trim()
                         let by = c[2].trim()
                         let ms = std.num.parse_u64(c[3].trim()) ?? 0
-                        let idx = s.lib.songs.put(Song { uri: "ym:$id", name: title, by, ms })
+                        let ex = c.len() >= 6 && c[5].trim() == "1"
+                        let ll = c.len() >= 7 && c[6].trim() == "1"
+                        let idx = s.lib.songs.put(Song { uri: "ym:$id", name: title, by, ms, explicit: ex, lossless: ll })
                         if idxs.is_empty() { first_id = id }
                         idxs.push(idx)
                     }
@@ -715,6 +740,55 @@ priv fn window_loop(
                     s.stirs += 1
                     changed = true
                 }
+            } else if what == 56 {
+                s.found.busy = false
+                if value == 0.0 {
+                    let b: [u8; 8192] = [0; 8192]
+                    let k = WinWindow.ym_result(56, mut b)
+                    let payload = std.text.from_utf8_lossy(b[0..k])
+                    let parts = payload.split("\n")
+                    if parts.len() >= 2 && parts[0].trim() == s.query.trim() {
+                        let raw = (try std.sys.Fs.read_text(parts[1].trim())).ok() ?? ""
+                        for ln in raw.split("\n") {
+                            let t = ln.trim()
+                            if t.is_empty() { continue }
+                            let c = t.split("\t")
+                            if c.len() < 4 { continue }
+                            let id = c[0].trim()
+                            let title = c[1].trim()
+                            let by = c[2].trim()
+                            let ms = std.num.parse_u64(c[3].trim()) ?? 0
+                            let ex = c.len() >= 6 && c[5].trim() == "1"
+                            let ll = c.len() >= 7 && c[6].trim() == "1"
+                            let idx = s.lib.songs.put(Song { uri: "ym:$id", name: title, by, ms, explicit: ex, lossless: ll })
+                            if !s.found.songs.contains(idx) { s.found.songs.push(idx) }
+                        }
+                        s.stirs += 1
+                    }
+                }
+                changed = true
+            } else if what == 57 {
+                s.update_checking = false
+                if value == 1.0 {
+                    let b: [u8; 4096] = [0; 4096]
+                    let k = WinWindow.ym_result(57, mut b)
+                    let payload = std.text.from_utf8_lossy(b[0..k]).trim()
+                    let parts = payload.split("\t")
+                    if parts.len() >= 2 {
+                        s.update_ver = parts[0].trim()
+                        s.update_url = parts[1].trim()
+                        s.say("Доступно обновление v${s.update_ver}", .Plain, mut cmds)
+                    }
+                } else if value == 0.0 {
+                    s.update_ver = ""
+                    s.update_url = ""
+                    s.say("У вас установлена последняя версия", .Plain, mut cmds)
+                } else {
+                    s.update_installing = false
+                    s.say("Не удалось проверить обновления", .Grave, mut cmds)
+                }
+                s.stirs += 1
+                changed = true
             } else if what == 43 {
                 if value == 0.0 {
                     s.say("yt-dlp установлен", .Plain, mut cmds)
@@ -852,10 +926,13 @@ priv fn window_loop(
                 }
                 .YtDlpInstall => WinWindow.yt_install()
                 .YmSetToken(tok) => { let _ = WinWindow.ym_set_token(tok) }
+                .YmAntiCensor(on) => WinWindow.ym_set_anticensor(if on { 1 } else { 0 })
                 .YmLogout => WinWindow.ym_logout()
                 .YmSync => WinWindow.ym_sync()
                 .YmPlaylist(kind) => WinWindow.ym_playlist(kind)
                 .YmFetch(id) => WinWindow.ym_fetch(id)
+                .YmDownloadOffline(id) => WinWindow.ym_download_offline(id)
+                .YmSearch(q) => WinWindow.ym_search(q)
                 .YmWave => {
                     WinWindow.yt_cancel()
                     ym_wave_seen.clear()
@@ -864,6 +941,26 @@ priv fn window_loop(
                     WinWindow.ym_wave(0)
                 }
                 .YmLike { id, add } => WinWindow.ym_like(id, if add { 1 } else { 0 })
+                .YmLikePlaylist { owner, kind, add } => WinWindow.ym_like_playlist(owner, kind, if add { 1 } else { 0 })
+                .ClearCache => {
+                    WinWindow.clear_cache()
+                    let cb2 = WinWindow.cache_size(0)
+                    s.cache_bytes = if cb2 > 0 { cb2.to_u64() } else { 0 }
+                    let ob2 = WinWindow.cache_size(1)
+                    s.offline_bytes = if ob2 > 0 { ob2.to_u64() } else { 0 }
+                    s.stirs += 1
+                    changed = true
+                }
+                .RefreshCacheSize => {
+                    let cb2 = WinWindow.cache_size(0)
+                    s.cache_bytes = if cb2 > 0 { cb2.to_u64() } else { 0 }
+                    let ob2 = WinWindow.cache_size(1)
+                    s.offline_bytes = if ob2 > 0 { ob2.to_u64() } else { 0 }
+                    s.stirs += 1
+                    changed = true
+                }
+                .UpdateCheck(manual) => WinWindow.update_check(if manual { 1 } else { 0 })
+                .UpdateInstall(url) => WinWindow.update_install(url)
             }
         }
         l.follow(mut s, look, screen, mode.quiet)

@@ -144,6 +144,7 @@ pub enum Msg {
     AdderTick(str)
     DialogText(str)
     DialogAbout(str)
+    DialogPaste
     DialogOk
     NewList
     NewListOf(Vec<u32>)
@@ -151,9 +152,13 @@ pub enum Msg {
     YouTubeToggle
     YtDlpInstall
     YmToggle
+    YmAntiCensor
     YmLogin
     YmLogout
     YmSync
+    ClearCache
+    UpdateCheck
+    UpdateInstall
     ToggleLocalTree
     WaveMode(u64)
     AddSongs { list: str, songs: Vec<u32> }
@@ -182,7 +187,7 @@ pub enum Msg {
 
 /// What a menu does with the things it was opened on.
 @derive(Copy, Eq)
-pub enum Act { Play, PlayNext, InLine, Like, AddTo, Pin, OpenFolder, ArtistNo(u64), Remove, Album, Artist, Radio, CopyLink, Rename, DeleteList, Follow, PlayMixed, Unline, Reveal, Credits }
+pub enum Act { Play, PlayNext, InLine, Like, DownloadOffline, AddTo, Pin, OpenFolder, ArtistNo(u64), Remove, Album, Artist, Radio, CopyLink, Rename, DeleteList, Follow, PlayMixed, Unline, Reveal, Credits }
 
 pub struct Choice { pub label: str, pub symbol: str = "", pub act: Act, pub keys: str = "", pub line: bool = false, pub grave: bool = false, pub more: bool = false }
 
@@ -447,7 +452,16 @@ pub struct State {
     pub folders: Vec<str> = []
     /// Optional Yandex Music integration module (off by default).
     pub ym_enabled: bool = false
+    pub ym_anti_censor: bool = false
     pub ym_user: str = ""
+    /// Cache & offline storage sizes (bytes), refreshed on Settings open and after downloads/clear.
+    pub cache_bytes: u64 = 0
+    pub offline_bytes: u64 = 0
+    /// GitHub Releases auto-updater state.
+    pub update_ver: str = ""
+    pub update_url: str = ""
+    pub update_checking: bool = false
+    pub update_installing: bool = false
     /// Remembered state for API playlists so deleted/unpinned items don't reset on sync.
     pub ym_hidden: Vec<str> = []
     pub ym_unpinned: Vec<str> = []
@@ -588,4 +602,4 @@ pub enum Order {
 
 /// For macOS.
 @derive(Eq)
-pub enum Wish { Fullscreen, Copy(str), Folder, DragWindow, ZoomWindow, Reveal(str), Say(str), Browse(str), Details, YouTube { url: str, dir: str, save: bool }, YtDlpInstall, YmSetToken(str), YmLogout, YmSync, YmPlaylist(str), YmFetch(str), YmWave, YmLike { id: str, add: bool } }
+pub enum Wish { Fullscreen, Copy(str), PasteDialog, Folder, DragWindow, ZoomWindow, Reveal(str), Say(str), Browse(str), Details, YouTube { url: str, dir: str, save: bool }, YtDlpInstall, YmSetToken(str), YmAntiCensor(bool), YmLogout, YmSync, YmPlaylist(str), YmFetch(str), YmDownloadOffline(str), YmSearch(str), YmWave, YmLike { id: str, add: bool }, YmLikePlaylist { owner: str, kind: str, add: bool }, ClearCache, RefreshCacheSize, UpdateCheck(bool), UpdateInstall(str) }

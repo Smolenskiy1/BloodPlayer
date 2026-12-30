@@ -142,6 +142,8 @@ fn big_field(mut v: ui.View<Msg>, key: str, label: str, value: str, send: (move 
     v.field(key, label, value, ui.FieldSpec { h: px(42.0), style: v.style(ui.Style { radius: 9.0, bg: .Some(white(0.08)), border_w: 0.0, color: .Some(ink(TEXT)), caret_ink: .Some(ink(BRIGHT)), pad: in_field(14.0, 42.0, 15.5), font: ui.Font.sized(15.5, MEDIUM) }) }, send)
     v.on_key(.Enter, ui.Mods {}, .DialogOk)
     v.on_key(.Escape, ui.Mods {}, .Close)
+    v.on_key(ch('v'), ui.Mods { cmd: true }, .DialogPaste)
+    v.on_key(ukey(0x043C), ui.Mods { cmd: true }, .DialogPaste)
 }
 
 fn draw_dialog(mut v: ui.View<Msg>, s: State, d: Dialog) {
@@ -179,10 +181,16 @@ fn draw_dialog(mut v: ui.View<Msg>, s: State, d: Dialog) {
                 .YtDlpMissing { .. } => v.text("a", "Для воспроизведения и скачивания по ссылке нужен yt-dlp. Он установится в ~/Library/Application Support/bloodPlayer/bin.", v.style(type_of(14.5, REGULAR, DIM)))
                 .YmToken { text } => {
                     v.text("a", "Войдите в открывшемся браузере и вставьте токен (или полную ссылку с access_token=...).", v.style(type_of(13.5, REGULAR, DIM)))
-                    big_field(mut v, "name", "Токен или ссылка...", text) { move t => .DialogText(t) }
+                    v.row("urlrow", ui.Box { h: px(42.0), gap: 8.0, align: .Center }) { v =>
+                        big_field(mut v, "name", "Токен или ссылка...", text) { move t => .DialogText(t) }
+                        pill_small(mut v, "paste", "Вставить", .DialogPaste)
+                    }
                 }
                 .YouTube { url, save } => {
-                    big_field(mut v, "name", "https://...", url) { move t => .DialogText(t) }
+                    v.row("urlrow", ui.Box { h: px(42.0), gap: 8.0, align: .Center }) { v =>
+                        big_field(mut v, "name", "https://...", url) { move t => .DialogText(t) }
+                        pill_small(mut v, "paste", "Вставить", .DialogPaste)
+                    }
                     v.row("mode", ui.Box { h: px(36.0), gap: 12.0, align: .Center }) { v =>
                         v.col("w", ui.Box { gap: 1.0 }) { v =>
                             line(mut v, "l", "Скачать и сохранить", .Fill, type_of(14.5, MEDIUM, TEXT))

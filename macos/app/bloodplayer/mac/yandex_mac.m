@@ -1,31 +1,58 @@
-// Optional Yandex Music API client and LRCLIB lyrics fetcher for macOS.
-// Uses native /usr/bin/curl, CommonCrypto (CC_MD5), Foundation, and GCD — zero third-party deps.
+// Optional Yandex Music API client, LRCLIB fast lyrics fetcher, offline cache manager,
+// and GitHub Releases auto-updater for macOS.
+// Uses native /usr/bin/curl, CommonCrypto (MD5 + HMAC-SHA256), Foundation, and GCD — zero third-party deps.
 // OAuth token is stored only in ~/Library/Application Support/bloodPlayer/ym_token.dat (never in state.json or logs).
 #import <Foundation/Foundation.h>
 #import <CommonCrypto/CommonDigest.h>
+#import <CommonCrypto/CommonHMAC.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
+#include <sys/stat.h>
+#include <time.h>
 
 extern void bl_push_event_ext(int32_t what, double value);
 extern void bl_push_thumb_ext(const char *msg, size_t len);
 
-// Event codes (kept distinct from macOS menu/nav codes 40..43):
+#define BLOOD_APP_VERSION "1.0.0"
+#define BLOOD_UPDATE_REPO "Smolenskiy1/BloodPlayer"
+
+// Event codes (kept distinct from macOS menu/nav codes 40..43 and yt-dlp codes 51..56):
 //   61 = YM sync done
 //   62 = YM playlist loaded
-//   63 = YM track MP3 ready
-//   64 = YM My Wave loaded (0.0 fresh, 2.0 append)
+//   63 = YM track audio ready (id\nfile:path\nlossless\nexplicit)
+//   64 = YM My Wave loaded (0.0 fresh, 2.0 append, 1.0 error)
 //   65 = LRCLIB lyrics loaded
+//   66 = YM catalog search loaded (query\ntsv_path)
+//   67 = Auto-update check (1.0 update available, 0.0 up-to-date, -1.0 error)
 
 static NSLock *g_ym_lock = nil;
-static char g_ym_res[8192];
-static size_t g_ym_res_len = 0;
+static char g_ym_sync_res[2048];
+static size_t g_ym_sync_len = 0;
+static char g_ym_pl_res[2048];
+static size_t g_ym_pl_len = 0;
+static char g_ym_wave_res[2048];
+static size_t g_ym_wave_len = 0;
+static char g_ym_lrc_res[2048];
+static size_t g_ym_lrc_len = 0;
+static char g_ym_search_res[2048];
+static size_t g_ym_search_len = 0;
+static char g_ym_upd_res[4096];
+static size_t g_ym_upd_len = 0;
+
+#define YM_TR_Q_CAP 32
+static char g_ym_tr_q[YM_TR_Q_CAP][2048];
+static int g_ym_tr_head = 0, g_ym_tr_tail = 0;
+
 static char g_ym_uid[64];
 static char g_ym_user[256];
 static char g_ym_token[512];
 static char g_ym_wave_last[64];
+static volatile int32_t g_ym_wave_gen = 0;
+static volatile int32_t g_ym_anti_censor = 0;
 static bool g_ym_loaded = false;
 
 static NSLock *ym_lock(void) {
@@ -34,21 +61,54 @@ static NSLock *ym_lock(void) {
     return g_ym_lock;
 }
 
-static void ym_set_res(const char *s, size_t n) {
+static void ym_set_buf(char *dst, size_t *dst_len, size_t cap, const char *s, size_t n) {
     [ym_lock() lock];
-    size_t c = (n < sizeof(g_ym_res) - 1) ? n : sizeof(g_ym_res) - 1;
-    if (c > 0) memcpy(g_ym_res, s, c);
-    g_ym_res[c] = '\0';
-    g_ym_res_len = c;
+    size_t c = (n < cap - 1) ? n : cap - 1;
+    if (c > 0) memcpy(dst, s, c);
+    dst[c] = '\0';
+    *dst_len = c;
     [ym_lock() unlock];
 }
 
-uint64_t bl_ym_result(uint8_t *out, uint64_t cap) {
-    if (!out || cap == 0) return 0;
+static void ym_push_track(const char *s, size_t n) {
     [ym_lock() lock];
-    uint64_t n = (g_ym_res_len < cap) ? (uint64_t)g_ym_res_len : cap;
-    if (n > 0) memcpy(out, g_ym_res, (size_t)n);
-    g_ym_res_len = 0;
+    int next = (g_ym_tr_tail + 1) % YM_TR_Q_CAP;
+    if (next != g_ym_tr_head) {
+        size_t c = (n < sizeof(g_ym_tr_q[0]) - 1) ? n : sizeof(g_ym_tr_q[0]) - 1;
+        if (c > 0) memcpy(g_ym_tr_q[g_ym_tr_tail], s, c);
+        g_ym_tr_q[g_ym_tr_tail][c] = '\0';
+        g_ym_tr_tail = next;
+    }
+    [ym_lock() unlock];
+}
+
+uint64_t bl_ym_result(int32_t what, uint8_t *out, uint64_t cap) {
+    if (!out || cap == 0) return 0;
+    uint64_t n = 0;
+    [ym_lock() lock];
+    if (what == 63) {
+        if (g_ym_tr_head != g_ym_tr_tail) {
+            const char *s = g_ym_tr_q[g_ym_tr_head];
+            size_t len = strlen(s);
+            n = (len < cap) ? (uint64_t)len : cap;
+            if (n > 0) memcpy(out, s, (size_t)n);
+            g_ym_tr_head = (g_ym_tr_head + 1) % YM_TR_Q_CAP;
+        }
+    } else {
+        char *src = NULL;
+        size_t *slen = NULL;
+        if (what == 61) { src = g_ym_sync_res; slen = &g_ym_sync_len; }
+        else if (what == 62) { src = g_ym_pl_res; slen = &g_ym_pl_len; }
+        else if (what == 64) { src = g_ym_wave_res; slen = &g_ym_wave_len; }
+        else if (what == 65) { src = g_ym_lrc_res; slen = &g_ym_lrc_len; }
+        else if (what == 66) { src = g_ym_search_res; slen = &g_ym_search_len; }
+        else if (what == 67) { src = g_ym_upd_res; slen = &g_ym_upd_len; }
+        if (src && slen && *slen > 0) {
+            n = (*slen < cap) ? (uint64_t)*slen : cap;
+            memcpy(out, src, (size_t)n);
+            *slen = 0;
+        }
+    }
     [ym_lock() unlock];
     return n;
 }
@@ -60,9 +120,27 @@ static NSString *ym_support_dir(void) {
     return dir;
 }
 
-static NSString *ym_cache_dir(void) {
+static NSString *ym_offline_dir(void) {
+    NSString *dir = [ym_support_dir() stringByAppendingPathComponent:@"offline"];
+    [[NSFileManager defaultManager] createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+    return dir;
+}
+
+static NSString *ym_lyrics_cache_dir(void) {
+    NSString *dir = [ym_support_dir() stringByAppendingPathComponent:@"lyrics_cache"];
+    [[NSFileManager defaultManager] createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+    return dir;
+}
+
+static NSString *ym_cache_root(void) {
     NSString *home = NSHomeDirectory() ?: @"/tmp";
-    NSString *dir = [home stringByAppendingPathComponent:@"Library/Caches/bloodPlayer/streams"];
+    NSString *dir = [home stringByAppendingPathComponent:@"Library/Caches/bloodPlayer"];
+    [[NSFileManager defaultManager] createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+    return dir;
+}
+
+static NSString *ym_cache_dir(void) {
+    NSString *dir = [ym_cache_root() stringByAppendingPathComponent:@"streams"];
     [[NSFileManager defaultManager] createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
     return dir;
 }
@@ -103,19 +181,46 @@ static void ym_extract_token(const char *raw, size_t len, char *out, size_t cap)
     free(tmp);
 }
 
-static bool ym_curl_to_file(const char *url, const char *auth_tok, const char *post_body, NSString *dst) {
+static uint64_t fnv1a_64(const char *s) {
+    uint64_t h = 14695981039346656037ULL;
+    for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
+        h ^= (uint64_t)(*p);
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+
+static void url_encode_utf8(const char *in, char *out, size_t cap) {
+    static const char hx[] = "0123456789ABCDEF";
+    size_t o = 0;
+    for (size_t i = 0; in[i] && o + 4 < cap; i++) {
+        unsigned char c = (unsigned char)in[i];
+        if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+            c == '-' || c == '_' || c == '.' || c == '~') {
+            out[o++] = (char)c;
+        } else {
+            out[o++] = '%';
+            out[o++] = hx[(c >> 4) & 0xF];
+            out[o++] = hx[c & 0xF];
+        }
+    }
+    out[o] = '\0';
+}
+
+static bool ym_curl_to_file_client(const char *url, const char *auth_tok, const char *client_hdr, const char *post_body, NSString *dst) {
     if (!url || !url[0] || !dst) return false;
     @try {
         NSTask *task = [[NSTask alloc] init];
         task.executableURL = [NSURL fileURLWithPath:@"/usr/bin/curl"];
         NSMutableArray<NSString *> *args = [NSMutableArray arrayWithObjects:
             @"-fsSL", @"--connect-timeout", @"10",
-            @"--max-time", (auth_tok && auth_tok[0]) ? @"30" : @"45", nil];
+            @"--max-time", (auth_tok && auth_tok[0]) ? @"30" : @"60", nil];
         if (auth_tok && auth_tok[0]) {
             [args addObject:@"-H"];
             [args addObject:[NSString stringWithFormat:@"Authorization: OAuth %s", auth_tok]];
             [args addObject:@"-H"];
-            [args addObject:@"X-Yandex-Music-Client: YandexMusicAndroid/24023621"];
+            [args addObject:[NSString stringWithFormat:@"X-Yandex-Music-Client: %s",
+                (client_hdr && client_hdr[0]) ? client_hdr : "YandexMusicAndroid/24023621"]];
         }
         if (post_body && post_body[0]) {
             [args addObject:@"-X"];
@@ -137,9 +242,13 @@ static bool ym_curl_to_file(const char *url, const char *auth_tok, const char *p
     }
 }
 
+static bool ym_curl_to_file(const char *url, const char *auth_tok, const char *post_body, NSString *dst) {
+    return ym_curl_to_file_client(url, auth_tok, NULL, post_body, dst);
+}
+
 static char *ym_read_file_all(NSString *path, size_t *out_len) {
     NSData *data = [NSData dataWithContentsOfFile:path];
-    if (!data || data.length == 0 || data.length > 16 * 1024 * 1024) return NULL;
+    if (!data || data.length == 0 || data.length > 32 * 1024 * 1024) return NULL;
     char *buf = (char *)malloc(data.length + 1);
     if (!buf) return NULL;
     memcpy(buf, data.bytes, data.length);
@@ -151,6 +260,21 @@ static char *ym_read_file_all(NSString *path, size_t *out_len) {
 static bool ym_file_nonempty(NSString *path) {
     NSDictionary *attrs = [[NSFileManager defaultManager] attributesOfItemAtPath:path error:nil];
     return attrs && [attrs fileSize] > 0;
+}
+
+static int64_t ym_dir_size(NSString *dir) {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSDirectoryEnumerator *en = [fm enumeratorAtPath:dir];
+    int64_t total = 0;
+    NSString *rel;
+    while ((rel = [en nextObject])) {
+        NSString *full = [dir stringByAppendingPathComponent:rel];
+        NSDictionary *attrs = [fm attributesOfItemAtPath:full error:nil];
+        if (attrs && [attrs[NSFileType] isEqualToString:NSFileTypeRegular]) {
+            total += (int64_t)[attrs fileSize];
+        }
+    }
+    return total;
 }
 
 static const char *json_str(const char *from, const char *key, char *out, size_t cap) {
@@ -237,6 +361,18 @@ static void md5_hex(const char *data, size_t len, char out_hex[33]) {
 }
 #pragma clang diagnostic pop
 
+static void hmac_sha256_b64(const char *key, const char *msg, char *out, size_t cap) {
+    out[0] = '\0';
+    unsigned char mac[CC_SHA256_DIGEST_LENGTH];
+    CCHmac(kCCHmacAlgSHA256, key, strlen(key), msg, strlen(msg), mac);
+    NSData *d = [NSData dataWithBytes:mac length:sizeof(mac)];
+    NSString *b64 = [d base64EncodedStringWithOptions:0];
+    if (!b64) return;
+    while ([b64 hasSuffix:@"="]) b64 = [b64 substringToIndex:b64.length - 1];
+    const char *u = b64.UTF8String;
+    if (u) { strncpy(out, u, cap - 1); out[cap - 1] = '\0'; }
+}
+
 static void format_cover_url(const char *cover_uri, char *out, size_t cap) {
     out[0] = '\0';
     if (!cover_uri || !cover_uri[0]) return;
@@ -254,7 +390,34 @@ static void format_cover_url(const char *cover_uri, char *out, size_t cap) {
     snprintf(out, cap, "https://%s", tmp);
 }
 
-// Anchors on `"realId"`, which is unique to Track objects (Album objects never have `"realId"`).
+static bool range_has_explicit(const char *start, const char *end) {
+    const char *cw = strstr(start, "\"contentWarning\"");
+    if (cw && cw < end) {
+        char val[64];
+        json_str(cw, "contentWarning", val, sizeof(val));
+        if (strcasecmp(val, "explicit") == 0) return true;
+    }
+    const char *ex = strstr(start, "\"explicit\":true");
+    if (ex && ex < end) return true;
+    const char *ex2 = strstr(start, "\"explicit\": true");
+    if (ex2 && ex2 < end) return true;
+    return false;
+}
+
+static bool range_has_lossless(const char *start, const char *end) {
+    const char *q = strstr(start, "\"availableForOptions\"");
+    if (q && q < end) {
+        const char *l = strstr(q, "\"lossless\"");
+        if (l && l < end) return true;
+        const char *fl = strstr(q, "\"flac\"");
+        if (fl && fl < end) return true;
+    }
+    const char *dt = strstr(start, "\"derivedColors\"");
+    (void)dt;
+    return false;
+}
+
+// Writes `id\ttitle\tartist\tdurationMs\tcoverUrl\texplicit\tlossless\n` lines from JSON tracks array.
 static void write_tracks_tsv(const char *json, FILE *out_tsv) {
     const char *p = json;
     while ((p = strstr(p, "\"realId\"")) != NULL) {
@@ -278,10 +441,13 @@ static void write_tracks_tsv(const char *json, FILE *out_tsv) {
         const char *cv = strstr(p, "\"coverUri\"");
         if (cv && cv < end) json_str(cv, "coverUri", cover, sizeof(cover));
 
+        int is_explicit = range_has_explicit(brace, end) ? 1 : 0;
+        int is_lossless = range_has_lossless(brace, end) ? 1 : 0;
+
         if (id[0] && title[0] && dur[0] && strcmp(dur, "0") != 0) {
             char curl[600];
             format_cover_url(cover, curl, sizeof(curl));
-            fprintf(out_tsv, "%s\t%s\t%s\t%s\t%s\n", id, title, artist, dur, curl);
+            fprintf(out_tsv, "%s\t%s\t%s\t%s\t%s\t%d\t%d\n", id, title, artist, dur, curl, is_explicit, is_lossless);
         }
         p += 8;
     }
@@ -302,7 +468,7 @@ static bool ym_ensure_account(NSString *cacheDir) {
 }
 
 static void ym_spawn_covers(NSString *tsvPath) {
-    NSString *cacheDir = [tsvPath stringByDeletingLastPathComponent];
+    NSString *cacheDir = ym_cache_dir();
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
         @autoreleasepool {
             NSString *raw = [NSString stringWithContentsOfFile:tsvPath encoding:NSUTF8StringEncoding error:nil];
@@ -341,19 +507,232 @@ static void ym_spawn_covers(NSString *tsvPath) {
     });
 }
 
+// Finds an existing local audio file for a YM track ID (checks offline/ first, then streams/).
+static NSString *ym_find_local_track(NSString *tid, int *out_lossless) {
+    NSArray<NSString *> *dirs = @[ym_offline_dir(), ym_cache_dir()];
+    NSArray<NSString *> *exts = @[@"flac", @"m4a", @"mp3"];
+    for (NSString *d in dirs) {
+        for (NSString *ext in exts) {
+            NSString *p = [d stringByAppendingPathComponent:[NSString stringWithFormat:@"ym_%@.%@", tid, ext]];
+            if (ym_file_nonempty(p)) {
+                if (out_lossless) *out_lossless = [ext isEqualToString:@"flac"] ? 1 : 0;
+                return p;
+            }
+        }
+    }
+    return nil;
+}
+
+// Anti-censorship (Level 1): if enabled and track isn't explicit, search for an explicit alternative.
+static NSString *ym_resolve_explicit_id(NSString *tid, NSString *cacheDir, int *out_explicit) {
+    if (!g_ym_anti_censor) return tid;
+    NSString *trTmp = [cacheDir stringByAppendingPathComponent:[NSString stringWithFormat:@"ym_meta_%@.json", tid]];
+    char body[128];
+    snprintf(body, sizeof(body), "track-ids=%s", tid.UTF8String);
+    if (!ym_curl_to_file("https://api.music.yandex.net/tracks", g_ym_token, body, trTmp)) return tid;
+    char *js = ym_read_file_all(trTmp, NULL);
+    [[NSFileManager defaultManager] removeItemAtPath:trTmp error:nil];
+    if (!js) return tid;
+    if (range_has_explicit(js, js + strlen(js))) {
+        if (out_explicit) *out_explicit = 1;
+        free(js);
+        return tid;
+    }
+    char title[256], artist[256];
+    title[0] = artist[0] = '\0';
+    json_str(js, "title", title, sizeof(title));
+    const char *ar = strstr(js, "\"artists\"");
+    if (ar) json_str(ar, "name", artist, sizeof(artist));
+    free(js);
+    if (!title[0]) return tid;
+
+    char query[512], enc[1536], url[2048];
+    snprintf(query, sizeof(query), "%s %s", artist, title);
+    url_encode_utf8(query, enc, sizeof(enc));
+    snprintf(url, sizeof(url), "https://api.music.yandex.net/search?type=track&text=%s&page=0", enc);
+    NSString *srTmp = [cacheDir stringByAppendingPathComponent:[NSString stringWithFormat:@"ym_ac_%@.json", tid]];
+    if (!ym_curl_to_file(url, g_ym_token, NULL, srTmp)) return tid;
+    char *sjs = ym_read_file_all(srTmp, NULL);
+    [[NSFileManager defaultManager] removeItemAtPath:srTmp error:nil];
+    if (!sjs) return tid;
+
+    NSString *found = tid;
+    const char *p = sjs;
+    while ((p = strstr(p, "\"realId\"")) != NULL) {
+        const char *nx = strstr(p + 8, "\"realId\"");
+        const char *end = nx ? nx : (p + strlen(p));
+        const char *obj = (p - sjs > 256) ? (p - 256) : sjs;
+        while (obj > sjs && *obj != '{') obj--;
+        char cand_id[64], cand_title[256];
+        cand_id[0] = cand_title[0] = '\0';
+        json_num(p, "realId", cand_id, sizeof(cand_id));
+        const char *tp = strstr(p, "\"title\"");
+        if (tp && tp < end) json_str(tp, "title", cand_title, sizeof(cand_title));
+        if (cand_id[0] && cand_title[0] && strcasecmp(cand_title, title) == 0 && range_has_explicit(obj, end)) {
+            found = [NSString stringWithUTF8String:cand_id] ?: tid;
+            if (out_explicit) *out_explicit = 1;
+            break;
+        }
+        p += 8;
+    }
+    free(sjs);
+    return found;
+}
+
+// Downloads track audio into `destDir`, preferring lossless FLAC via `/get-file-info` (HMAC-SHA256)
+// and falling back cleanly to 320 kbps MP3 via `/download-info` (MD5).
+static NSString *ym_download_track_to(NSString *tid, NSString *destDir, NSString *cacheDir, int *out_lossless, int *out_explicit) {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *fetchId = ym_resolve_explicit_id(tid, cacheDir, out_explicit);
+    int cachedLossless = 0;
+    NSString *existing = ym_find_local_track(fetchId, &cachedLossless);
+    if (existing) {
+        if ([destDir isEqualToString:ym_offline_dir()] && ![existing hasPrefix:destDir]) {
+            NSString *ext = [existing pathExtension];
+            NSString *target = [destDir stringByAppendingPathComponent:[NSString stringWithFormat:@"ym_%@.%@", tid, ext]];
+            [fm removeItemAtPath:target error:nil];
+            if ([fm copyItemAtPath:existing toPath:target error:nil]) {
+                if (out_lossless) *out_lossless = cachedLossless;
+                return target;
+            }
+        }
+        if (out_lossless) *out_lossless = cachedLossless;
+        return existing;
+    }
+
+    // 1. Try lossless FLAC via /get-file-info (HMAC-SHA256)
+    long long ts = (long long)time(NULL);
+    char sign_raw[256], sign_b64[128], sign_enc[256], fi_url[1024];
+    snprintf(sign_raw, sizeof(sign_raw), "%lld%slosslessflacaacmp3raw", ts, fetchId.UTF8String);
+    hmac_sha256_b64("kzqU4XhfCaY6B6JTHODeq5", sign_raw, sign_b64, sizeof(sign_b64));
+    url_encode_utf8(sign_b64, sign_enc, sizeof(sign_enc));
+    snprintf(fi_url, sizeof(fi_url),
+        "https://api.music.yandex.net/get-file-info?ts=%lld&trackId=%s&quality=lossless&codecs=flac,aac,mp3&transports=raw&sign=%s",
+        ts, fetchId.UTF8String, sign_enc);
+
+    NSString *fiPath = [cacheDir stringByAppendingPathComponent:[NSString stringWithFormat:@"ym_fi_%@.json", tid]];
+    if (ym_curl_to_file_client(fi_url, g_ym_token, "YandexMusicDesktopAppWindows/5.13.2", NULL, fiPath)) {
+        char *fi = ym_read_file_all(fiPath, NULL);
+        [fm removeItemAtPath:fiPath error:nil];
+        if (fi) {
+            char codec[32];
+            char *dl_url = (char *)calloc(1, 4096);
+            if (dl_url) {
+                codec[0] = '\0';
+                json_str(fi, "codec", codec, sizeof(codec));
+                json_str(fi, "url", dl_url, 4096);
+                if (dl_url[0] && strncmp(dl_url, "https://", 8) == 0) {
+                    NSString *ext = @"mp3";
+                    int is_flac = 0;
+                    if (strstr(codec, "flac") != NULL) { ext = @"flac"; is_flac = 1; }
+                    else if (strstr(codec, "aac") != NULL) { ext = @"m4a"; }
+                    NSString *dst = [destDir stringByAppendingPathComponent:[NSString stringWithFormat:@"ym_%@.%@", tid, ext]];
+                    if (ym_curl_to_file(dl_url, NULL, NULL, dst) && ym_file_nonempty(dst)) {
+                        free(dl_url);
+                        free(fi);
+                        if (out_lossless) *out_lossless = is_flac;
+                        return dst;
+                    }
+                    [fm removeItemAtPath:dst error:nil];
+                }
+                free(dl_url);
+            }
+            free(fi);
+        }
+    }
+
+    // 2. Fallback: legacy MD5 MP3 320 kbps via /tracks/<id>/download-info
+    NSString *mp3Path = [destDir stringByAppendingPathComponent:[NSString stringWithFormat:@"ym_%@.mp3", tid]];
+    char url[512];
+    NSString *diPath = [cacheDir stringByAppendingPathComponent:[NSString stringWithFormat:@"ym_di_%@.json", tid]];
+    snprintf(url, sizeof(url), "https://api.music.yandex.net/tracks/%s/download-info", fetchId.UTF8String);
+    if (!ym_curl_to_file(url, g_ym_token, NULL, diPath)) return nil;
+    char *di = ym_read_file_all(diPath, NULL);
+    [fm removeItemAtPath:diPath error:nil];
+    if (!di) return nil;
+
+    char *info_url = (char *)calloc(1, 4096);
+    char *u = (char *)calloc(1, 4096);
+    if (!info_url || !u) { free(info_url); free(u); free(di); return nil; }
+    const char *p = di;
+    int best_br = -1;
+    while ((p = strstr(p, "\"downloadInfoUrl\"")) != NULL) {
+        char br_s[32];
+        const char *nx = json_str(p, "downloadInfoUrl", u, 4096);
+        if (!nx) break;
+        json_num(nx, "bitrateInKbps", br_s, sizeof(br_s));
+        int br = atoi(br_s);
+        if (u[0] && br > best_br) {
+            best_br = br;
+            strncpy(info_url, u, 4095);
+            info_url[4095] = '\0';
+        }
+        p = nx;
+    }
+    free(u);
+    free(di);
+    if (!info_url[0]) { free(info_url); return nil; }
+
+    NSString *xmlPath = [cacheDir stringByAppendingPathComponent:[NSString stringWithFormat:@"ym_xml_%@.xml", tid]];
+    bool got_xml = ym_curl_to_file(info_url, NULL, NULL, xmlPath);
+    free(info_url);
+    if (!got_xml) return nil;
+    char *xml = ym_read_file_all(xmlPath, NULL);
+    [fm removeItemAtPath:xmlPath error:nil];
+    if (!xml) return nil;
+
+    char host[256], ts_s[64], s[256];
+    char *path = (char *)calloc(1, 4096);
+    char *sign_in = (char *)calloc(1, 4096);
+    char *mp3_url = (char *)calloc(1, 4096);
+    bool ok = path && sign_in && mp3_url &&
+              xml_tag(xml, "host", host, sizeof(host)) &&
+              xml_tag(xml, "path", path, 4096) &&
+              xml_tag(xml, "ts", ts_s, sizeof(ts_s)) &&
+              xml_tag(xml, "s", s, sizeof(s));
+    free(xml);
+    if (!ok || !path[0]) { free(path); free(sign_in); free(mp3_url); return nil; }
+    snprintf(sign_in, 4096, "XGRlBW9FXlekgbPrRHuSiA%s%s", (path[0] == '/') ? path + 1 : path, s);
+    char sig[33];
+    md5_hex(sign_in, strlen(sign_in), sig);
+    snprintf(mp3_url, 4096, "https://%s/get-mp3/%s/%s%s", host, sig, ts_s, path);
+    bool got_mp3 = ym_curl_to_file(mp3_url, NULL, NULL, mp3Path);
+    free(path); free(sign_in); free(mp3_url);
+    if (!got_mp3 || !ym_file_nonempty(mp3Path)) {
+        [fm removeItemAtPath:mp3Path error:nil];
+        return nil;
+    }
+    if (out_lossless) *out_lossless = 0;
+    return mp3Path;
+}
+
 static void ym_do_sync(void) {
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         @autoreleasepool {
             ym_load_token();
+            NSString *offlineDir = ym_offline_dir();
             if (!g_ym_token[0]) { bl_push_event_ext(61, 1.0); return; }
             NSString *cacheDir = ym_cache_dir();
-            if (!ym_ensure_account(cacheDir)) { bl_push_event_ext(61, 1.0); return; }
+            if (!ym_ensure_account(cacheDir)) {
+                // Offline fallback: if cached TSVs exist in offlineDir, still report success
+                NSString *likedOffline = [offlineDir stringByAppendingPathComponent:@"ym_liked.tsv"];
+                NSString *plsOffline = [offlineDir stringByAppendingPathComponent:@"ym_playlists.tsv"];
+                if (ym_file_nonempty(likedOffline) || ym_file_nonempty(plsOffline)) {
+                    char res[2048];
+                    int rn = snprintf(res, sizeof(res), "%s\n%s", g_ym_user[0] ? g_ym_user : "Офлайн", offlineDir.UTF8String);
+                    ym_set_buf(g_ym_sync_res, &g_ym_sync_len, sizeof(g_ym_sync_res), res, (rn > 0) ? (size_t)rn : 0);
+                    bl_push_event_ext(61, 0.0);
+                    return;
+                }
+                bl_push_event_ext(61, 1.0);
+                return;
+            }
             NSFileManager *fm = [NSFileManager defaultManager];
 
-            // 1. Playlists list
+            // 1. Playlists list -> persist in offlineDir
             char url[512];
             NSString *tmp = [cacheDir stringByAppendingPathComponent:@"ym_pls.json"];
-            NSString *plTsv = [cacheDir stringByAppendingPathComponent:@"ym_playlists.tsv"];
+            NSString *plTsv = [offlineDir stringByAppendingPathComponent:@"ym_playlists.tsv"];
             snprintf(url, sizeof(url), "https://api.music.yandex.net/users/%s/playlists/list", g_ym_uid);
             if (ym_curl_to_file(url, g_ym_token, NULL, tmp)) {
                 char *js = ym_read_file_all(tmp, NULL);
@@ -379,8 +758,8 @@ static void ym_do_sync(void) {
                 }
             }
 
-            // 2. Liked track IDs -> resolve metadata in batches of 50
-            NSString *likedTsv = [cacheDir stringByAppendingPathComponent:@"ym_liked.tsv"];
+            // 2. Liked track IDs -> resolve ALL tracks in batches of 100 (no 150-track cap!)
+            NSString *likedTsv = [offlineDir stringByAppendingPathComponent:@"ym_liked.tsv"];
             NSString *likesTmp = [cacheDir stringByAppendingPathComponent:@"ym_likes.json"];
             snprintf(url, sizeof(url), "https://api.music.yandex.net/users/%s/likes/tracks", g_ym_uid);
             if (ym_curl_to_file(url, g_ym_token, NULL, likesTmp)) {
@@ -389,7 +768,7 @@ static void ym_do_sync(void) {
                 if (js) {
                     FILE *tf = fopen(likedTsv.UTF8String, "wb");
                     if (tf) {
-                        char body[2048];
+                        char body[4096];
                         int count = 0;
                         int blen = snprintf(body, sizeof(body), "track-ids=");
                         const char *p = js;
@@ -401,7 +780,7 @@ static void ym_do_sync(void) {
                             if (count > 0 && blen < (int)sizeof(body) - 32) body[blen++] = ',';
                             blen += snprintf(body + blen, sizeof(body) - (size_t)blen, "%s", tid);
                             count++;
-                            if (count >= 50) {
+                            if (count >= 100) {
                                 NSString *ttmp = [cacheDir stringByAppendingPathComponent:@"ym_tr.json"];
                                 if (ym_curl_to_file("https://api.music.yandex.net/tracks", g_ym_token, body, ttmp)) {
                                     char *tjs = ym_read_file_all(ttmp, NULL);
@@ -410,7 +789,6 @@ static void ym_do_sync(void) {
                                 }
                                 count = 0;
                                 blen = snprintf(body, sizeof(body), "track-ids=");
-                                if (ftell(tf) > 16384) break;
                             }
                         }
                         if (count > 0) {
@@ -428,7 +806,7 @@ static void ym_do_sync(void) {
             }
 
             // 3. Chart / new releases for Home shelves
-            NSString *newTsv = [cacheDir stringByAppendingPathComponent:@"ym_new.tsv"];
+            NSString *newTsv = [offlineDir stringByAppendingPathComponent:@"ym_new.tsv"];
             NSString *chartTmp = [cacheDir stringByAppendingPathComponent:@"ym_chart.json"];
             if (ym_curl_to_file("https://api.music.yandex.net/landing3/chart", g_ym_token, NULL, chartTmp)) {
                 char *js = ym_read_file_all(chartTmp, NULL);
@@ -441,8 +819,8 @@ static void ym_do_sync(void) {
             }
 
             char res[2048];
-            int rn = snprintf(res, sizeof(res), "%s\n%s", g_ym_user[0] ? g_ym_user : g_ym_uid, cacheDir.UTF8String);
-            ym_set_res(res, (rn > 0) ? (size_t)rn : 0);
+            int rn = snprintf(res, sizeof(res), "%s\n%s", g_ym_user[0] ? g_ym_user : g_ym_uid, offlineDir.UTF8String);
+            ym_set_buf(g_ym_sync_res, &g_ym_sync_len, sizeof(g_ym_sync_res), res, (rn > 0) ? (size_t)rn : 0);
             bl_push_event_ext(61, 0.0);
             ym_spawn_covers(likedTsv);
             ym_spawn_covers(newTsv);
@@ -453,6 +831,10 @@ static void ym_do_sync(void) {
 int32_t bl_ym_has_token(void) {
     ym_load_token();
     return g_ym_token[0] ? 1 : 0;
+}
+
+void bl_ym_set_anticensor(int32_t on) {
+    g_ym_anti_censor = on ? 1 : 0;
 }
 
 int32_t bl_ym_set_token(const uint8_t *raw, uint64_t n) {
@@ -492,31 +874,38 @@ void bl_ym_playlist(const uint8_t *kind, uint64_t n) {
         @autoreleasepool {
             ym_load_token();
             NSString *cacheDir = ym_cache_dir();
-            if (!g_ym_token[0] || !ym_ensure_account(cacheDir)) {
-                bl_push_event_ext(62, 1.0);
-                return;
-            }
-            NSString *tmp = [cacheDir stringByAppendingPathComponent:[NSString stringWithFormat:@"ym_pl_%@.json", kindStr]];
-            NSString *outTsv = [cacheDir stringByAppendingPathComponent:[NSString stringWithFormat:@"ym_pl_%@.tsv", kindStr]];
-            char url[512];
-            snprintf(url, sizeof(url), "https://api.music.yandex.net/users/%s/playlists/%s", g_ym_uid, kindStr.UTF8String);
-            if (ym_curl_to_file(url, g_ym_token, NULL, tmp)) {
-                char *js = ym_read_file_all(tmp, NULL);
-                [[NSFileManager defaultManager] removeItemAtPath:tmp error:nil];
-                if (js) {
-                    char ptitle[512];
-                    json_str(js, "title", ptitle, sizeof(ptitle));
-                    FILE *tf = fopen(outTsv.UTF8String, "wb");
-                    if (tf) { write_tracks_tsv(js, tf); fclose(tf); }
-                    free(js);
-                    char res[2048];
-                    int rn = snprintf(res, sizeof(res), "%s\n%s\n%s",
-                        kindStr.UTF8String, ptitle[0] ? ptitle : "Плейлист", outTsv.UTF8String);
-                    ym_set_res(res, (rn > 0) ? (size_t)rn : 0);
-                    bl_push_event_ext(62, 0.0);
-                    ym_spawn_covers(outTsv);
-                    return;
+            NSString *offlineDir = ym_offline_dir();
+            NSString *outTsv = [offlineDir stringByAppendingPathComponent:[NSString stringWithFormat:@"ym_pl_%@.tsv", kindStr]];
+            if (g_ym_token[0] && ym_ensure_account(cacheDir)) {
+                NSString *tmp = [cacheDir stringByAppendingPathComponent:[NSString stringWithFormat:@"ym_pl_%@.json", kindStr]];
+                char url[512];
+                snprintf(url, sizeof(url), "https://api.music.yandex.net/users/%s/playlists/%s", g_ym_uid, kindStr.UTF8String);
+                if (ym_curl_to_file(url, g_ym_token, NULL, tmp)) {
+                    char *js = ym_read_file_all(tmp, NULL);
+                    [[NSFileManager defaultManager] removeItemAtPath:tmp error:nil];
+                    if (js) {
+                        char ptitle[512];
+                        json_str(js, "title", ptitle, sizeof(ptitle));
+                        FILE *tf = fopen(outTsv.UTF8String, "wb");
+                        if (tf) { write_tracks_tsv(js, tf); fclose(tf); }
+                        free(js);
+                        char res[2048];
+                        int rn = snprintf(res, sizeof(res), "%s\n%s\n%s",
+                            kindStr.UTF8String, ptitle[0] ? ptitle : "Плейлист", outTsv.UTF8String);
+                        ym_set_buf(g_ym_pl_res, &g_ym_pl_len, sizeof(g_ym_pl_res), res, (rn > 0) ? (size_t)rn : 0);
+                        bl_push_event_ext(62, 0.0);
+                        ym_spawn_covers(outTsv);
+                        return;
+                    }
                 }
+            }
+            // Offline fallback: return cached TSV if available
+            if (ym_file_nonempty(outTsv)) {
+                char res[2048];
+                int rn = snprintf(res, sizeof(res), "%s\nПлейлист\n%s", kindStr.UTF8String, outTsv.UTF8String);
+                ym_set_buf(g_ym_pl_res, &g_ym_pl_len, sizeof(g_ym_pl_res), res, (rn > 0) ? (size_t)rn : 0);
+                bl_push_event_ext(62, 0.0);
+                return;
             }
             bl_push_event_ext(62, 1.0);
         }
@@ -530,96 +919,42 @@ void bl_ym_fetch(const uint8_t *track_id, uint64_t n) {
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         @autoreleasepool {
             ym_load_token();
-            NSString *cacheDir = ym_cache_dir();
-            if (!g_ym_token[0]) { bl_push_event_ext(63, 1.0); return; }
-            NSFileManager *fm = [NSFileManager defaultManager];
-            NSString *mp3Path = [cacheDir stringByAppendingPathComponent:[NSString stringWithFormat:@"ym_%@.mp3", tid]];
-            if (!ym_file_nonempty(mp3Path)) {
-                char url[512];
-                NSString *diPath = [cacheDir stringByAppendingPathComponent:[NSString stringWithFormat:@"ym_di_%@.json", tid]];
-                snprintf(url, sizeof(url), "https://api.music.yandex.net/tracks/%s/download-info", tid.UTF8String);
-                if (!ym_curl_to_file(url, g_ym_token, NULL, diPath)) {
-                    bl_push_event_ext(63, 1.0);
-                    return;
-                }
-                char *di = ym_read_file_all(diPath, NULL);
-                [fm removeItemAtPath:diPath error:nil];
-                if (!di) { bl_push_event_ext(63, 1.0); return; }
-
-                char *info_url = (char *)calloc(1, 4096);
-                char *u = (char *)calloc(1, 4096);
-                if (!info_url || !u) {
-                    free(info_url); free(u); free(di);
-                    bl_push_event_ext(63, 1.0);
-                    return;
-                }
-                const char *p = di;
-                int best_br = -1;
-                while ((p = strstr(p, "\"downloadInfoUrl\"")) != NULL) {
-                    char br_s[32];
-                    const char *nx = json_str(p, "downloadInfoUrl", u, 4096);
-                    if (!nx) break;
-                    json_num(nx, "bitrateInKbps", br_s, sizeof(br_s));
-                    int br = atoi(br_s);
-                    if (u[0] && br > best_br) {
-                        best_br = br;
-                        strncpy(info_url, u, 4095);
-                        info_url[4095] = '\0';
-                    }
-                    p = nx;
-                }
-                free(u);
-                free(di);
-                if (!info_url[0]) {
-                    free(info_url);
-                    bl_push_event_ext(63, 1.0);
-                    return;
-                }
-
-                NSString *xmlPath = [cacheDir stringByAppendingPathComponent:[NSString stringWithFormat:@"ym_xml_%@.xml", tid]];
-                bool got_xml = ym_curl_to_file(info_url, NULL, NULL, xmlPath);
-                free(info_url);
-                if (!got_xml) { bl_push_event_ext(63, 1.0); return; }
-                char *xml = ym_read_file_all(xmlPath, NULL);
-                [fm removeItemAtPath:xmlPath error:nil];
-                if (!xml) { bl_push_event_ext(63, 1.0); return; }
-
-                char host[256], ts[64], s[256];
-                char *path = (char *)calloc(1, 4096);
-                char *sign_in = (char *)calloc(1, 4096);
-                char *mp3_url = (char *)calloc(1, 4096);
-                bool ok = path && sign_in && mp3_url &&
-                          xml_tag(xml, "host", host, sizeof(host)) &&
-                          xml_tag(xml, "path", path, 4096) &&
-                          xml_tag(xml, "ts", ts, sizeof(ts)) &&
-                          xml_tag(xml, "s", s, sizeof(s));
-                free(xml);
-                if (!ok || !path[0]) {
-                    free(path); free(sign_in); free(mp3_url);
-                    bl_push_event_ext(63, 1.0);
-                    return;
-                }
-                snprintf(sign_in, 4096, "XGRlBW9FXlekgbPrRHuSiA%s%s", (path[0] == '/') ? path + 1 : path, s);
-                char sig[33];
-                md5_hex(sign_in, strlen(sign_in), sig);
-                snprintf(mp3_url, 4096, "https://%s/get-mp3/%s/%s%s", host, sig, ts, path);
-                bool got_mp3 = ym_curl_to_file(mp3_url, NULL, NULL, mp3Path);
-                free(path); free(sign_in); free(mp3_url);
-                if (!got_mp3) {
-                    [fm removeItemAtPath:mp3Path error:nil];
-                    bl_push_event_ext(63, 1.0);
-                    return;
-                }
+            int is_lossless = 0, is_explicit = 0;
+            NSString *local = ym_find_local_track(tid, &is_lossless);
+            if (!local) {
+                if (!g_ym_token[0]) { bl_push_event_ext(63, 1.0); return; }
+                local = ym_download_track_to(tid, ym_cache_dir(), ym_cache_dir(), &is_lossless, &is_explicit);
             }
+            if (!local) { bl_push_event_ext(63, 1.0); return; }
             char res[2048];
-            int rn = snprintf(res, sizeof(res), "%s\nfile:%s", tid.UTF8String, mp3Path.UTF8String);
-            ym_set_res(res, (rn > 0) ? (size_t)rn : 0);
+            int rn = snprintf(res, sizeof(res), "%s\nfile:%s\n%d\n%d", tid.UTF8String, local.UTF8String, is_lossless, is_explicit);
+            ym_push_track(res, (rn > 0) ? (size_t)rn : 0);
             bl_push_event_ext(63, 0.0);
         }
     });
 }
 
+void bl_ym_download_offline(const uint8_t *track_id, uint64_t n) {
+    if (!track_id || n == 0) return;
+    NSString *tid = [[NSString alloc] initWithBytes:track_id length:(NSUInteger)n encoding:NSUTF8StringEncoding];
+    if (!tid || tid.length == 0) return;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        @autoreleasepool {
+            ym_load_token();
+            if (!g_ym_token[0]) { bl_push_event_ext(63, 1.0); return; }
+            int is_lossless = 0, is_explicit = 0;
+            NSString *local = ym_download_track_to(tid, ym_offline_dir(), ym_cache_dir(), &is_lossless, &is_explicit);
+            if (!local) { bl_push_event_ext(63, 1.0); return; }
+            char res[2048];
+            int rn = snprintf(res, sizeof(res), "%s\nfile:%s\n%d\n%d", tid.UTF8String, local.UTF8String, is_lossless, is_explicit);
+            ym_push_track(res, (rn > 0) ? (size_t)rn : 0);
+            bl_push_event_ext(63, 2.0);
+        }
+    });
+}
+
 void bl_ym_wave(int32_t more) {
+    int32_t my_gen = more ? g_ym_wave_gen : __sync_add_and_fetch(&g_ym_wave_gen, 1);
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         @autoreleasepool {
             ym_load_token();
@@ -635,29 +970,31 @@ void bl_ym_wave(int32_t more) {
             NSString *tmp = [cacheDir stringByAppendingPathComponent:@"ym_wave.json"];
             NSString *waveTsv = [cacheDir stringByAppendingPathComponent:@"ym_wave.tsv"];
             if (ym_curl_to_file(url, g_ym_token, NULL, tmp)) {
+                if (g_ym_wave_gen != my_gen) { [[NSFileManager defaultManager] removeItemAtPath:tmp error:nil]; return; }
                 char *js = ym_read_file_all(tmp, NULL);
                 [[NSFileManager defaultManager] removeItemAtPath:tmp error:nil];
                 if (js) {
                     FILE *tf = fopen(waveTsv.UTF8String, "wb");
                     if (tf) { write_tracks_tsv(js, tf); fclose(tf); }
                     free(js);
+                    if (g_ym_wave_gen != my_gen) return;
                     FILE *rf = fopen(waveTsv.UTF8String, "rb");
                     if (rf) {
                         char line[2048];
                         while (fgets(line, sizeof(line), rf)) {
                             char *tab = strchr(line, '\t');
                             if (tab && tab > line) {
-                                size_t n = (size_t)(tab - line);
-                                if (n >= sizeof(g_ym_wave_last)) n = sizeof(g_ym_wave_last) - 1;
-                                memcpy(g_ym_wave_last, line, n);
-                                g_ym_wave_last[n] = '\0';
+                                size_t nl = (size_t)(tab - line);
+                                if (nl >= sizeof(g_ym_wave_last)) nl = sizeof(g_ym_wave_last) - 1;
+                                memcpy(g_ym_wave_last, line, nl);
+                                g_ym_wave_last[nl] = '\0';
                             }
                         }
                         fclose(rf);
                     }
                     if (ym_file_nonempty(waveTsv)) {
                         const char *u = waveTsv.UTF8String;
-                        ym_set_res(u, strlen(u));
+                        ym_set_buf(g_ym_wave_res, &g_ym_wave_len, sizeof(g_ym_wave_res), u, strlen(u));
                         bl_push_event_ext(64, more ? 2.0 : 0.0);
                         ym_spawn_covers(waveTsv);
                         return;
@@ -665,6 +1002,40 @@ void bl_ym_wave(int32_t more) {
                 }
             }
             bl_push_event_ext(64, 1.0);
+        }
+    });
+}
+
+void bl_ym_search(const uint8_t *query, uint64_t n) {
+    if (!query || n == 0) return;
+    NSString *qStr = [[NSString alloc] initWithBytes:query length:(NSUInteger)n encoding:NSUTF8StringEncoding];
+    if (!qStr || qStr.length == 0) return;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        @autoreleasepool {
+            ym_load_token();
+            if (!g_ym_token[0]) { bl_push_event_ext(66, 1.0); return; }
+            NSString *cacheDir = ym_cache_dir();
+            char enc[1536], url[2048];
+            url_encode_utf8(qStr.UTF8String ?: "", enc, sizeof(enc));
+            snprintf(url, sizeof(url), "https://api.music.yandex.net/search?type=track&text=%s&page=0", enc);
+            NSString *tmp = [cacheDir stringByAppendingPathComponent:@"ym_search.json"];
+            NSString *outTsv = [cacheDir stringByAppendingPathComponent:@"ym_search.tsv"];
+            if (ym_curl_to_file(url, g_ym_token, NULL, tmp)) {
+                char *js = ym_read_file_all(tmp, NULL);
+                [[NSFileManager defaultManager] removeItemAtPath:tmp error:nil];
+                if (js) {
+                    FILE *tf = fopen(outTsv.UTF8String, "wb");
+                    if (tf) { write_tracks_tsv(js, tf); fclose(tf); }
+                    free(js);
+                    char res[2048];
+                    int rn = snprintf(res, sizeof(res), "%s\n%s", qStr.UTF8String ?: "", outTsv.UTF8String);
+                    ym_set_buf(g_ym_search_res, &g_ym_search_len, sizeof(g_ym_search_res), res, (rn > 0) ? (size_t)rn : 0);
+                    bl_push_event_ext(66, 0.0);
+                    ym_spawn_covers(outTsv);
+                    return;
+                }
+            }
+            bl_push_event_ext(66, 1.0);
         }
     });
 }
@@ -690,53 +1061,206 @@ void bl_ym_like(const uint8_t *track_id, uint64_t n, int32_t add) {
     });
 }
 
-// ---- LRCLIB lyrics fetcher (syncedLyrics preferred, plainLyrics fallback)
-
-static void url_encode_utf8(const char *in, char *out, size_t cap) {
-    static const char hx[] = "0123456789ABCDEF";
-    size_t o = 0;
-    for (size_t i = 0; in[i] && o + 4 < cap; i++) {
-        unsigned char c = (unsigned char)in[i];
-        if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
-            c == '-' || c == '_' || c == '.' || c == '~') {
-            out[o++] = (char)c;
-        } else {
-            out[o++] = '%';
-            out[o++] = hx[(c >> 4) & 0xF];
-            out[o++] = hx[c & 0xF];
+void bl_ym_like_playlist(const uint8_t *owner, uint64_t on, const uint8_t *kind, uint64_t kn, int32_t add) {
+    if (!owner || on == 0 || !kind || kn == 0) return;
+    NSString *ownerStr = [[NSString alloc] initWithBytes:owner length:(NSUInteger)on encoding:NSUTF8StringEncoding];
+    NSString *kindStr = [[NSString alloc] initWithBytes:kind length:(NSUInteger)kn encoding:NSUTF8StringEncoding];
+    if (!ownerStr || !kindStr) return;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        @autoreleasepool {
+            ym_load_token();
+            NSString *cacheDir = ym_cache_dir();
+            if (g_ym_token[0] && ym_ensure_account(cacheDir)) {
+                char url[512], body[128];
+                NSString *tmp = [cacheDir stringByAppendingPathComponent:@"ym_pllike.tmp"];
+                snprintf(url, sizeof(url), "https://api.music.yandex.net/users/%s/likes/playlists/%s",
+                    g_ym_uid, add ? "add-multiple" : "remove");
+                snprintf(body, sizeof(body), "values=%s:%s", ownerStr.UTF8String, kindStr.UTF8String);
+                ym_curl_to_file(url, g_ym_token, body, tmp);
+                [[NSFileManager defaultManager] removeItemAtPath:tmp error:nil];
+            }
         }
-    }
-    out[o] = '\0';
+    });
 }
 
-static bool json_str_multiline(const char *from, const char *key, char *out, size_t cap) {
+// ---- Cache size & clear
+
+int64_t bl_cache_size(int32_t kind) {
+    @autoreleasepool {
+        if (kind == 1) return ym_dir_size(ym_offline_dir());
+        return ym_dir_size(ym_cache_root());
+    }
+}
+
+void bl_clear_cache(void) {
+    @autoreleasepool {
+        NSFileManager *fm = [NSFileManager defaultManager];
+        NSString *root = ym_cache_root();
+        NSArray<NSString *> *items = [fm contentsOfDirectoryAtPath:root error:nil];
+        for (NSString *name in items) {
+            [fm removeItemAtPath:[root stringByAppendingPathComponent:name] error:nil];
+        }
+        (void)ym_cache_dir();
+    }
+}
+
+// ---- LRCLIB fast lyrics fetcher with early abort and persistent disk cache
+
+static bool json_str_multiline_all(const char *from, const char *key, char *out, size_t cap) {
     out[0] = '\0';
     char pat[128];
     snprintf(pat, sizeof(pat), "\"%s\"", key);
-    const char *p = strstr(from, pat);
-    if (!p) return false;
-    p += strlen(pat);
-    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
-    if (*p != ':') return false;
-    p++;
-    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
-    if (*p != '"') return false;
-    p++;
-    size_t o = 0;
-    while (*p && *p != '"' && o < cap - 1) {
-        if (*p == '\\' && p[1]) {
-            p++;
-            if (*p == 'n') out[o++] = '\n';
-            else if (*p == 'r') { /* skip */ }
-            else if (*p == 't') out[o++] = '\t';
-            else out[o++] = *p;
-            p++;
-        } else {
-            out[o++] = *p++;
+    size_t pat_len = strlen(pat);
+    const char *p = from;
+    while ((p = strstr(p, pat)) != NULL) {
+        p += pat_len;
+        while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+        if (*p != ':') continue;
+        p++;
+        while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+        if (*p != '"') continue;
+        p++;
+        size_t o = 0;
+        bool closed = false;
+        while (*p && o < cap - 1) {
+            if (*p == '\\' && p[1]) {
+                p++;
+                if (*p == 'n') out[o++] = '\n';
+                else if (*p == 'r') { /* skip */ }
+                else if (*p == 't') out[o++] = '\t';
+                else out[o++] = *p;
+                p++;
+            } else if (*p == '"') {
+                closed = true;
+                break;
+            } else {
+                out[o++] = *p++;
+            }
         }
+        if (closed && o > 0) {
+            out[o] = '\0';
+            return true;
+        }
+        out[0] = '\0';
+        if (*p) p++;
+    }
+    return false;
+}
+
+static void trim_inplace(char *s) {
+    char *start = s;
+    while (*start == ' ' || *start == '\t' || *start == '\r' || *start == '\n') start++;
+    if (start != s) memmove(s, start, strlen(start) + 1);
+    size_t n = strlen(s);
+    while (n > 0 && (s[n - 1] == ' ' || s[n - 1] == '\t' || s[n - 1] == '\r' || s[n - 1] == '\n')) s[--n] = '\0';
+}
+
+static void strip_title_noise(const char *src, char *out, size_t cap) {
+    size_t o = 0;
+    int depth_paren = 0, depth_brack = 0;
+    for (size_t i = 0; src[i] && o < cap - 1; i++) {
+        if (src[i] == ' ' && src[i + 1] == '|' && src[i + 2] == ' ') break;
+        if (src[i] == '(') { depth_paren++; continue; }
+        if (src[i] == ')' && depth_paren > 0) { depth_paren--; continue; }
+        if (src[i] == '[') { depth_brack++; continue; }
+        if (src[i] == ']' && depth_brack > 0) { depth_brack--; continue; }
+        if (depth_paren > 0 || depth_brack > 0) continue;
+        if (src[i] == ' ' && o > 0 && out[o - 1] == ' ') continue;
+        out[o++] = src[i];
     }
     out[o] = '\0';
-    return o > 0;
+    trim_inplace(out);
+}
+
+static void primary_artist_of(const char *artist, char *out, size_t cap) {
+    strncpy(out, artist, cap - 1);
+    out[cap - 1] = '\0';
+    char *cut = NULL, *p;
+    if ((p = strchr(out, ',')) != NULL && (!cut || p < cut)) cut = p;
+    if ((p = strchr(out, ';')) != NULL && (!cut || p < cut)) cut = p;
+    for (p = out; *p; p++) {
+        if (strncasecmp(p, " feat.", 6) == 0 || strncasecmp(p, " feat ", 6) == 0 ||
+            strncasecmp(p, " ft.", 4) == 0 || strncasecmp(p, " ft ", 4) == 0 ||
+            strncasecmp(p, " x ", 3) == 0) {
+            if (!cut || p < cut) cut = p;
+            break;
+        }
+    }
+    if (cut) *cut = '\0';
+    trim_inplace(out);
+}
+
+static void split_artist_title(char *artist, size_t acap, char *title) {
+    const char *seps[3] = { " \xE2\x80\x94 ", " \xE2\x80\x93 ", " - " };
+    for (int i = 0; i < 3; i++) {
+        char *sep = strstr(title, seps[i]);
+        if (sep && sep > title) {
+            size_t alen = (size_t)(sep - title);
+            if (alen >= acap) alen = acap - 1;
+            memcpy(artist, title, alen);
+            artist[alen] = '\0';
+            trim_inplace(artist);
+            const char *rest = sep + strlen(seps[i]);
+            memmove(title, rest, strlen(rest) + 1);
+            trim_inplace(title);
+            return;
+        }
+    }
+}
+
+static bool lrc_curl_fast(const char *url, NSString *tmpPath, char *out_lyr, size_t cap) {
+    @try {
+        NSTask *task = [[NSTask alloc] init];
+        task.executableURL = [NSURL fileURLWithPath:@"/usr/bin/curl"];
+        task.arguments = @[
+            @"-fsSL", @"-H", @"User-Agent: bloodPlayer/1.0 (macOS)",
+            @"--connect-timeout", @"5", @"--max-time", @"12",
+            @"-o", tmpPath, [NSString stringWithUTF8String:url]
+        ];
+        task.standardOutput = [NSFileHandle fileHandleWithNullDevice];
+        task.standardError = [NSFileHandle fileHandleWithNullDevice];
+        [[NSFileManager defaultManager] removeItemAtPath:tmpPath error:nil];
+        NSError *err = nil;
+        if (![task launchAndReturnError:&err]) return false;
+
+        bool found = false;
+        CFAbsoluteTime t0 = CFAbsoluteTimeGetCurrent();
+        while (task.isRunning) {
+            usleep(100000);
+            char *buf = ym_read_file_all(tmpPath, NULL);
+            if (buf) {
+                if (json_str_multiline_all(buf, "syncedLyrics", out_lyr, cap)) {
+                    free(buf);
+                    found = true;
+                    [task terminate];
+                    break;
+                }
+                if ((CFAbsoluteTimeGetCurrent() - t0) >= 1.2 && json_str_multiline_all(buf, "plainLyrics", out_lyr, cap)) {
+                    free(buf);
+                    found = true;
+                    [task terminate];
+                    break;
+                }
+                free(buf);
+            }
+        }
+        [task waitUntilExit];
+        if (!found) {
+            char *buf = ym_read_file_all(tmpPath, NULL);
+            if (buf) {
+                if (json_str_multiline_all(buf, "syncedLyrics", out_lyr, cap) ||
+                    json_str_multiline_all(buf, "plainLyrics", out_lyr, cap)) {
+                    found = true;
+                }
+                free(buf);
+            }
+        }
+        [[NSFileManager defaultManager] removeItemAtPath:tmpPath error:nil];
+        return found;
+    } @catch (NSException *ex) {
+        (void)ex;
+        return false;
+    }
 }
 
 void bl_fetch_lyrics(const uint8_t *artist, uint64_t an, const uint8_t *title, uint64_t tn) {
@@ -746,42 +1270,230 @@ void bl_fetch_lyrics(const uint8_t *artist, uint64_t an, const uint8_t *title, u
     if (tiStr.length == 0) return;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
         @autoreleasepool {
-            NSString *cacheDir = ym_cache_dir();
-            char ea[768], et[768], url[2048];
-            url_encode_utf8(arStr.UTF8String ?: "", ea, sizeof(ea));
-            url_encode_utf8(tiStr.UTF8String ?: "", et, sizeof(et));
-            snprintf(url, sizeof(url), "https://lrclib.net/api/get?artist_name=%s&track_name=%s", ea, et);
+            char clean_artist[256], clean_title[256], prim_artist[256];
+            strip_title_noise(arStr.UTF8String ?: "", clean_artist, sizeof(clean_artist));
+            strip_title_noise(tiStr.UTF8String ?: "", clean_title, sizeof(clean_title));
+            split_artist_title(clean_artist, sizeof(clean_artist), clean_title);
+            primary_artist_of(clean_artist, prim_artist, sizeof(prim_artist));
 
-            NSString *tmp = [cacheDir stringByAppendingPathComponent:@"lyrics.json"];
-            NSString *outTxt = [cacheDir stringByAppendingPathComponent:@"lyrics.txt"];
-            bool got = ym_curl_to_file(url, NULL, NULL, tmp);
-            if (!got) {
-                snprintf(url, sizeof(url), "https://lrclib.net/api/search?track_name=%s&artist_name=%s", et, ea);
-                got = ym_curl_to_file(url, NULL, NULL, tmp);
+            char cache_key[520];
+            snprintf(cache_key, sizeof(cache_key), "%s|%s", clean_artist, clean_title);
+            uint64_t h = fnv1a_64(cache_key);
+            NSString *cachedLrc = [ym_lyrics_cache_dir() stringByAppendingPathComponent:[NSString stringWithFormat:@"%016llx.lrc", (unsigned long long)h]];
+            if (ym_file_nonempty(cachedLrc)) {
+                const char *u = cachedLrc.UTF8String;
+                ym_set_buf(g_ym_lrc_res, &g_ym_lrc_len, sizeof(g_ym_lrc_res), u, strlen(u));
+                bl_push_event_ext(65, 0.0);
+                return;
             }
-            if (got) {
-                char *js = ym_read_file_all(tmp, NULL);
-                [[NSFileManager defaultManager] removeItemAtPath:tmp error:nil];
-                if (js) {
-                    char *lyr = (char *)calloc(1, 65536);
-                    if (lyr) {
-                        bool ok = json_str_multiline(js, "syncedLyrics", lyr, 65536);
-                        if (!ok) ok = json_str_multiline(js, "plainLyrics", lyr, 65536);
-                        if (ok && lyr[0]) {
-                            FILE *f = fopen(outTxt.UTF8String, "wb");
-                            if (f) { fwrite(lyr, 1, strlen(lyr), f); fclose(f); }
-                            const char *u = outTxt.UTF8String;
-                            ym_set_res(u, strlen(u));
-                            free(lyr); free(js);
-                            bl_push_event_ext(65, 0.0);
-                            return;
-                        }
-                        free(lyr);
-                    }
-                    free(js);
+
+            char ea[768], ep[768], et[768];
+            url_encode_utf8(clean_artist, ea, sizeof(ea));
+            url_encode_utf8(prim_artist, ep, sizeof(ep));
+            url_encode_utf8(clean_title, et, sizeof(et));
+
+            NSString *tmp = [ym_cache_dir() stringByAppendingPathComponent:@"lyrics.json"];
+            char *lyr = (char *)calloc(1, 65536);
+            if (!lyr) { bl_push_event_ext(65, 1.0); return; }
+
+            char urls[5][2048];
+            int nurls = 0;
+            if (ea[0] && et[0]) {
+                snprintf(urls[nurls++], 2048, "https://lrclib.net/api/get?artist_name=%s&track_name=%s", ea, et);
+                snprintf(urls[nurls++], 2048, "https://lrclib.net/api/search?artist_name=%s&track_name=%s", ea, et);
+            }
+            if (ep[0] && et[0] && strcmp(ep, ea) != 0) {
+                snprintf(urls[nurls++], 2048, "https://lrclib.net/api/get?artist_name=%s&track_name=%s", ep, et);
+            }
+            if (ep[0] && et[0]) {
+                snprintf(urls[nurls++], 2048, "https://lrclib.net/api/search?q=%s%%20%s", ep, et);
+            }
+            if (et[0]) {
+                snprintf(urls[nurls++], 2048, "https://lrclib.net/api/search?q=%s", et);
+            }
+
+            bool ok = false;
+            for (int i = 0; i < nurls; i++) {
+                if (lrc_curl_fast(urls[i], tmp, lyr, 65536)) { ok = true; break; }
+            }
+            if (ok && lyr[0]) {
+                FILE *f = fopen(cachedLrc.UTF8String, "wb");
+                if (f) { fwrite(lyr, 1, strlen(lyr), f); fclose(f); }
+                const char *u = cachedLrc.UTF8String;
+                ym_set_buf(g_ym_lrc_res, &g_ym_lrc_len, sizeof(g_ym_lrc_res), u, strlen(u));
+                free(lyr);
+                bl_push_event_ext(65, 0.0);
+                return;
+            }
+            free(lyr);
+            bl_push_event_ext(65, 1.0);
+        }
+    });
+}
+
+// ---- Auto-Updater via GitHub Releases API
+
+static int semver_cmp(const char *a, const char *b) {
+    if (*a == 'v' || *a == 'V') a++;
+    if (*b == 'v' || *b == 'V') b++;
+    int a1 = 0, a2 = 0, a3 = 0;
+    int b1 = 0, b2 = 0, b3 = 0;
+    sscanf(a, "%d.%d.%d", &a1, &a2, &a3);
+    sscanf(b, "%d.%d.%d", &b1, &b2, &b3);
+    if (a1 != b1) return a1 - b1;
+    if (a2 != b2) return a2 - b2;
+    return a3 - b3;
+}
+
+void bl_update_check(int32_t manual) {
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        @autoreleasepool {
+            NSString *tmp = [ym_cache_dir() stringByAppendingPathComponent:@"gh_release.json"];
+            NSFileManager *fm = [NSFileManager defaultManager];
+            [fm removeItemAtPath:tmp error:nil];
+
+            NSTask *task = [[NSTask alloc] init];
+            task.executableURL = [NSURL fileURLWithPath:@"/usr/bin/curl"];
+            task.arguments = @[
+                @"-fsSL", @"--connect-timeout", @"6", @"--max-time", @"10",
+                @"-H", @"Accept: application/vnd.github+json",
+                @"-H", @"User-Agent: bloodPlayer/" BLOOD_APP_VERSION,
+                @"-o", tmp,
+                @"https://api.github.com/repos/" BLOOD_UPDATE_REPO "/releases/latest"
+            ];
+            task.standardOutput = [NSFileHandle fileHandleWithNullDevice];
+            task.standardError = [NSFileHandle fileHandleWithNullDevice];
+            NSError *err = nil;
+            bool ok = [task launchAndReturnError:&err];
+            if (ok) [task waitUntilExit];
+            if (!ok || task.terminationStatus != 0) {
+                [fm removeItemAtPath:tmp error:nil];
+                if (manual) bl_push_event_ext(67, -1.0);
+                return;
+            }
+            NSData *data = [NSData dataWithContentsOfFile:tmp];
+            [fm removeItemAtPath:tmp error:nil];
+            if (!data || data.length == 0) {
+                if (manual) bl_push_event_ext(67, -1.0);
+                return;
+            }
+            NSDictionary *json = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+            if (![json isKindOfClass:[NSDictionary class]]) {
+                if (manual) bl_push_event_ext(67, -1.0);
+                return;
+            }
+            NSString *tag = [json[@"tag_name"] isKindOfClass:[NSString class]] ? json[@"tag_name"] : @"";
+            if (tag.length == 0) {
+                if (manual) bl_push_event_ext(67, -1.0);
+                return;
+            }
+            if (semver_cmp(tag.UTF8String, BLOOD_APP_VERSION) <= 0) {
+                if (manual) bl_push_event_ext(67, 0.0);
+                return;
+            }
+            NSArray *assets = [json[@"assets"] isKindOfClass:[NSArray class]] ? json[@"assets"] : @[];
+            NSString *dlUrl = @"";
+            for (NSDictionary *a in assets) {
+                if (![a isKindOfClass:[NSDictionary class]]) continue;
+                NSString *aname = [a[@"name"] isKindOfClass:[NSString class]] ? [a[@"name"] lowercaseString] : @"";
+                NSString *burl = [a[@"browser_download_url"] isKindOfClass:[NSString class]] ? a[@"browser_download_url"] : @"";
+                if (burl.length == 0) continue;
+                if ([aname hasSuffix:@".dmg"] || ([aname containsString:@"mac"] && [aname hasSuffix:@".zip"])) {
+                    dlUrl = burl;
+                    break;
                 }
             }
-            bl_push_event_ext(65, 1.0);
+            if (dlUrl.length == 0) {
+                dlUrl = [json[@"html_url"] isKindOfClass:[NSString class]] ? json[@"html_url"] : @"";
+            }
+            NSString *verClean = [tag hasPrefix:@"v"] ? [tag substringFromIndex:1] : tag;
+            NSString *res = [NSString stringWithFormat:@"%@\t%@", verClean, dlUrl];
+            const char *u = res.UTF8String;
+            if (u) ym_set_buf(g_ym_upd_res, &g_ym_upd_len, sizeof(g_ym_upd_res), u, strlen(u));
+            bl_push_event_ext(67, 1.0);
+        }
+    });
+}
+
+void bl_update_install(const uint8_t *url, uint64_t n) {
+    if (!url || n == 0) return;
+    NSString *urlStr = [[NSString alloc] initWithBytes:url length:(NSUInteger)n encoding:NSUTF8StringEncoding];
+    if (!urlStr || urlStr.length == 0) return;
+    // If it's a web page rather than direct asset, open it in the browser
+    if (![[urlStr lowercaseString] hasSuffix:@".dmg"] && ![[urlStr lowercaseString] hasSuffix:@".zip"]) {
+        NSURL *u = [NSURL URLWithString:urlStr];
+        if (u) {
+            NSTask *op = [[NSTask alloc] init];
+            op.executableURL = [NSURL fileURLWithPath:@"/usr/bin/open"];
+            op.arguments = @[urlStr];
+            [op launchAndReturnError:nil];
+        }
+        return;
+    }
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        @autoreleasepool {
+            BOOL isZip = [[urlStr lowercaseString] hasSuffix:@".zip"];
+            NSString *ext = isZip ? @"zip" : @"dmg";
+            NSString *dst = [NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"bloodPlayer_update.%@", ext]];
+            [[NSFileManager defaultManager] removeItemAtPath:dst error:nil];
+            if (!ym_curl_to_file(urlStr.UTF8String, NULL, NULL, dst) || !ym_file_nonempty(dst)) {
+                bl_push_event_ext(67, -1.0);
+                return;
+            }
+            NSString *appPath = [[NSBundle mainBundle] bundlePath];
+            BOOL isAppBundle = [appPath hasSuffix:@".app"];
+            if (!isAppBundle) {
+                NSTask *op = [[NSTask alloc] init];
+                op.executableURL = [NSURL fileURLWithPath:@"/usr/bin/open"];
+                op.arguments = @[dst];
+                [op launchAndReturnError:nil];
+                return;
+            }
+            NSString *scriptPath = [NSTemporaryDirectory() stringByAppendingPathComponent:@"bloodPlayer_updater.sh"];
+            int pid = (int)getpid();
+            NSString *script;
+            if (isZip) {
+                script = [NSString stringWithFormat:
+                    @"#!/bin/sh\n"
+                    "while kill -0 %d 2>/dev/null; do sleep 0.2; done\n"
+                    "STAGE=\"$(mktemp -d)\"\n"
+                    "unzip -q -o '%@' -d \"$STAGE\" || exit 1\n"
+                    "NEW_APP=\"$(find \"$STAGE\" -maxdepth 3 -name '*.app' | head -n 1)\"\n"
+                    "if [ -n \"$NEW_APP\" ]; then\n"
+                    "  rm -rf '%@'\n"
+                    "  cp -R \"$NEW_APP\" '%@'\n"
+                    "  xattr -cr '%@' 2>/dev/null || true\n"
+                    "  open '%@'\n"
+                    "fi\n"
+                    "rm -rf \"$STAGE\" '%@' '%@'\n",
+                    pid, dst, appPath, appPath, appPath, appPath, dst, scriptPath];
+            } else {
+                script = [NSString stringWithFormat:
+                    @"#!/bin/sh\n"
+                    "while kill -0 %d 2>/dev/null; do sleep 0.2; done\n"
+                    "MNT=\"$(mktemp -d)\"\n"
+                    "hdiutil attach -nobrowse -quiet -mountpoint \"$MNT\" '%@' || { open '%@'; exit 1; }\n"
+                    "NEW_APP=\"$(find \"$MNT\" -maxdepth 2 -name '*.app' | head -n 1)\"\n"
+                    "if [ -n \"$NEW_APP\" ]; then\n"
+                    "  rm -rf '%@'\n"
+                    "  cp -R \"$NEW_APP\" '%@'\n"
+                    "  xattr -cr '%@' 2>/dev/null || true\n"
+                    "  hdiutil detach -quiet \"$MNT\" || true\n"
+                    "  open '%@'\n"
+                    "else\n"
+                    "  hdiutil detach -quiet \"$MNT\" || true\n"
+                    "  open '%@'\n"
+                    "fi\n"
+                    "rm -rf \"$MNT\" '%@' '%@'\n",
+                    pid, dst, dst, appPath, appPath, appPath, appPath, dst, dst, scriptPath];
+            }
+            [script writeToFile:scriptPath atomically:YES encoding:NSUTF8StringEncoding error:nil];
+            chmod(scriptPath.UTF8String, 0755);
+            NSTask *runner = [[NSTask alloc] init];
+            runner.executableURL = [NSURL fileURLWithPath:@"/bin/sh"];
+            runner.arguments = @[@"-c", [NSString stringWithFormat:@"nohup '%@' >/dev/null 2>&1 &", scriptPath]];
+            [runner launchAndReturnError:nil];
+            exit(0);
         }
     });
 }

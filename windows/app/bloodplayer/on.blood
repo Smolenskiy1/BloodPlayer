@@ -424,8 +424,13 @@ priv fn State.happen(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
                 for sh in s.home { if !sh.name.starts_with("Яндекс Музыка") { home.push(sh.clone()) } }
                 s.home = home
                 s.lib.rev += 1
-                s.say("Модуль Яндекс Музыки выключен", .Plain, mut cmds)
+                s.say("Модуль Яндекс Музыки выключен (токен сохранён)", .Plain, mut cmds)
             }
+        }
+        .YmAntiCensor => {
+            s.ym_anti_censor = !s.ym_anti_censor
+            s.wishes.push(.YmAntiCensor(s.ym_anti_censor))
+            s.say(if s.ym_anti_censor { "Анти-цензура включена (приоритет Explicit)" } else { "Анти-цензура выключена" }, .Plain, mut cmds)
         }
         .YmLogin => {
             s.close_all()
@@ -450,6 +455,29 @@ priv fn State.happen(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
             s.wishes.push(.YmSync)
             s.say("Обновляю Яндекс Музыку…", .Plain, mut cmds)
         }
+        .ClearCache => {
+            s.wishes.push(.ClearCache)
+            s.say("Кэш очищен (офлайн-треки сохранены)", .Plain, mut cmds)
+        }
+        .UpdateCheck => {
+            s.update_checking = true
+            s.wishes.push(.UpdateCheck(true))
+            s.say("Проверяю обновления…", .Plain, mut cmds)
+        }
+        .UpdateInstall => {
+            if !s.update_url.is_empty() && !s.update_installing {
+                s.update_installing = true
+                s.wishes.push(.UpdateInstall(s.update_url.clone()))
+                s.say("Загружаю обновление…", .Plain, mut cmds)
+            }
+        }
+        .DownloadOffline(n) => {
+            let id = ym_id_of(s.lib.songs.get(n).uri.clone())
+            if !id.is_empty() {
+                s.wishes.push(.YmDownloadOffline(id))
+                s.say("Скачиваю трек офлайн…", .Plain, mut cmds)
+            }
+        }
         .ToggleLocalTree => {
             if s.browse.open.contains(LOCAL) { let _ = s.browse.open.remove(LOCAL) } else { s.browse.open.insert(LOCAL.clone()) }
             s.browse_rev += 1
@@ -472,11 +500,23 @@ priv fn State.happen(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
                 s.say("Загружаю Мою волну…", .Plain, mut cmds)
             } else {
                 s.wave_mode = 0
-                if s.lib.list(WAVE) is .Some(wl) && wl.rows.any({ r => s.lib.songs.get(r.song).uri.starts_with("ym:") }) {
-                    s.lib.fresh(List { uri: WAVE, name: "Волна", about: "Временный плейлист по ссылке", cover: WAVE, rows: [], total: 0, can_edit: false })
-                    s.lib.rev += 1
+                let has_ym = if s.lib.list(WAVE) is .Some(wl) { wl.rows.any({ r => s.lib.songs.get(r.song).uri.starts_with("ym:") }) } else { false }
+                let empty_w = if s.lib.list(WAVE) is .Some(wl) { wl.rows.is_empty() } else { true }
+                if has_ym || empty_w {
+                    if s.lib.list(LOCAL) is .Some(loc) && !loc.rows.is_empty() {
+                        let lrows = [Row { mark: "wave:$i", song: loc.rows[i].song } for i in 0..loc.rows.len()]
+                        let total = lrows.len()
+                        s.lib.fresh(List { uri: WAVE, name: "Волна", about: "Локальная волна · все локальные треки", cover: WAVE, rows: lrows, total, can_edit: false })
+                        s.lib.rev += 1
+                        s.say("Локальная волна: ${count(total)} треков", .Plain, mut cmds)
+                    } else {
+                        s.lib.fresh(List { uri: WAVE, name: "Волна", about: "Локальная волна · добавьте папку или ссылку", cover: WAVE, rows: [], total: 0, can_edit: false })
+                        s.lib.rev += 1
+                        s.say("Режим волны: локальная", .Plain, mut cmds)
+                    }
+                } else {
+                    s.say("Режим волны: локальная", .Plain, mut cmds)
                 }
-                s.say("Режим волны: по ссылке", .Plain, mut cmds)
             }
         }
         .AddSongs { list, songs: which } => s.add_to(list, which, mut cmds)
@@ -577,7 +617,10 @@ priv fn State.show(mut s: State, move p: Place) {
     s.matches = []
     s.order = []
     s.no_list = ""
-    if p is .Settings { s.asks.push(.Kept { clear: false }) }
+    if p is .Settings {
+        s.asks.push(.Kept { clear: false })
+        s.wishes.push(.RefreshCacheSize)
+    }
     // The folders are looked through again each time their page is opened.
     if p is .List(u) {
         if u.is_empty() { return }
@@ -702,6 +745,10 @@ priv fn State.find(mut s: State) {
         return
     }
     s.find_local(t)
+    if s.ym_enabled && !s.ym_user.is_empty() && t.len() >= 2 {
+        s.found.busy = true
+        s.wishes.push(.YmSearch(t))
+    }
     s.scroll.insert("search", 0.0)
 }
 
@@ -1170,6 +1217,9 @@ priv fn State.right_click(mut s: State, move on: Spot, x: f32, y: f32) {
         items.push(Choice { label: "Добавить в плейлист", symbol: "plus", act: .AddTo, more: true })
         if on is .Row(_) && s.open_list() is .Some(l) && l.can_edit && l.uri != LIKED { items.push(Choice { label: "Убрать из плейлиста", symbol: "minus.circle", act: .Remove, keys: "Del" }) }
         items.push(Choice { label: if liked { "Убрать из любимых" } else { "В любимые треки" }, symbol: if liked { "heart.slash" } else { "heart" }, act: .Like })
+        if d.songs.len() == 1 && !ym_id_of(one.uri.clone()).is_empty() && s.place.key() != WAVE {
+            items.push(Choice { label: "Скачать офлайн", symbol: "arrow.down.circle", act: .DownloadOffline })
+        }
         if !(on is .Now) {
             items.push(Choice { label: "Включить следующим", symbol: "text.line.first.and.arrowtriangle.forward", act: .PlayNext })
             items.push(Choice { label: "Добавить в очередь", symbol: "text.append", act: .InLine })
@@ -1232,6 +1282,13 @@ priv fn State.act(mut s: State, a: Act, mut cmds: ui.Cmds<Msg>) {
         }
         .OpenFolder => if s.lib.side.find_index({ x => x.uri == m.uri }) is .Some(i) { s.open(.Side(i), mut cmds) }
         .Like => s.like(m.songs, mut cmds)
+        .DownloadOffline => if m.songs.len() > 0 {
+            let id = ym_id_of(s.lib.songs.get(m.songs[0]).uri.clone())
+            if !id.is_empty() {
+                s.wishes.push(.YmDownloadOffline(id))
+                s.say("Скачиваю трек офлайн…", .Plain, mut cmds)
+            }
+        }
         .AddTo => s.open_adder(m.songs, m.x, m.y, mut cmds)
         .ArtistNo(i) => if m.songs.len() > 0 && i < s.lib.songs.get(m.songs[0]).by_uris.len() { s.go(.List(s.lib.songs.get(m.songs[0]).by_uris[i].clone())) }
         .Remove => if s.open_list() is .Some(l) {
@@ -1448,7 +1505,7 @@ priv fn State.add_at(mut s: State, uri: str, which: Vec<u32>, before: str, mut c
     s.change(.Add { list: uri.clone(), rows, before: before.clone() }, "Added ${songs(n)}", mut cmds)
 }
 
-/// Extracts Yandex Music track ID if `uri` is `ym:<id>` or a cached `...\streams\ym_<id>.mp3`.
+/// Extracts Yandex Music track ID if `uri` is `ym:<id>` or a cached `...\ym_<id>.(mp3|flac|m4a)`.
 priv fn ym_id_of(uri: str) -> str {
     if uri.starts_with("ym:") {
         let rest = uri.replace("ym:", "")
@@ -1457,11 +1514,11 @@ priv fn ym_id_of(uri: str) -> str {
         }
         return ""
     }
-    if uri.contains("ym_") && uri.ends_with(".mp3") {
+    if uri.contains("ym_") && (uri.ends_with(".mp3") || uri.ends_with(".flac") || uri.ends_with(".m4a")) {
         let parts = uri.split("ym_")
         if parts.len() >= 2 {
             let tail = parts[parts.len() - 1]
-            let id = tail.replace(".mp3", "")
+            let id = tail.replace(".mp3", "").replace(".flac", "").replace(".m4a", "")
             if !id.is_empty() { return id }
         }
     }

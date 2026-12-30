@@ -627,6 +627,17 @@ void bl_copy(const uint8_t *s, uint64_t n) {
     [NSPasteboard.generalPasteboard clearContents];
     [NSPasteboard.generalPasteboard setString:str(s, n) forType:NSPasteboardTypeString];
 }
+uint64_t bl_paste(uint8_t *out, uint64_t cap) {
+    if (!out || cap == 0) return 0;
+    NSString *s = [NSPasteboard.generalPasteboard stringForType:NSPasteboardTypeString];
+    if (!s || s.length == 0) return 0;
+    const char *u = s.UTF8String;
+    if (!u) return 0;
+    uint64_t n = strlen(u);
+    if (n > cap) n = cap;
+    memcpy(out, u, (size_t)n);
+    return n;
+}
 int32_t bl_still(void) { return NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion; }
 
 int32_t bl_pid(void) { return getpid(); }

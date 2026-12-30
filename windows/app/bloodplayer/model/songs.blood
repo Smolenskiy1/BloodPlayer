@@ -15,6 +15,7 @@ pub struct Song {
     pub cover: str = ""
     pub ms: u64 = 0
     pub explicit: bool = false
+    pub lossless: bool = false
     /// Why it can't be played here; "" when it can.
     pub blocked: str = ""
 }
@@ -31,7 +32,9 @@ pub struct Songs {
 /// Keeps `s`, in place of what was known of it, and answers its number.
 pub fn Songs.put(mut t: Songs, move s: Song) -> u32 {
     if t.at.get_cloned(s.uri) is .Some(had) {
-        t.all[had.to_u64()] = s
+        let keep_ll = t.all[had.to_u64()].lossless || s.lossless
+        let keep_ex = t.all[had.to_u64()].explicit || s.explicit
+        t.all[had.to_u64()] = Song { lossless: keep_ll, explicit: keep_ex, ..s }
         return had
     }
     let n = t.all.len().to_u32()
@@ -70,7 +73,16 @@ pub fn Songs.resolve(mut t: Songs, n: u32, uri: str, cover: str) {
     let _ = t.at.remove(old_uri)
     t.all[i].uri = uri.clone()
     if !cover.is_empty() { t.all[i].cover = cover.clone() }
+    if uri.lower().ends_with(".flac") { t.all[i].lossless = true }
     t.at.insert(uri.clone(), n)
+}
+
+/// Never downgrades `lossless` or `explicit` flags once detected on a track.
+pub fn Songs.mark_quality(mut t: Songs, n: u32, lossless: bool, explicit: bool) {
+    let i = n.to_u64()
+    if i >= t.all.len() { return }
+    if lossless { t.all[i].lossless = true }
+    if explicit { t.all[i].explicit = true }
 }
 
 /// One row of a list. `mark` is what tells it from another row with the same song.

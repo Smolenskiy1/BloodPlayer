@@ -249,6 +249,24 @@ pub fn State.find_local(mut s: State, text: str) {
             }
         }
     }
+    if s.ym_enabled {
+        let ym_lists: Vec<str> = [YM_LIKED, "ym:chart"]
+        for side in s.lib.side {
+            if side.uri.starts_with(YM_PL) && !ym_lists.contains(side.uri) { ym_lists.push(side.uri.clone()) }
+        }
+        for u in ym_lists {
+            if songs.len() >= 100 { break }
+            if s.lib.list(u) is .Some(l) {
+                for r in l.rows {
+                    if songs.len() >= 100 { break }
+                    let x = s.lib.songs.get(r.song)
+                    if std.text.lower(x.name).contains(q) || std.text.lower(x.by).contains(q) || std.text.lower(x.album).contains(q) {
+                        if !songs.contains(r.song) { songs.push(r.song) }
+                    }
+                }
+            }
+        }
+    }
     let artists: Vec<Card> = []
     let albums: Vec<Card> = []
     let playlists: Vec<Card> = []

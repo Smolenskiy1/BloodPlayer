@@ -25,6 +25,7 @@ pub struct Saved {
     pub sliders: Vec<Moved> = []
     pub folders: Vec<str> = []
     pub ym_enabled: bool = false
+    pub ym_anti_censor: bool = false
     pub ym_user: str = ""
     pub ym_hidden: Vec<str> = []
     pub ym_unpinned: Vec<str> = []
@@ -73,7 +74,7 @@ pub fn State.saved(s: State) -> Saved {
         kind: KINDS.find_index({ x => x == s.browse.kind }) ?? 0, whose: match s.browse.whose { .Anyone => 0, .Mine => 1, .Spotify => 2 }, by: ORDERS.find_index({ x => x == s.browse.by }) ?? 0, shape: SHAPES.find_index({ x => x == s.browse.shape }) ?? 0,
         open: [x.clone() for x in s.browse.open.items_view()], side_wide: s.side_wide.to_f64(), side_small: s.side_small, right_wide: s.right_wide.to_f64(),
         look: if s.looks.at < s.looks.all.len() { s.looks.all[s.looks.at].id.clone() } else { s.look_wanted.clone() },
-        folders: s.folders.clone(), ym_enabled: s.ym_enabled, ym_user: s.ym_user.clone(), ym_hidden: s.ym_hidden.clone(), ym_unpinned: s.ym_unpinned.clone(), guest: s.guest, solo: 0, keys_for: "${s.keys_for}", told_for: "${s.told_for}", solo_hears: 0, searches: s.searches.clone(), from: s.queue.from.clone(), from_name: s.queue.from_name.clone(), at_ms: s.play.at_ms, went: [x for x in s.went],
+        folders: s.folders.clone(), ym_enabled: s.ym_enabled, ym_anti_censor: s.ym_anti_censor, ym_user: s.ym_user.clone(), ym_hidden: s.ym_hidden.clone(), ym_unpinned: s.ym_unpinned.clone(), guest: s.guest, solo: 0, keys_for: "${s.keys_for}", told_for: "${s.told_for}", solo_hears: 0, searches: s.searches.clone(), from: s.queue.from.clone(), from_name: s.queue.from_name.clone(), at_ms: s.play.at_ms, went: [x for x in s.went],
     }
     for u in s.sorts.keys_view() { if s.sorts.get_cloned(u) is .Some(o) { x.sorts.push(SortKept { list: u.clone(), by: COLS.find_index({ c => c == o.by }) ?? 0, down: o.down }) } }
     for b in s.eq.bands { x.eq.push(b) }
@@ -120,6 +121,7 @@ pub fn State.restore(mut s: State, x: Saved) {
     for k in x.sliders { s.looks.set.insert(k.name.clone(), k.to.to_f32()) }
     s.folders = x.folders.clone()
     s.ym_enabled = x.ym_enabled
+    s.ym_anti_censor = x.ym_anti_censor
     s.ym_user = x.ym_user.clone()
     s.ym_hidden = x.ym_hidden.clone()
     s.ym_unpinned = x.ym_unpinned.clone()

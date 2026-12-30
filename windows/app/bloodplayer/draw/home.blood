@@ -99,6 +99,12 @@ fn draw_search_head(mut v: ui.View<Msg>, s: State) {
     v.col("h", ui.Box { h: .Fill, pad: ui.Insets { left: 32.0, top: PAGE_TOP, right: 32.0, bottom: 0.0 } }) { v => nothing(mut v, s.way(), "none", "magnifyingglass", s.found.trouble) { _v => {} } }
 }
 
+fn fmt_mb(bytes: u64) -> str {
+    if bytes < 1_048_576 { return "${bytes / 1024} КБ" }
+    let mb10 = bytes * 10 / 1_048_576
+    "${mb10 / 10}.${mb10 % 10} МБ"
+}
+
 fn setting(mut v: ui.View<Msg>, key: str, title: str, about: str) {
     v.col(key, ui.Box { gap: 2.0 }) { v =>
         line(mut v, "t", title, .Fill, type_of(16.5, HALF, TEXT))
@@ -153,6 +159,29 @@ fn draw_settings(mut v: ui.View<Msg>, look: Look, s: State) {
                 v.on_click(.YmToggle)
                 v.rect("k", ui.Box { w: px(20.0), h: px(20.0), style: v.style(ui.Style { corners: .Circle, bg: .Some(ink(0xffffff)) }) })
             }
+        }
+        if s.ym_enabled {
+            v.row("ym_ac", ui.Box { h: px(60.0), gap: 12.0, align: .Center }) { v =>
+                setting(mut v, "s", "Анти-цензура (Explicit)", "Приоритет версий без цензуры при загрузке треков из Яндекс Музыки")
+                v.row("ac_sw", ui.Box { w: px(44.0), h: px(24.0), pad: ui.Insets.all(2.0), align: .Center, justify: if s.ym_anti_censor { .End } else { .Start }, style: v.style(ui.Style { corners: .Capsule, bg: .Some(if s.ym_anti_censor { ink(BLOOD) } else { white(0.18) }) }) }) { v =>
+                    v.on_click(.YmAntiCensor)
+                    v.rect("k", ui.Box { w: px(20.0), h: px(20.0), style: v.style(ui.Style { corners: .Circle, bg: .Some(ink(0xffffff)) }) })
+                }
+            }
+        }
+        v.rect("l_cache", ui.Box { h: px(1.0), style: v.style(ui.Style { bg: .Some(white(0.07)) }) })
+        v.row("cache", ui.Box { h: px(68.0), gap: 12.0, align: .Center }) { v =>
+            setting(mut v, "s", "Кэш и офлайн-треки", "Кэш: ${fmt_mb(s.cache_bytes)} · Офлайн-треки: ${fmt_mb(s.offline_bytes)}")
+            pill(mut v, "clr", "Очистить кэш", "", false, .ClearCache)
+        }
+        v.rect("l_upd", ui.Box { h: px(1.0), style: v.style(ui.Style { bg: .Some(white(0.07)) }) })
+        v.row("upd", ui.Box { h: px(68.0), gap: 12.0, align: .Center }) { v =>
+            let about = if s.update_installing { "Скачиваю и устанавливаю v${s.update_ver}…" } else if !s.update_ver.is_empty() { "Доступна версия v${s.update_ver} (сейчас v1.0.0)" } else if s.update_checking { "Проверяю обновления на GitHub…" } else { "Текущая версия: v1.0.0" }
+            setting(mut v, "s", "Обновления", about)
+            if !s.update_ver.is_empty() && !s.update_installing {
+                pill(mut v, "upd_go", "Обновить", "", true, .UpdateInstall)
+            }
+            pill(mut v, "upd_chk", "Проверить", "", false, .UpdateCheck)
         }
         v.rect("l5", ui.Box { h: px(1.0), style: v.style(ui.Style { bg: .Some(white(0.07)) }) })
         v.row("own", ui.Box { h: px(68.0), align: .Center }) { v =>
