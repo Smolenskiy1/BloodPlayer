@@ -1,0 +1,11 @@
+/// Sound goes in, moving pictures come out.
+///
+/// ```blood
+/// let ear = visuals.Ear.new()
+/// let look = visuals.Visual.read(visuals.built_in("melt") ?? "")?
+/// let stage = visuals.metal.Stage.open(look, 1920, 1080)?      // package visuals.metal
+/// // for every picture:
+/// ear.hear(samples)                                            // new stereo samples, 44,100 Hz
+/// stage.draw(ear, look.pack([], [], ear.signals())?, seconds, .None)?
+/// ```
+namespace visuals

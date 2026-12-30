@@ -1,0 +1,312 @@
+/// The panel on the right: the queue, or the words of the song.
+namespace bloodify
+
+fn draw_right(mut v: ui.View<Msg>, look: Look, s: State) {
+    if s.right_w() == 0.0 { return }
+    v.col("right", ui.Box { w: px(s.right_w()), h: .Fill, style: v.style(ui.Style { bg: .Some(ink(0x0e0a0b)), clip_children: true }) }) { v => match s.right {
+        .Queue => draw_queue(mut v, look, s)
+        .Lyrics => draw_words(mut v, look, s, s.right_w(), s.main_h(), 23.0)
+        .Now => draw_now(mut v, look, s, s.right_w() - 40.0)
+        .None => {}
+    } }
+}
+
+/// The song that plays: where it comes from, its picture, its words as they are sung, what follows.
+fn draw_now(mut v: ui.View<Msg>, look: Look, s: State, w: f32) {
+    let .Some(song) = s.song_now() else {
+        v.col("none", ui.Box { h: .Fill, align: .Center, justify: .Center }) { v => v.text("t", "Ничего не играет", v.style(type_of(14.0, MEDIUM, FAINT))) }
+        return
+    }
+    v.scroll("now", ui.Box { h: .Fill, gap: 0.0, pad: ui.Insets { left: 20.0, top: 10.0, right: 20.0, bottom: 24.0 } }) { v =>
+        v.row("head", ui.Box { h: px(44.0), align: .Center }) { v =>
+            let from = s.queue.from.clone()
+            words_button(mut v, "t", if s.queue.list_name().is_empty() { song.name } else { s.queue.list_name() }, type_of(16.0, HALF, TEXT), if from.contains(":") { .Go(.List(from)) } else { .Nothing })
+            v.space()
+            icon(mut v, s.way(), "x", "xmark", "Закрыть панель", 32.0, 12.0, DIM, .Show(.Now))
+        }
+        v.stack("art", ui.Box { w: px(w), h: px(w), style: v.style(ui.Style { radius: 10.0, bg: .Some(ink(0x120d0e)), shadow_blur: 30.0, shadow_dy: 10.0, shadow_alpha: 0.45 }) }) { v => cover(mut v, look, "c", song.cover, song.album, w, 10.0) }
+        gap(mut v, "g1", 14.0)
+        v.row("song", ui.Box { h: px(60.0), gap: 8.0, align: .Center }) { v =>
+            v.col("w", ui.Box { gap: 0.0 }) { v =>
+                line(mut v, "t", song.name, .Fill, type_of(24.0, BOLD, 0xffffff))
+                artists(mut v, "b", song, type_of(16.0, REGULAR, DIM), 0.0)
+            }
+            let on = if s.play.song is .Some(n) { s.lib.liked.contains(n) } else { false }
+            heart(mut v, look, s, "like", on, 42.0, 24.0, .LikeNow)
+            icon(mut v, s.way(), "add", "plus.circle", "Добавить в плейлист", 42.0, 22.0, DIM, .Adder { songs: [s.play.song ?? 0], x: s.w - s.right_w(), y: s.h * 0.5 })
+        }
+        gap(mut v, "g2", 16.0)
+        if s.words is .Timed(vs) {
+            draw_glimpse(mut v, look, s, vs, song, w)
+            gap(mut v, "g3", 16.0)
+        } else if s.words is .Plain(ls) && ls.len() > 0 {
+            draw_glimpse(mut v, look, s, [Verse { ms: 0, words: x.clone() } for x in ls.slice(0, std.num.min(ls.len(), 3))], song, w)
+            gap(mut v, "g3", 16.0)
+        }
+        let next: Vec<Entry> = []
+        for e in s.queue.mine { if next.len() < 3 { next.push(e) } }
+        for e in s.queue.rest { if next.len() < 3 { next.push(e) } }
+        if !next.is_empty() {
+            v.col("next", ui.Box { w: px(w), gap: 0.0, pad: ui.Insets { left: 8.0, top: 6.0, right: 8.0, bottom: 8.0 }, style: v.style(ui.Style { radius: 10.0, bg: .Some(white(0.05)) }) }) { v =>
+                v.row("h", ui.Box { h: px(40.0), align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { v =>
+                    line(mut v, "t", "Next in the queue", .Fill, type_of(15.5, HALF, TEXT))
+                    words_button(mut v, "all", "Open", type_of(14.0, REGULAR, DIM), .Show(.Queue))
+                }
+                for i in 0..next.len() {
+                    let n = s.lib.songs.get(next[i].song)
+                    v.row_ix(i, ui.Box { h: px(58.0), gap: 12.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: v.style(ui.Style { radius: 8.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(white(0.07)) }) }) { v =>
+                        v.on_click(.Line(next[i].key))
+                        cover(mut v, look, "c", n.cover, n.album, 44.0, 4.0)
+                        v.col("w", ui.Box { gap: 0.0 }) { v =>
+                            line(mut v, "t", n.name, .Fill, type_of(15.5, REGULAR, TEXT))
+                            line(mut v, "b", n.by, .Fill, type_of(14.0, REGULAR, DIM))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Three lines of the words, the one that is sung first, on the cover's colour. A press opens them all.
+fn draw_glimpse(mut v: ui.View<Msg>, look: Look, s: State, vs: Vec<Verse>, song: Song, w: f32) {
+    let light = if look.covers.tint(song.cover) is .Some(t) { ink(t) } else { ink(0x6a1020) }
+    let at = verse_at(vs, s.play.at_ms) ?? 0
+    let deep = mix(ink(0x120a0c), light, 0.42)
+    v.col("words", ui.Box { w: px(w), h: px(178.0), gap: 6.0, pad: ui.Insets { left: 16.0, top: 12.0, right: 16.0, bottom: 10.0 }, style: v.style(ui.Style { radius: 10.0, bg: .Some(deep), hover_bg: .Some(mix(ink(0x120a0c), light, 0.5)), clip_children: true }) }) { v =>
+        v.on_click(.Show(.Lyrics))
+        line(mut v, "h", "Lyrics", .Fill, type_of(15.5, HALF, TEXT))
+        for i in at..std.num.min(at + 3, vs.len()) {
+            line(mut v, ["a", "b", "c"][i - at], if vs[i].words.is_empty() { "♪" } else { vs[i].words }, .Fill, ui.Style { color: .Some(if i == at { ink(0xffffff) } else { white(0.72) }), font: ui.Font.sized(21.0, BOLD) })
+        }
+    }
+}
+
+fn draw_queue(mut v: ui.View<Msg>, look: Look, s: State) {
+    let h = s.main_h()
+    let off = std.f32.min(s.right_scroll, s.line_most())
+    let goal = if s.drag is .Some(d) && d.live { s.target(d) } else { Target.Nowhere }
+    let mine = s.queue.mine.len()
+    v.stack("queue", ui.Box { h: .Fill }) { v =>
+        // Only what shows is made: the lines have fixed places.
+        let rows: f32 = s.line_top(true) - off
+        for i in 0..mine {
+            let y = rows + i.to_f32() * LINE_ROW
+            if y > 0.0 - LINE_ROW && y < h { draw_line(mut v, look, s, s.queue.mine[i], y, goal) }
+        }
+        let top = s.line_top(false) - off
+        let first = if top < 0.0 { ((0.0 - top) / LINE_ROW).to_u64() } else { 0 }
+        for i in first..std.num.min(first + (h / LINE_ROW).to_u64() + 2, s.queue.rest.len()) {
+            draw_line(mut v, look, s, s.queue.rest[i], top + i.to_f32() * LINE_ROW, goal)
+        }
+        v.col("heads", ui.Box { h: .Fill, pad: ui.Insets { left: 20.0, top: 0.0, right: 12.0, bottom: 0.0 } }) { v =>
+            v.spacer("s", .Fill, px(std.f32.max(18.0 - off, 0.0)))
+            if off < 18.0 + 24.0 { line(mut v, "now", "Now playing", .Fill, type_of(15.5, HALF, TEXT)) }
+        }
+        if s.song_now() is .Some(song) && off < LINE_TOP {
+            at_y(mut v, "nowrow", 48.0 - off, 64.0) { v =>
+                cover(mut v, look, "c", song.cover, song.album, 56.0, 6.0)
+                v.col("w", ui.Box { gap: 1.0 }) { v =>
+                    line(mut v, "t", song.name, .Fill, type_of(16.0, MEDIUM, BRIGHT))
+                    line(mut v, "b", song.by, .Fill, type_of(14.0, REGULAR, DIM))
+                }
+            }
+        }
+        if off < LINE_TOP {
+            at_y(mut v, "head1", LINE_TOP - 46.0 - off, 40.0) { v =>
+                line(mut v, "t", if mine > 0 { "Далее в очереди" } else if s.queue.rest.is_empty() { "Очередь пуста" } else { s.next_from() }, .Fill, type_of(15.5, HALF, TEXT))
+                if mine > 0 { pill_small(mut v, "clear", "Очистить", .Act(.Unline)) }
+            }
+        }
+        let y = s.line_top(false) - 44.0 - off
+        if mine > 0 && s.queue.rest.len() > 0 && y > -40.0 && y < h {
+            at_y(mut v, "head2", y, 40.0) { v => line(mut v, "t", s.next_from(), .Fill, type_of(15.5, HALF, TEXT)) }
+        }
+        if goal is .LineEnd && s.drag is .Some(d) && d.y < s.h - BAR_H {
+            at_y(mut v, "end", s.line_top(true) + mine.to_f32() * LINE_ROW - off - 1.0, 2.0) { v => v.rect("l", ui.Box { h: px(2.0), style: v.style(ui.Style { corners: .Capsule, bg: .Some(ink(BRIGHT)) }) }) }
+        }
+    }
+    v.on_input { move e => list_input(e, s, .RightScroll(wheel_of(e))) }
+}
+
+/// A row at a height of the panel's own.
+fn at_y(mut v: ui.View<Msg>, key: str, y: f32, h: f32, body: (mut ui.View<Msg>) -> ()) {
+    // A box can't stand above its parent: what is cut off at the top is cut off here.
+    let up = std.f32.min(y, 0.0)
+    v.col(key, ui.Box { h: px(std.f32.max(y, 0.0) + h + up), pad: ui.Insets { left: 20.0, top: std.f32.max(y, 0.0), right: 14.0, bottom: 0.0 } }) { v =>
+        v.row("r", ui.Box { h: px(h), gap: 12.0, align: .Center }) { v => body(mut v) }
+    }
+}
+
+fn pill_small(mut v: ui.View<Msg>, key: str, label: str, move msg: Msg) {
+    v.row(key, ui.Box { w: .Hug, h: px(24.0), align: .Center, pad: ui.Insets.xy(10.0, 0.0), style: v.style(ui.Style { corners: .Capsule, bg: .Some(white(0.07)), hover_bg: .Some(white(0.14)) }) }) { v =>
+        v.on_click(msg)
+        v.text("t", label, v.style(type_of(13.0, HALF, DIM)))
+    }
+}
+
+fn draw_line(mut v: ui.View<Msg>, look: Look, s: State, e: Entry, y: f32, goal: Target) {
+    let song = s.lib.songs.get(e.song)
+    let id = v.id_at("line", e.key)
+    let hot = (!s.rolling && v.hover_within(id))
+    let up = std.f32.max(0.0 - y, 0.0)
+    v.col_at("line", e.key, ui.Box { h: px(std.f32.max(y, 0.0) + LINE_ROW - up), pad: ui.Insets { left: 12.0, top: std.f32.max(y, 0.0), right: 8.0, bottom: 0.0 } }) { v =>
+        v.row("r", ui.Box { h: px(LINE_ROW), gap: 12.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: v.style(ui.Style { radius: 8.0, bg: .Some(if hot { white(0.07) } else { ui.Color.clear() }), border_w: if goal == .Line(e.key) { 1.0 } else { 0.0 }, border: .Some(ink(BRIGHT)) }) }) { v =>
+            cover(mut v, look, "c", song.cover, song.album, 40.0, 4.0)
+            v.col("w", ui.Box { gap: 0.0 }) { v =>
+                line(mut v, "t", song.name, .Fill, type_of(14.5, REGULAR, TEXT))
+                line(mut v, "b", song.by, .Fill, type_of(14.0, REGULAR, DIM))
+            }
+            if hot { symbol(mut v, s.way(), "g", "line.3.horizontal", 24.0, 12.0, 2, ink(FAINT)) } else { v.text_box("l", clock(song.ms), px(40.0), px(19.0), v.style(ui.Style { color: .Some(ink(FAINT)), font: ui.Font.aligned(13.0, DIGITS, .Right) })) }
+        }
+    }
+}
+
+fn State.next_from(s: State) -> str { if s.queue.list_name().is_empty() { "Далее" } else { "Далее из «${s.queue.list_name()}»" } }
+
+/// The line that is sung at `ms`.
+pub fn verse_at(vs: Vec<Verse>, ms: u64) -> Option<u64> {
+    let lo: u64 = 0
+    let hi = vs.len()
+    while lo < hi {
+        let m = (lo + hi) / 2
+        if vs[m].ms <= ms + 250 { lo = m + 1 } else { hi = m }
+    }
+    if lo == 0 { .None } else { .Some(lo - 1) }
+}
+
+/// The words, with the line that is sung in the middle. A click on a line goes there.
+fn draw_words(mut v: ui.View<Msg>, look: Look, s: State, w: f32, h: f32, size: f32) {
+    let quiet: str = match s.words {
+        .None => if s.play.song is .None { "Включите трек, чтобы увидеть текст" } else { "" }
+        .Loading => ""
+        .Missing => "Нет текста для этого трека"
+        .Plain(ls) => {
+            v.scroll("words", ui.Box { h: .Fill, gap: size * 0.4, pad: ui.Insets { left: size, top: size * 2.0, right: size, bottom: size * 4.0 } }) { v =>
+                for i in 0..ls.len() { v.item_styled(i, ls[i], v.style(type_of(size * 0.8, HALF, 0xd9cfd0))) }
+            }
+            return
+        }
+        .Timed(vs) => {
+            draw_verses(mut v, s, vs, w, h, size)
+            return
+        }
+    }
+    v.col("quiet", ui.Box { h: .Fill, align: .Center, justify: .Center }) { v =>
+        if quiet.is_empty() { spinner(mut v, "s", 40.0, ink(BLOOD)) } else { v.text("t", quiet, v.style(type_of(15.5, MEDIUM, FAINT))) }
+    }
+}
+
+/// How the lines of the words stand for a panel `w` wide: the rows of each as they break, and where each begins.
+struct Laid { rows: Vec<Vec<str>>, tops: Vec<f32>, row: f32, air: f32 }
+
+fn lay_verses(mut v: ui.View<Msg>, vs: Vec<Verse>, w: f32, size: f32) -> Laid {
+    let l = Laid { rows: [], tops: [], row: std.f32.ceil(size * 1.28), air: std.f32.ceil(size * 0.75) }
+    let y: f32 = 0.0
+    for x in vs {
+        let rows = broken(mut v, if x.words.is_empty() { "♪" } else { x.words }, ui.Font.sized(size, BOLD), w)
+        l.tops.push(y)
+        y += rows.len().to_f32() * l.row + l.air
+        l.rows.push(rows)
+    }
+    l.tops.push(y)
+    l
+}
+
+fn draw_verses(mut v: ui.View<Msg>, s: State, vs: Vec<Verse>, w: f32, h: f32, size: f32) {
+    let now = verse_at(vs, s.play.at_ms)
+    let l = lay_verses(mut v, vs, w - size * 2.2, size)
+    let n = vs.len()
+    // The middle of the sung line stands a little above the panel's middle.
+    let lead = h * 0.42
+    let sung = l.tops[now ?? 0]
+    let last = if n > 0 { l.tops[n - 1] } else { 0.0 }
+    let glide = v.spring("verse", s.words_off ?? sung, ui.motion.SETTLE)
+    let off = std.f32.clamp(if s.words_off is .Some(x) { x } else { glide }, 0.0, last)
+    // The lines that show; above the first and below the last there is air, so that these can be sung in the middle too.
+    let first: u64 = 0
+    while first + 1 < n && lead + l.tops[first + 1] - off <= 0.0 { first += 1 }
+    let end = first
+    while end < n && lead + l.tops[end] - off < h { end += 1 }
+    let from = if first == 0 { 0 } else { first + 1 }
+    let at = ui.ListAt { first: from, end: end + 1, anchor: from, top: if first == 0 { 0.0 - off } else { lead + l.tops[first] - off }, sticky: .None, count: n + 1 }
+    v.stack("verses", ui.Box { h: .Fill }) { v =>
+        v.list("in", ui.Box { h: .Fill }, at) { v =>
+            for b in from..end + 1 {
+                if b == 0 { v.spacer("lead", .Fill, px(lead)) } else { draw_verse(mut v, l, b - 1, now, size) }
+            }
+        }
+        v.on_input { move e => if e.kind is .Wheel { dy, .. } { .Send(.WordsScroll { by: dy, from: off, last }) } else { .Pass } }
+        if s.words_off is .Some(_) {
+            v.col("back", ui.Box { h: .Fill, align: .Center, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 20.0 } }) { v => pill(mut v, "b", "Back to now", "", true, .WordsBack) }
+        }
+    }
+}
+
+fn draw_verse(mut v: ui.View<Msg>, l: Laid, i: u64, now: Option<u64>, size: f32) {
+    let at = now ?? 0
+    let d = std.num.min(if i < at { at - i } else { i - at }, 6).to_f32()
+    let color = if now == .Some(i) { ink(0xffffff) } else { white(std.f32.max(0.66 - d * 0.07, 0.2)) }
+    v.stack_at("verse", i, ui.Box { h: px(l.tops[i + 1] - l.tops[i]), pad: ui.Insets { left: size * 0.7, top: 0.0, right: size * 0.7, bottom: 0.0 } }) { v =>
+        v.col("in", ui.Box { h: .Fill, pad: ui.Insets { left: size * 0.4, top: l.air * 0.5, right: size * 0.4, bottom: 0.0 } }) { v =>
+            v.decorative()
+            for k in 0..l.rows[i].len() { v.row_ix(k, ui.Box { h: px(l.row) }) { v => v.text_box("t", l.rows[i][k], .Fill, px(l.row), v.style(ui.Style { color: .Some(color), font: ui.Font.sized(size, BOLD) })) } }
+        }
+        // Only the line that is sung is lit: the one under the pointer gets a ground.
+        unseen(mut v, "b", std.text.join(l.rows[i], " "), ui.Style { radius: 8.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(white(0.07)) }, .WordsAt(i))
+    }
+}
+
+/// Text in rows that fit into `w`: broken at spaces, between the signs of Chinese and Japanese, and inside of a word only
+/// where nothing else helps.
+fn broken(mut v: ui.View<Msg>, text: str, font: ui.Font, w: f32) -> Vec<str> {
+    if v.measure_text(text, font) <= w { return [text.clone()] }
+    let out: Vec<str> = []
+    let row: str = ""
+    for piece in pieces(text) {
+        if !row.is_empty() && v.measure_text("$row${piece.trim_end()}", font) > w {
+            out.push(row.trim_end())
+            row = ""
+        }
+        if row.is_empty() && v.measure_text(piece.trim_end(), font) > w {
+            let i: u64 = 0
+            while i < piece.len() {
+                let end = piece.next_grapheme(i)
+                let c = piece[i..end]
+                i = end
+                if !row.is_empty() && v.measure_text("$row$c", font) > w {
+                    out.push(row.clone())
+                    row = ""
+                }
+                row.push(c)
+            }
+        } else { row.push(piece) }
+    }
+    if !row.trim_end().is_empty() { out.push(row.trim_end()) }
+    out
+}
+
+/// The parts of a text after which it may break.
+fn pieces(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let part: str = ""
+    let wide_before = false
+    for c in text.chars() {
+        let u: u32 = c
+        let wide = u >= 0x2e80 && u < 0xa4d0 || u >= 0xf900 && u < 0xfb00 || u >= 0xff01 && u < 0xffa0
+        // These never begin a row: closing marks, small kana, the long vowel.
+        let stays = for x in "、。，．・：；？！」』）】〉》ーっゃゅょぁぃぅぇぉッャュョァィゥェォ々".chars() { if x == c { break true } } else { false }
+        if wide_before && !stays || wide && !stays && !part.is_empty() {
+            out.push(part.clone())
+            part = ""
+        }
+        std.text.push_char(mut part, c)
+        if u == 32 {
+            out.push(part.clone())
+            part = ""
+        }
+        wide_before = wide
+    }
+    if !part.is_empty() { out.push(part) }
+    out
+}

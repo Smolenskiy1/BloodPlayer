@@ -1,9 +1,13 @@
 # Build outputs & archives
 dist/
 build/
+out/
+macos/out/
 DerivedData/
 *.ipa
 *.app
+*.dmg
+*.exe
 *.dSYM
 *.zip
 

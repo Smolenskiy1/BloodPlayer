@@ -1,0 +1,405 @@
+namespace visuals
+
+// A visual is one WGSL file with `fn shade(uv, px) -> vec4f` and its sliders in `struct Params`. Blood's `shader` package reads
+// it and writes the Metal version; here it also gets to hear: `sound.NAME`, `spectrum(x)`, `wave(x)`, `waves(x)`,
+// `past(x, seconds)`, and its own last picture: `last(uv)`, and `glow(uv, size)`, the same blurred.
+
+/// What is wrong with a visual, where (a line of its file, 0 for all of it), and what to do.
+pub struct Problem {
+    pub line: u64
+    pub what: str
+    pub fix: str = ""
+}
+
+pub struct Visual {
+    priv shader: shader.Shader
+    priv wgsl: str
+    priv msl: str
+    priv sounds: Vec<u64>
+    priv blurs: bool
+    priv keeps: bool
+    priv crisp: bool
+}
+
+/// Floats in what `Ear.pack` writes.
+pub const PACKED: u64 = 8832
+
+// Bodies the reader can follow; the number in each finds it again, to put the true one there.
+priv const STUBS: str = "
+fn last(uv: vec2f) -> vec4f { return vec4f(uv * frame.pad0, 70001.0, 0.0); }
+fn glow(uv: vec2f, size: f32) -> vec4f { return vec4f(uv * frame.pad0 + size, 70002.0, 0.0); }
+fn spectrum(x: f32) -> f32 { return x * frame.pad0 + 70003.0; }
+fn wave(x: f32) -> f32 { return x * frame.pad0 + 70004.0; }
+fn waves(x: f32) -> vec2f { return vec2f(x * frame.pad0, 70005.0); }
+fn past(x: f32, seconds: f32) -> f32 { return x * frame.pad0 + seconds + 70006.0; }
+"
+priv const OURS: [str; 6] = ["last", "glow", "spectrum", "wave", "waves", "past"]
+
+priv const WGSL_TRUE: [str; 6] = [
+    "return textureSampleLevel(vis_last, vis_smooth, uv, 0.0);",
+    "return vis_glow(uv, size);",
+    "let i = clamp(x, 0.0, 1.0) * 127.0; let f = fract(i); let a = u32(i); return mix(vis_float(a), vis_float(min(a + 1u, 127u)), f);",
+    "let w = waves(x); return (w.x + w.y) * 0.5;",
+    "let i = clamp(x, 0.0, 1.0) * 255.0; let f = fract(i); let a = u32(i); let b = min(a + 1u, 255u); return mix(vec2f(vis_float(128u + a * 2u), vis_float(129u + a * 2u)), vec2f(vis_float(128u + b * 2u), vis_float(129u + b * 2u)), f);",
+    "return vis_past(x, seconds);",
+]
+
+priv const WGSL_AFTER: str = "
+@group(0) @binding(2) var<uniform> vis_heard: array<vec4f, 2208>;
+@group(0) @binding(3) var vis_last: texture_2d<f32>;
+@group(0) @binding(4) var vis_smooth: sampler;
+fn vis_float(i: u32) -> f32 { return vis_heard[i >> 2u][i & 3u]; }
+fn vis_glow(uv: vec2f, size: f32) -> vec4f {
+  let full = vec2f(textureDimensions(vis_last));
+  let lod = clamp(log2(max(size * min(full.x, full.y), 1.0)), 0.0, f32(textureNumLevels(vis_last) - 1u));
+  // Four taps between the texels blur as far as nine on them.
+  let s = exp2(lod) / full * 0.53;
+  let t = vec2f(s.x, -s.y);
+  return (textureSampleLevel(vis_last, vis_smooth, uv + s, lod) + textureSampleLevel(vis_last, vis_smooth, uv - s, lod)
+    + textureSampleLevel(vis_last, vis_smooth, uv + t, lod) + textureSampleLevel(vis_last, vis_smooth, uv - t, lod)) * 0.25;
+}
+fn vis_past(x: f32, seconds: f32) -> f32 {
+  let i = clamp(x, 0.0, 1.0) * 63.0;
+  let r = clamp(seconds * 43.06640625 - frame.pad0, 0.0, 126.0);
+  let a = u32(i); let b = min(a + 1u, 63u); let q = u32(r);
+  let t = 640u + q * 64u; let u = t + 64u;
+  return mix(mix(vis_float(t + a), vis_float(t + b), fract(i)), mix(vis_float(u + a), vis_float(u + b), fract(i)), fract(r));
+}
+@fragment
+fn vis_fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
+  _ = params;
+  _ = vis_heard[0];
+  _ = textureSampleLevel(vis_last, vis_smooth, vec2f(0.0), 0.0);
+  let c = shade(pos.xy / frame.resolution, pos.xy);
+  // What is no number would spread through the next pictures: min and max turn it into one.
+  return vec4f(min(max(c.rgb, vec3f(0.0)), vec3f(60.0)), min(max(c.a, -1000.0), 1000.0));
+}
+"
+
+priv const MSL_TRUE: [str; 6] = [
+    "return _f.last.sample(vis_smooth, v0, level(0.0f));",
+    "return vis_glow(_f, v0, v1);",
+    "float i = clamp(v0, 0.0f, 1.0f) * 127.0f; uint a = uint(i); return mix(vis_float(_f, a), vis_float(_f, min(a + 1u, 127u)), fract(i));",
+    "float2 w = vis_waves(_f, v0); return (w.x + w.y) * 0.5f;",
+    "return vis_waves(_f, v0);",
+    "return vis_past(_f, v0, v1);",
+]
+
+priv const MSL_FRAME: str = "  float past;
+  texture2d<float> last;
+  constant float4 *heard;
+};
+constexpr sampler vis_smooth(filter::linear, mip_filter::linear, address::clamp_to_edge);
+static inline float vis_float(constant Frame &f, uint i) { return f.heard[i >> 2u][i & 3u]; }
+static inline float2 vis_waves(constant Frame &f, float x) {
+  float i = clamp(x, 0.0f, 1.0f) * 255.0f; uint a = uint(i); uint b = min(a + 1u, 255u);
+  return mix(float2(vis_float(f, 128u + a * 2u), vis_float(f, 129u + a * 2u)), float2(vis_float(f, 128u + b * 2u), vis_float(f, 129u + b * 2u)), fract(i));
+}
+static inline float vis_past(constant Frame &f, float x, float seconds) {
+  float i = clamp(x, 0.0f, 1.0f) * 63.0f;
+  float r = clamp(seconds * 43.06640625f - f.past, 0.0f, 126.0f);
+  uint a = uint(i); uint b = min(a + 1u, 63u); uint t = 640u + uint(r) * 64u; uint u = t + 64u;
+  return mix(mix(vis_float(f, t + a), vis_float(f, t + b), fract(i)), mix(vis_float(f, u + a), vis_float(f, u + b), fract(i)), fract(r));
+}
+static inline float4 vis_glow(constant Frame &f, float2 uv, float size) {
+  float2 full = float2(f.last.get_width(), f.last.get_height());
+  float lod = clamp(log2(max(size * min(full.x, full.y), 1.0f)), 0.0f, float(f.last.get_num_mip_levels() - 1u));
+  float2 s = exp2(lod) / full * 0.53f;
+  float2 t = float2(s.x, -s.y);
+  return (f.last.sample(vis_smooth, uv + s, level(lod)) + f.last.sample(vis_smooth, uv - s, level(lod))
+    + f.last.sample(vis_smooth, uv + t, level(lod)) + f.last.sample(vis_smooth, uv - t, level(lod))) * 0.25f;
+}
+"
+
+/// How a picture reaches the screen, in Metal: 8 bits a colour, with noise under one step so that no bands show.
+pub const SHOW_MSL: str = "#include <metal_stdlib>
+using namespace metal;
+vertex float4 show_vs(uint i [[vertex_id]]) {
+  float2 p = float2(float((i << 1u) & 2u), float(i & 2u));
+  return float4(p * 2.0f - 1.0f, 0.0f, 1.0f);
+}
+static float show_noise(uint2 p, uint n) {
+  uint h = p.x * 1597334677u ^ p.y * 3812015801u ^ n * 2798796415u;
+  h = (h ^ (h >> 16u)) * 1664525u + 1013904223u; h ^= h >> 15u; h *= 2246822519u; h ^= h >> 13u;
+  return float(h >> 8u) / 16777216.0f;
+}
+fragment float4 show_fs(float4 pos [[position]], texture2d<float> picture [[texture(0)]], constant uint &count [[buffer(0)]]) {
+  constexpr sampler s(filter::linear);
+  float2 size = float2(picture.get_width(), picture.get_height());
+  float3 c = clamp(picture.sample(s, pos.xy / size).rgb, 0.0f, 1.0f);
+  uint2 p = uint2(pos.xy);
+  float3 n = float3(show_noise(p, count * 3u), show_noise(p, count * 3u + 1u), show_noise(p, count * 3u + 2u));
+  return float4(c + (n - 0.5f) / 255.0f, 1.0f);
+}
+"
+
+/// The same for WebGPU.
+pub const SHOW_WGSL: str = "@group(0) @binding(0) var picture: texture_2d<f32>;
+@group(0) @binding(1) var smooth_: sampler;
+@group(0) @binding(2) var<uniform> count: vec4u;
+@vertex fn show_vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+  return vec4f(vec2f(f32((i << 1u) & 2u), f32(i & 2u)) * 2.0 - 1.0, 0.0, 1.0);
+}
+fn noise(p: vec2u, n: u32) -> f32 {
+  var h = (p.x * 1597334677u) ^ (p.y * 3812015801u) ^ (n * 2798796415u);
+  h = (h ^ (h >> 16u)) * 1664525u + 1013904223u; h ^= h >> 15u; h *= 2246822519u; h ^= h >> 13u;
+  return f32(h >> 8u) / 16777216.0;
+}
+@fragment fn show_fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
+  let c = clamp(textureSampleLevel(picture, smooth_, pos.xy / vec2f(textureDimensions(picture)), 0.0).rgb, vec3f(0.0), vec3f(1.0));
+  let p = vec2u(pos.xy);
+  let n = vec3f(noise(p, count.x * 3u), noise(p, count.x * 3u + 1u), noise(p, count.x * 3u + 2u));
+  return vec4f(c + (n - 0.5) / 255.0, 1.0);
+}
+@fragment fn half_fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
+  // The next smaller size of a picture, for `glow`.
+  return textureSampleLevel(picture, smooth_, pos.xy * 2.0 / vec2f(textureDimensions(picture)), 0.0);
+}
+"
+
+/// Reads a visual. The first thing wrong with it comes back with its line.
+pub fn Visual.read(source: str) -> Visual fails { Problem } {
+    let text = try { with_sound(source)? } catch {
+        shader.Error { msg, line } => fail Problem { line, what: msg }
+        p => fail p
+    }
+    let made = try { shader.load_source("visual", text)? } catch { e => fail explain(e, source) }
+    let msl = try { made.msl()? } catch { e => fail explain(e, source) }
+    heavy(made.wgsl())?
+    let sounds: Vec<u64> = []
+    for name in SIGNALS {
+        let .Some(i) = made.schema().find("sound_$name") else { fail Problem { line: 0, what: "the signal `$name` got lost" } }
+        sounds.push(i)
+    }
+    let wgsl: str = made.wgsl().to_owned()
+    for i in 0..OURS.len() {
+        wgsl = put_true(wgsl, 70001 + i, WGSL_TRUE[i])
+        msl = put_true(msl, 70001 + i, MSL_TRUE[i])
+    }
+    wgsl.push(WGSL_AFTER)
+    msl = msl.replace("  float pad0;\n};\nstatic_assert(sizeof(Frame) == 32, \"\");\n", MSL_FRAME)
+    msl.push(msl_entry(msl))
+    Visual { shader: move made, wgsl, msl, sounds, blurs: source.contains("glow("), keeps: source.contains("glow(") || source.contains("last("), crisp: source.contains("// @crisp") }
+}
+
+/// The most work one pixel may ask for, loops counted once: words of the program that run, by a rough count. Loops are
+/// held to 256 turns a pixel by Blood's `shader`; this holds functions that call functions that call functions, so that even
+/// the smallest trial of a visual ends soon. What a visual really costs is measured, bit by bit, where it is drawn.
+pub const MOST_WORK: u64 = 100000
+
+priv fn heavy(wgsl: str) fails { Problem } {
+    let work = work_of(wgsl)
+    if work > MOST_WORK {
+        fail Problem { line: 0, what: "too much work for each pixel: about $work steps, and $MOST_WORK is the limit", fix: "Call big functions (fbm, gnoise3, glow) fewer times: functions that call functions multiply." }
+    }
+}
+
+/// The words that run for one pixel in `shade`, with those of the functions it calls.
+pub fn work_of(wgsl: str) -> u64 {
+    let toks = shader.lex(wgsl) catch { shader.Error { .. } => return 0 }
+    let names: Vec<str> = []
+    let own: Vec<u64> = []
+    let calls: Vec<Vec<str>> = []
+    let i: u64 = 0
+    while i + 1 < toks.len() {
+        if !(toks[i].kind == shader.T_IDENT && wgsl[toks[i].a..toks[i].b] == "fn") {
+            i += 1
+            continue
+        }
+        names.push(wgsl[toks[i + 1].a..toks[i + 1].b].clone())
+        while i < toks.len() && wgsl[toks[i].a..toks[i].b] != "{" { i += 1 }
+        let depth: u64 = 0
+        let words: u64 = 0
+        let called: Vec<str> = []
+        while i < toks.len() {
+            let w = wgsl[toks[i].a..toks[i].b]
+            if w == "{" { depth += 1 } else if w == "}" {
+                depth -= 1
+                if depth == 0 { break }
+            }
+            words += 1
+            if toks[i].kind == shader.T_IDENT && i + 1 < toks.len() && wgsl[toks[i + 1].a..toks[i + 1].b] == "(" { called.push(w.clone()) }
+            i += 1
+        }
+        let name = names[names.len() - 1].clone()
+        // A blurred look at the last picture is nine looks.
+        own.push(words + if name == "glow" { 300 } else if name == "last" { 30 } else if among(OURS, name) { 80 } else { 0 })
+        calls.push(called)
+    }
+    let all = own.clone()
+    let top: u64 = 1000000000
+    // As often as functions can be stacked; it stops when nothing changes.
+    for _ in 0..names.len() {
+        let changed: bool = false
+        for f in 0..names.len() {
+            let sum = own[f]
+            for c in calls[f] {
+                for g in 0..names.len() {
+                    if names[g] == c { sum = std.num.min(sum + all[g], top) }
+                }
+            }
+            if sum != all[f] {
+                all[f] = sum
+                changed = true
+            }
+        }
+        if !changed { break }
+    }
+    for f in 0..names.len() { if names[f] == "shade" { return all[f] } }
+    0
+}
+
+/// Puts a true body where the stub with this number is.
+priv fn put_true(s: str, number: u64, body: str) -> str {
+    let mark: str = "$number"
+    let out: str = ""
+    let first: bool = true
+    for line in s.split("\n") {
+        if !first { out.push("\n") }
+        first = false
+        if line.contains(mark) {
+            let from = line.find("return") ?? 0
+            let to = line.find(";") ?? line.len() - 1
+            out.push(line[0..from])
+            out.push(body)
+            out.push(line[to + 1..line.len()])
+        } else { out.push(line) }
+    }
+    out
+}
+
+/// A second way in beside the package's own: it keeps what is brighter than white, for the next picture.
+priv fn msl_entry(msl: str) -> str {
+    let from = msl.find("fragment float4 shader_fs(") ?? 0
+    let to = msl.find("fragment float4 shader_fs_pm(") ?? msl.len()
+    msl[from..to].clone().replace("shader_fs(", "vis_fs(").replace("return clamp(", "float4 c = float4(").replace(", float4(0.0f), float4(1.0f));", ");\n  return float4(fmin(fmax(c.rgb, 0.0f), 60.0f), fmin(fmax(c.a, -1000.0f), 1000.0f));")
+}
+
+priv fn among(names: [str], name: str) -> bool {
+    for n in names { if n == name { return true } }
+    false
+}
+
+/// The hidden fields as an unknown name's message lists them after a visual's own.
+priv fn fields_text() -> str {
+    let out: str = ""
+    for name in SIGNALS { out.push(", sound_$name") }
+    out
+}
+
+/// `sound.bass` becomes a hidden field of `Params`, on the same line, so that lines keep their numbers.
+priv fn with_sound(source: str) -> str fails { shader.Error, Problem } {
+    let toks = shader.lex(source)?
+    let out: str = ""
+    let done: u64 = 0
+    let fields: str = " "
+    for name in SIGNALS { fields.push("sound_$name: f32, ") }
+    let had_params: bool = false
+    for i in 0..toks.len() {
+        let t = toks[i]
+        if t.kind != shader.T_IDENT { continue }
+        let word = source[t.a..t.b]
+        let next: str = if i + 1 < toks.len() { source[toks[i + 1].a..toks[i + 1].b] } else { "" }
+        let before: str = if i > 0 { source[toks[i - 1].a..toks[i - 1].b] } else { "" }
+        if word == "sound" && next == "." && before != "." && i + 2 < toks.len() {
+            let name = source[toks[i + 2].a..toks[i + 2].b]
+            if !among(SIGNALS, name) {
+                fail Problem { line: t.line, what: "there is no `sound.$name`", fix: "The signals: ${std.text.join(signal_names(), ", ")}." }
+            }
+            out.push(source[done..t.a])
+            out.push("params.sound_$name")
+            done = toks[i + 2].b
+        }
+        if before == "fn" && among(OURS, word) {
+            fail Problem { line: t.line, what: "`$word` is already a function of every visual", fix: "Give yours another name." }
+        }
+        if word == "Params" && before == "struct" {
+            had_params = true
+            let j = i + 1
+            while j < toks.len() && source[toks[j].a..toks[j].b] != "}" { j += 1 }
+            if j == toks.len() { fail Problem { line: t.line, what: "`struct Params` has no end", fix: "Close it with `}`." } }
+            let last = source[toks[j - 1].a..toks[j - 1].b]
+            if last != "," && last != "{" {
+                out.push(source[done..toks[j - 1].b])
+                out.push(",")
+                done = toks[j - 1].b
+            }
+            out.push(source[done..toks[j].a])
+            out.push(fields)
+            done = toks[j].a
+        }
+    }
+    out.push(source[done..source.len()])
+    if !had_params { out.push("\nstruct Params {$fields}\n") }
+    out.push(STUBS)
+    out
+}
+
+priv fn signal_names() -> Vec<str> {
+    let out: Vec<str> = []
+    for s in SIGNALS { out.push(s.clone()) }
+    out
+}
+
+/// The reader's words, and what usually helps.
+priv fn explain(e: shader.Error, source: str) -> Problem {
+    let m: str = e.msg.replace("MSL ", "").replace("params.sound_", "sound.")
+    let fix: str = if m.contains("fn shade") {
+        "Every visual needs `fn shade(uv: vec2f, px: vec2f) -> vec4f { ... }`."
+    } else if m.contains("mixed operand") || m.contains("type mismatch") || m.contains("matching lanes") {
+        "WGSL never converts by itself: write `1.0` and not `1`, `f32(i)` for a whole number, `vec3f(x)` for a vector of one number."
+    } else if m.contains("unknown") || m.contains("undeclared") || m.contains("not defined") {
+        "Check the spelling. Textures, matrices, arrays and structs of your own are not there; `rot2(p, angle)` turns a point."
+    } else if m.contains("immutable") || m.contains("assign") {
+        "`let` is fixed: use `var` for what changes."
+    } else if m.contains("expected `;`") {
+        "The line before may lack its `;`."
+    } else if m.contains("recursion") {
+        "A function cannot call itself: use a loop."
+    } else if m.contains("depth") || m.contains("nesting") {
+        "Split it into smaller functions."
+    } else { "" }
+    let lines = shader.line_count(source) + 1
+    Problem { line: if e.line > lines { 0 } else { e.line }, what: m, fix }
+}
+
+pub fn Visual.name(v: Visual) -> str { v.shader.schema().meta.name.clone() }
+pub fn Visual.about(v: Visual) -> str { v.shader.schema().meta.about.clone() }
+
+/// The whole WGSL module: `shader_vs`, `vis_fs`; bindings 0 frame, 1 params, 2 what the ear packs, 3 the last picture,
+/// 4 a smooth sampler.
+pub fn Visual.wgsl(v: Visual) -> view str from { v } { v.wgsl }
+
+/// The same for Metal: `shader_vs`, `vis_fs`; buffers 0 (`pack_frame`, then the last picture and what the ear packs) and 1.
+pub fn Visual.msl(v: Visual) -> view str from { v } { v.msl }
+
+/// Its sliders, colours and switches, without the signals.
+pub fn Visual.sliders(v: Visual) -> Vec<shader.Param> {
+    [p.clone() for p in v.shader.schema().params() if !p.name.starts_with("sound_")]
+}
+
+/// The settings as bytes: what is `given` by name, `tokens` such as `--cover-1` (`cover_tokens`), and the signals.
+pub fn Visual.pack(v: Visual, given: [shader.Setting], tokens: [shader.Setting], s: Signals) -> Vec<u8> fails { Problem } {
+    let schema = v.shader.schema()
+    // A colour can ask for one of the cover, and has its own while there is none.
+    let values = try { shader.bind_values(schema, given, tokens)? } catch { e => fail Problem { line: e.line, what: e.msg.replace("${fields_text()})", ")") } }
+    let now = s.values()
+    for i in 0..now.len() { values[v.sounds[i]] = shader.vf1(now[i]) }
+    shader.pack_params(schema, values)
+}
+
+/// Whether it calls `glow`.
+pub fn Visual.blurs(v: Visual) -> bool { v.blurs }
+/// Whether it looks at its last picture, blurred or not.
+pub fn Visual.keeps(v: Visual) -> bool { v.keeps }
+/// Made of thin lines (`// @crisp` in its file): drawn with fewer pixels than the screen has it would look broken. Where time
+/// is short it gets fewer pictures a second instead.
+pub fn Visual.crisp(v: Visual) -> bool { v.crisp }
+
+/// The first 32 bytes every visual reads as `frame.`: size, `time` in seconds, pointer, the picture's number.
+pub fn pack_frame(width: u64, height: u64, time: f32, count: u64, past_part: f32) -> Vec<u8> {
+    let out = shader.pack_frame(shader.frame_values(width, height, time, 1.0, 0.5, 0.5, (count % 4096).to_f32()))
+    let bits = std.f32.to_bits(past_part)
+    for i in 0u32..4 { out[28 + i.to_u64()] = (bits >> (i * 8)).to_u8() }
+    out
+}

@@ -1,0 +1,164 @@
+/// Home, search and settings.
+namespace bloodify
+
+fn draw_home_head(mut v: ui.View<Msg>, look: Look, s: State) {
+    v.col("h", ui.Box { h: .Fill, pad: ui.Insets { left: 32.0, top: PAGE_TOP, right: 32.0, bottom: 0.0 } }) { v =>
+        let hello = if s.hour < 5 { "Доброй ночи" } else if s.hour < 12 { "Доброе утро" } else if s.hour < 18 { "Добрый день" } else { "Добрый вечер" }
+        v.text_box("hello", hello, .Fill, px(60.0), v.style(type_of(50.0 * look.title, TITLES, 0xffffff)))
+        v.describe_heading()
+        v.spacer("s", .Fill, px(16.0))
+        if s.recent.is_empty() && s.home.is_empty() {
+            let local_n = if s.lib.list(LOCAL) is .Some(l) { l.rows.len() } else { 0 }
+            if local_n == 0 {
+                nothing(mut v, s.way(), "guest", "music.note.list", "Добавьте папку с музыкой (MP3, FLAC, OGG, WAV, M4A, AAC), чтобы начать.") { v =>
+                    pill(mut v, "add", "Добавить папку", "", true, .AddFolder)
+                }
+            } else {
+                nothing(mut v, s.way(), "ready", "music.note.list", "На этом Mac ${count(local_n)} треков, готовых к воспроизведению.") { v =>
+                    pill(mut v, "local", "Открыть «На этом Mac»", "", true, .Go(.List(LOCAL)))
+                }
+            }
+            return
+        }
+        let k = s.tiles()
+        let n = std.num.min(s.recent.len(), 2 * k)
+        let w = (s.inner_w() - 12.0 * (k - 1).to_f32()) / k.to_f32()
+        let i: u64 = 0
+        while i < n {
+            v.row_ix(i, ui.Box { h: px(76.0), gap: 12.0 }) { v => for j in i..std.num.min(i + k, n) { draw_tile(mut v, look, s, j, s.recent[j], w) } }
+            i += k
+        }
+    }
+}
+
+/// What a page says that has nothing to show, and what may be done about it.
+fn nothing(mut v: ui.View<Msg>, way: Way, key: str, name: str, words: str, deed: (mut ui.View<Msg>) -> ()) {
+    v.col(key, ui.Box { h: px(260.0), gap: 14.0, align: .Center, justify: .Center }) { v =>
+        symbol(mut v, way, "i", name, 56.0, 34.0, 1, ink(FAINT))
+        v.text("t", words, v.style(ui.Style { color: .Some(ink(DIM)), font: ui.Font.aligned(15.5, REGULAR, .Center) }))
+        deed(mut v)
+    }
+}
+
+fn draw_tile(mut v: ui.View<Msg>, look: Look, s: State, j: u64, c: Card, w: f32) {
+    let hot = (!s.rolling && v.hover_within(v.scope_id().index(j)))
+    let playing = s.queue.from == c.uri
+    v.row_ix(j, ui.Box { w: px(w), h: px(64.0), gap: 12.0, align: .Center, pad: ui.Insets { left: 0.0, top: 0.0, right: 10.0, bottom: 0.0 }, style: v.style(ui.Style { radius: 8.0, clip_children: true, bg: .Some(white(if hot { 0.15 } else { 0.08 })) }) }) { v =>
+        v.on_click(.Open(.Card(c.uri.clone())))
+        face(mut v, look, s, c.uri, c.cover, c.name, 64.0, 0.0)
+        line(mut v, "t", c.name, .Fill, type_of(16.0, MEDIUM, if playing { BRIGHT } else { TEXT }))
+        if hot { round_play(mut v, look, "p", s, c.uri, 36.0) } else if playing && s.play.on && w > 170.0 { symbol(mut v, s.way(), "on", "waveform", 24.0, 14.0, 1, ink(BLOOD)) }
+    }
+    v.on_input { move e => spot_input(e, .Card(c.uri.clone()), .Scroll(wheel_of(e)), s.drag is .Some(_)) }
+}
+
+/// The search field, in the strip at the top of every page.
+fn draw_ask(mut v: ui.View<Msg>, s: State) {
+    let here = s.place is .Search
+    let q = if here { s.query } else { "" }
+    let hot = !s.rolling && v.hover_within(v.scope_id().child("ask"))
+    v.stack("ask", ui.Box { w: px(s.ask_w()), h: px(38.0) }) { v =>
+        v.row("field", ui.Box { h: .Fill, gap: 4.0, align: .Center, pad: ui.Insets { left: 14.0, top: 0.0, right: 6.0, bottom: 0.0 }, style: v.style(ui.Style { corners: .Capsule, bg: .Some(ink(0x000000, 0.42)), border_w: 1.0, border: .Some(white(if s.asking || here { 0.26 } else if hot { 0.16 } else { 0.05 })) }) }) { v =>
+            if here && s.found.busy { spinner(mut v, "w", 20.0, ink(BLOOD)) } else { symbol(mut v, s.way(), "i", "magnifyingglass", 20.0, 14.0, 2, ink(DIM)) }
+            v.field("q", "Поиск", q, ui.FieldSpec { h: px(34.0), style: v.style(ui.Style { bg: .Some(ui.Color.clear()), border_w: 0.0, color: .Some(ink(TEXT)), caret_ink: .Some(ink(BRIGHT)), pad: in_field(6.0, 34.0, 15.5), font: ui.Font.sized(15.5, MEDIUM) }) }) { move t => .Query(t) }
+            if !q.is_empty() { icon(mut v, s.way(), "x", "xmark.circle.fill", "Очистить", 28.0, 13.0, FAINT, .Query("")) } else if !s.asking && s.ask_w() > 200.0 {
+                word(mut v, "k", s.key_here("⌘L"), type_of(13.0, MEDIUM, 0xa3989a))
+                v.spacer("e", px(8.0), px(1.0))
+            }
+        }
+        // The first press asks for the keyboard; those after it are the field's.
+        if !s.asking && !here { unseen(mut v, "first", "Поиск", ui.Style { corners: .Capsule, bg: .Some(ui.Color.clear()) }, .Go(.Search)) }
+    }
+}
+/// As wide as fits in the middle between the arrows and what stands at the right.
+/// While it is written in on a very narrow page it has the strip for itself.
+fn State.ask_alone(s: State) -> bool { s.main_w() < 420.0 && (s.asking || (s.place is .Search)) }
+fn State.ask_w(s: State) -> f32 { if s.ask_alone() { s.main_w() - 40.0 } else { std.f32.min(s.main_w() - 2.0 * (if s.offline { 190.0 } else { 104.0 }), 540.0) } }
+
+/// What was searched before, under the field as long as that is empty. A press beside it takes it away.
+fn draw_asked(mut v: ui.View<Msg>, s: State) {
+    unseen(mut v, "beside", "Close", ui.Style { bg: .Some(ui.Color.clear()) }, .Close)
+    if s.searches.is_empty() { return }
+    float(mut v, "asked", (s.main_w() - s.ask_w()) * 0.5, TOP_H - 2.0, s.ask_w(), 42.0 + s.searches.len().to_f32() * 40.0) { v =>
+        v.col("in", ui.Box { h: .Fill, pad: ui.Insets { left: 6.0, top: 10.0, right: 6.0, bottom: 6.0 } }) { v =>
+            v.row("t", ui.Box { h: px(26.0), pad: ui.Insets.xy(10.0, 0.0) }) { v => line(mut v, "t", "Searched before", .Fill, type_of(13.0, MEDIUM, FAINT)) }
+            for i in 0..s.searches.len() {
+                let t = s.searches[i]
+                v.row_ix(i, ui.Box { h: px(40.0), gap: 12.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0), style: v.style(ui.Style { radius: 8.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(white(0.07)) }) }) { v =>
+                    v.on_click(.SearchFor(t.clone()))
+                    symbol(mut v, s.way(), "i", "clock.arrow.circlepath", 20.0, 13.0, 1, ink(FAINT))
+                    line(mut v, "t", t, .Fill, type_of(15.0, REGULAR, TEXT))
+                }
+            }
+        }
+    }
+}
+
+fn draw_search_head(mut v: ui.View<Msg>, s: State) {
+    if s.found.trouble.is_empty() { return }
+    v.col("h", ui.Box { h: .Fill, pad: ui.Insets { left: 32.0, top: PAGE_TOP, right: 32.0, bottom: 0.0 } }) { v => nothing(mut v, s.way(), "none", "magnifyingglass", s.found.trouble) { _v => {} } }
+}
+
+fn setting(mut v: ui.View<Msg>, key: str, title: str, about: str) {
+    v.col(key, ui.Box { gap: 2.0 }) { v =>
+        line(mut v, "t", title, .Fill, type_of(16.5, HALF, TEXT))
+        line(mut v, "a", about, .Fill, type_of(14.0, REGULAR, DIM))
+    }
+}
+
+fn draw_settings(mut v: ui.View<Msg>, look: Look, s: State) {
+    v.col("h", ui.Box { h: .Fill, max_w: 760.0, gap: 0.0, pad: ui.Insets { left: 32.0, top: PAGE_TOP, right: 32.0, bottom: 0.0 } }) { v =>
+        v.text_box("t", "Настройки", .Fill, px(64.0), v.style(type_of(46.0 * look.title, TITLES, 0xffffff)))
+        gap(mut v, "g0", 24.0)
+        v.row("who", ui.Box { h: px(68.0), align: .Center }) { v =>
+            setting(mut v, "s", "bloodPlayer", "macOS · Metal визуализатор · CoreAudio")
+            pill(mut v, "b", "Добавить папку", "", true, .AddFolder)
+        }
+        v.rect("l0", ui.Box { h: px(1.0), style: v.style(ui.Style { bg: .Some(white(0.07)) }) })
+        v.row("size", ui.Box { h: px(68.0), gap: 14.0, align: .Center }) { v =>
+            setting(mut v, "s", "Масштаб", if s.in_panel { "Размер интерфейса" } else { "Размер интерфейса. ⌘+ и ⌘− меняют масштаб, ⌘0 сбрасывает" })
+            let z = s.zoom_held ?? s.zoom
+            v.text_box("n", "${std.f32.round(z * 100.0).to_u64()} %", px(56.0), px(20.0), v.style(ui.Style { color: .Some(ink(DIM)), font: ui.Font.aligned(14.0, DIGITS, .Right) }))
+            slider_held(mut v, s.way(), "z", "Масштаб", z - 0.8, 150.0) { x, pulled => if pulled { .ZoomHold(0.8 + x) } else { .ZoomTo(0.8 + x) } }
+        }
+        v.rect("l4", ui.Box { h: px(1.0), style: v.style(ui.Style { bg: .Some(white(0.07)) }) })
+        v.row("eq", ui.Box { h: px(68.0), align: .Center }) { v =>
+            setting(mut v, "s", "Эквалайзер", if !s.eq_on { "Выключен" } else if s.preset < 12 { preset_name(s.preset) } else { "Своя кривая" })
+            pill(mut v, "b", "Открыть", "", false, .Equalizer)
+        }
+        v.rect("l1", ui.Box { h: px(1.0), style: v.style(ui.Style { bg: .Some(white(0.07)) }) })
+        v.row("files", ui.Box { h: px(68.0), align: .Center }) { v =>
+            setting(mut v, "s", "Музыка на этом Mac", "bloodPlayer сканирует эти папки и подпапки (MP3, FLAC, OGG, WAV, M4A, AAC)")
+            pill(mut v, "b", "Добавить папку", "", false, .AddFolder)
+        }
+        for i in 0..s.folders.len() {
+            v.row_ix(i, ui.Box { h: px(40.0), gap: 10.0, align: .Center }) { v =>
+                symbol(mut v, s.way(), "i", "folder.fill", 20.0, 13.0, 2, ink(BLOOD))
+                line(mut v, "t", s.folders[i], .Fill, type_of(14.5, REGULAR, 0xc9bfc1))
+                icon(mut v, s.way(), "x", "xmark", "Удалить папку", 28.0, 11.0, DIM, .DropFolder(i))
+            }
+        }
+        v.rect("l3", ui.Box { h: px(1.0), style: v.style(ui.Style { bg: .Some(white(0.07)) }) })
+        v.row("own", ui.Box { h: px(68.0), align: .Center }) { v =>
+            setting(mut v, "s", "Свои визуализации", "Папка с пользовательскими .wgsl-шейдерами")
+            pill(mut v, "b", "Открыть папку", "", false, .OwnVisuals)
+        }
+        v.rect("l2", ui.Box { h: px(1.0), style: v.style(ui.Style { bg: .Some(white(0.07)) }) })
+        gap(mut v, "g1", 18.0)
+        line(mut v, "keys", "Горячие клавиши", .Fill, type_of(16.5, HALF, TEXT))
+        gap(mut v, "g2", 8.0)
+        let keys = all_keys(s)
+        for i in 0..keys.len() {
+            v.row_at("key", i, ui.Box { h: px(30.0), gap: 16.0, align: .Center }) { v =>
+                line(mut v, "k", keys[i].0, px(130.0), type_of(14.5, HALF, TEXT))
+                line(mut v, "t", keys[i].1, .Fill, type_of(14.5, REGULAR, DIM))
+            }
+        }
+    }
+}
+
+/// Every key and what it does, as Settings and the sheet of keys write them.
+fn all_keys(s: State) -> Vec<(str, str)> {
+    let all = [("V", "Визуализатор и обратно"), ("⌘ +  ⌘ −  ⌘ 0", "Крупнее, мельче, сброс"), ("Space", "Пуск и пауза"), ("⌘ ←  ⌘ →", "Предыдущий, следующий трек"), ("← →", "5 сек назад, 5 сек вперёд"), ("⌘ ↑  ⌘ ↓", "Громче, тише"), ("⌘ K", "Палитра команд и плейлистов"), ("⌘ L", "Поиск"), ("⌘ [  ⌘ ]", "Назад, вперёд"), ("⌘ F", "Фильтр в списке или поиск"), ("L  Q  E", "Текст, очередь, эквалайзер"), ("S  R  M", "Перемешать, повтор, без звука"), ("A", "Добавить трек в плейлист"), ("⌘ Z / ⇧⌘ Z", "Отменить / Повторить"), ("⌃⌘ F", "Полный экран"), ("⌫", "Убрать из плейлиста"), ("?", "Все клавиши")]
+    [(s.key_here(k), t.clone()) for (k, t) in all if !s.key_here(k).is_empty()]
+}

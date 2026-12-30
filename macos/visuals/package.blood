@@ -1,0 +1,6 @@
+/// `visuals`: sound goes in, moving pictures come out. This package only computes: no files, no GPU, no network.
+Package {
+    name: "visuals"
+    deps: [Dep { name: "shader", source: .Blood }]
+    caps: []
+}

@@ -1,0 +1,17 @@
+.DS_Store
+.blood/
+/out/
+/refs/
+/PLAN.md
+*.wasm
+*.app
+*.zip
+*.dmg
+# never: keys, certificates, a home folder of the app
+*.pem
+*.p12
+*.cer
+*.keychain-db
+vault
+state.json
+library.json

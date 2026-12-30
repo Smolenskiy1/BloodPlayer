@@ -1,0 +1,303 @@
+/// The left side: where to go, and the person's library.
+namespace bloodify
+
+priv fn draw_nav(mut v: ui.View<Msg>, way: Way, key: str, name: str, label: str, on: bool, small: bool, move to: Place) {
+    if small {
+        v.row(key, ui.Box { h: px(44.0), align: .Center, justify: .Center }) { v => icon(mut v, way, "i", name, label, 42.0, 18.0, if on { BLOOD } else { DIM }, .Go(to)) }
+        return
+    }
+    let st = v.style(ui.Style { radius: 8.0, bg: .Some(if on { white(0.08) } else { ui.Color.clear() }), hover_bg: .Some(white(if on { 0.1 } else { 0.05 })) })
+    v.row(key, ui.Box { h: px(40.0), gap: 12.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0), style: st }) { v =>
+        v.on_click(.Go(to))
+        symbol(mut v, way, "i", name, 22.0, 16.0, 2, ink(if on { BLOOD } else { DIM }))
+        line(mut v, "t", label, .Fill, type_of(16.0, if on { HALF } else { REGULAR }, if on { TEXT } else { 0xd3c9cb }))
+    }
+}
+
+/// One of the pills that leave only a part of the library.
+fn chip(mut v: ui.View<Msg>, key: str, label: str, on: bool, move msg: Msg) {
+    let st = v.style(ui.Style { corners: .Capsule, bg: .Some(if on { ink(TEXT) } else { white(0.09) }), hover_bg: .Some(if on { ink(0xffffff) } else { white(0.16) }) })
+    // As wide as its word needs: a box that is a hair too narrow breaks it.
+    let font = ui.Font.aligned(13.0, MEDIUM, .Center)
+    let w = std.f32.ceil(v.measure_text(label, font)) + 2.0
+    v.row(key, ui.Box { w: px(w + 18.0), h: px(30.0), align: .Center, justify: .Center, style: st }) { v =>
+        v.on_click(msg)
+        v.text_box("t", label, px(w), px(19.0), v.style(ui.Style { color: .Some(ink(if on { 0x120b0d } else { TEXT })), font }))
+    }
+}
+
+/// Width of a filter chip matching `chip()` below.
+priv fn chip_w(mut v: ui.View<Msg>, label: str) -> f32 {
+    std.f32.ceil(v.measure_text(label, ui.Font.aligned(13.0, MEDIUM, .Center))) + 20.0
+}
+
+fn draw_side_head(mut v: ui.View<Msg>, s: State) {
+    v.row("title", ui.Box { h: px(42.0), gap: 2.0, align: .Center, pad: ui.Insets { left: 4.0, top: 0.0, right: 2.0, bottom: 0.0 } }) { v =>
+        icon(mut v, s.way(), "fold", "sidebar.left", "Только обложки", 34.0, 15.0, DIM, .SideSmall)
+        line(mut v, "t", "Медиатека", .Fill, type_of(16.0, HALF, TEXT))
+        icon(mut v, s.way(), "new", "plus", "Новый плейлист", 34.0, 15.0, DIM, .NewList)
+    }
+    let b = s.browse
+    let view_w = std.f32.max(s.side_w() - 20.0, 1.0)
+    let total_w: f32 = if b.kind is .All {
+        let sum: f32 = 0.0
+        for i in 1..KINDS.len() {
+            if i > 1 { sum += 5.0 }
+            sum += chip_w(mut v, KINDS[i].name())
+        }
+        sum
+    } else {
+        let sum: f32 = 30.0 + 5.0 + chip_w(mut v, b.kind.name())
+        if b.kind is .Playlists && !(b.whose is .Spotify) {
+            sum += 5.0 + chip_w(mut v, "Мои")
+        }
+        sum
+    }
+    let max_scroll = std.f32.max(total_w - view_w, 0.0)
+    let scroll = std.f32.clamp(s.chips_scroll, 0.0, max_scroll)
+    v.row("chips", ui.Box { h: px(38.0), justify: .End, align: .Center, pad: ui.Insets.xy(2.0, 0.0), style: v.style(ui.Style { clip_children: true }) }) { v =>
+        v.row("track", ui.Box { w: px(view_w + scroll), h: .Fill, gap: 5.0, align: .Center }) { v =>
+            if b.kind is .All {
+                for i in 1..KINDS.len() { chip(mut v, KINDS[i].name(), KINDS[i].name(), false, .SideKind(KINDS[i])) }
+            } else {
+                v.stack("x", ui.Box { w: px(30.0), h: px(30.0), style: v.style(ui.Style { corners: .Circle, bg: .Some(white(0.09)) }) }) { v => icon(mut v, s.way(), "b", "xmark", "Показать всё", 30.0, 11.0, TEXT, .SideKind(b.kind)) }
+                chip(mut v, "kind", b.kind.name(), true, .SideKind(b.kind))
+                if b.kind is .Playlists {
+                    if !(b.whose is .Spotify) { chip(mut v, "mine", "Мои", b.whose is .Mine, .SideWhose(.Mine)) }
+                }
+            }
+        }
+        v.on_input { move e => match e.kind {
+            .Wheel { dx, dy, .. } => {
+                let delta = if dx.abs() > dy.abs() { dx } else { dy }
+                if max_scroll > 0.0 && delta != 0.0 { .Send(.ChipsScroll { delta, max: max_scroll }) } else { .Pass }
+            }
+            _ => .Pass
+        } }
+    }
+    v.row("tools", ui.Box { h: .Fill, gap: 6.0, align: .Center, pad: ui.Insets { left: 4.0, top: 0.0, right: 4.0, bottom: 0.0 } }) { v =>
+        if s.side_find {
+            field(mut v, s.way(), "find", "Поиск в медиатеке", s.browse.text, 0.0, "magnifyingglass") { move t => .SideText(t) }
+            icon(mut v, s.way(), "x", "xmark", "Закрыть", 28.0, 11.0, DIM, .SideFind(false))
+        } else {
+            icon(mut v, s.way(), "look", "magnifyingglass", "Поиск в медиатеке", 34.0, 15.0, DIM, .SideFind(true))
+            v.space()
+            v.row("by", ui.Box { w: .Hug, h: px(32.0), gap: 8.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: v.style(ui.Style { radius: 8.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(white(0.07)) }) }) { v =>
+                v.on_click(.SideMenu)
+                v.text("t", s.browse.by.name(), v.style(type_of(14.0, REGULAR, DIM)))
+                symbol(mut v, s.way(), "i", shape_sign(s.browse.shape), 18.0, 13.0, 2, ink(DIM))
+            }
+        }
+    }
+}
+
+fn shape_sign(x: Shape) -> str { match x { .Compact => "line.3.horizontal", .List => "list.bullet", .Small => "square.grid.3x3", .Large => "square.grid.2x2" } }
+
+fn draw_sidebar(mut v: ui.View<Msg>, look: Look, s: State) {
+    let w = s.side_w()
+    let small = w == SIDE_SMALL
+    let here = s.place.key()
+    v.col("side", ui.Box { w: px(w), h: .Fill, style: v.style(ui.Style { bg: .Some(ink(0x070505)) }) }) { v =>
+        v.col("nav", ui.Box { h: px(if small { 96.0 } else { 92.0 }), gap: 2.0, pad: ui.Insets { left: 10.0, top: 46.0, right: 10.0, bottom: 0.0 } }) { v =>
+            draw_nav(mut v, s.way(), "home", "house.fill", "Главная", s.place is .Home, small, .Home)
+        }
+        if small {
+            v.row("tools", ui.Box { h: px(48.0), align: .Center, justify: .Center }) { v => icon(mut v, s.way(), "fold", "sidebar.left", "Медиатека", 42.0, 17.0, DIM, .SideSmall) }
+        } else {
+            v.col("tools", ui.Box { h: px(s.side_top() - 92.0), pad: ui.Insets.xy(8.0, 0.0) }) { v => draw_side_head(mut v, s) }
+        }
+        let c = s.side_cells()
+        let n = (s.shelf.len() + c.n - 1) / c.n
+        let view = s.h - BAR_H - s.side_top()
+        let first = std.num.min((s.side_scroll / c.h).to_u64(), n)
+        let end = std.num.min(first + (view / c.h).to_u64() + 2, n)
+        let goal = if s.drag is .Some(d) && d.live { s.target(d) } else { Target.Nowhere }
+        let at = ui.ListAt { first, end, anchor: first, top: first.to_f32() * c.h - s.side_scroll, sticky: .None, count: n }
+        v.list("lists", ui.Box { h: .Fill, pad: ui.Insets.xy(if c.n == 1 { 0.0 } else { 10.0 }, 0.0) }, at) { v =>
+            for r in first..end {
+                v.row_ix(r, ui.Box { h: px(c.h) }) { v =>
+                    for k in r * c.n..std.num.min((r + 1) * c.n, s.shelf.len()) { draw_thing(mut v, look, s, k, c, small, here, goal) }
+                }
+            }
+        }
+        if s.shelf.is_empty() && s.browse.flat() && !small {
+            v.col("none", ui.Box { h: px(120.0), align: .Center, justify: .Center }) { v => v.text("t", "Nothing like that here", v.style(type_of(14.0, REGULAR, FAINT))) }
+        }
+        v.on_input { move e => list_input(e, s, .SideScroll(wheel_of(e))) }
+    }
+}
+
+/// The thing `k` of the library as it shows: a line of words, a line with its cover, or a cover.
+fn draw_thing(mut v: ui.View<Msg>, look: Look, s: State, k: u64, c: Cells, small: bool, here: str, goal: Target) {
+    let i = s.shelf[k].i
+    let x = s.lib.side[i]
+    let on = !x.folder && here == x.uri
+    let playing = !x.uri.is_empty() && s.queue.from == x.uri
+    let into = goal is .List(u) && u == x.uri || goal is .Shelf { put, .. } && put == .Inside(x.uri.clone())
+    let above = goal is .Shelf { put, row } && row == k && !(put is .Inside(_))
+    let below = goal is .Shelf { put, row } && row == k + 1 && k + 1 == s.shelf.len() && !(put is .Inside(_))
+    let open = x.folder && s.browse.open.contains(x.uri)
+    let hot = (!s.rolling && v.hover_within(v.scope_id().index(k)))
+    let st = v.style(ui.Style {
+        radius: 8.0
+        bg: .Some(if into { ink(BLOOD, 0.35) } else if on { white(if hot { 0.12 } else { 0.10 }) } else if hot { white(0.06) } else { ui.Color.clear() })
+        border_w: if into { 1.0 } else { 0.0 }
+        border: .Some(ink(BRIGHT))
+    })
+    let deep = s.shelf[k].depth.to_f32() * 16.0
+    let name = if playing { BRIGHT } else { TEXT }
+    v.stack_ix(k, ui.Box { w: px(c.w), h: px(c.h) }) { v =>
+        // The pointer's clicks are the list's, see `list_input`; this one is for screen readers.
+        v.stack("a", ui.Box { w: px(1.0), h: px(1.0) }) { v => unseen(mut v, "a", x.name, ui.Style { bg: .Some(ui.Color.clear()) }, .Open(.Side(i))) }
+        if c.n > 1 {
+            // A cover, with its name under it where it is large.
+            v.col("in", ui.Box { h: .Fill, gap: 0.0, pad: ui.Insets.all(5.0), style: st }) { v =>
+                draw_face(mut v, look, x, c.w - 10.0, 6.0)
+                if s.browse.shape is .Large {
+                    gap(mut v, "g", 6.0)
+                    line(mut v, "n", x.name, .Fill, type_of(14.0, MEDIUM, name))
+                    line(mut v, "b", side_note(x), .Fill, type_of(12.0, REGULAR, DIM))
+                }
+            }
+        } else if small {
+            v.col("in", ui.Box { h: .Fill, align: .Center, justify: .Center }) { v =>
+                v.stack("c", ui.Box { w: px(52.0), h: px(52.0), style: st }) { v =>
+                    v.col("m", ui.Box { h: .Fill, align: .Center, justify: .Center }) { v => draw_face(mut v, look, x, 44.0, 5.0) }
+                }
+            }
+        } else {
+            v.row("pad", ui.Box { h: .Fill, pad: ui.Insets.xy(8.0, 0.0) }) { v =>
+                v.row("in", ui.Box { h: .Fill, gap: 0.0, align: .Center, pad: ui.Insets { left: 10.0 + deep, top: 0.0, right: 10.0, bottom: 0.0 }, style: st }) { v =>
+                    let plays = playing && s.play.on
+                    let room = c.w - 36.0 - deep - (if plays { 22.0 } else { 0.0 })
+                    if s.browse.shape is .List {
+                        draw_face(mut v, look, x, 46.0, 5.0)
+                        v.spacer("g", px(12.0), px(1.0))
+                        v.col("w", ui.Box { gap: 0.0 }) { v =>
+                            line(mut v, "n", x.name, .Fill, type_of(16.0, if on { HALF } else { REGULAR }, name))
+                            v.row("b", ui.Box { gap: 5.0, align: .Center }) { v =>
+                                if x.pinned > 0 { symbol(mut v, s.way(), "pin", "pin.fill", 13.0, 10.0, 2, ink(BLOOD)) }
+                                line(mut v, "t", side_note(x), .Fill, type_of(14.0, REGULAR, DIM))
+                            }
+                        }
+                    } else {
+                        let lead: f32 = if x.folder || x.pinned > 0 { 24.0 } else { 0.0 }
+                        if lead > 0.0 {
+                            symbol(mut v, s.way(), "f", if x.folder && open { "folder.fill" } else if x.folder { "folder" } else { "pin.fill" }, 16.0, 13.0, 2, ink(if x.folder { DIM } else { BLOOD }))
+                            v.spacer("fg", px(8.0), px(1.0))
+                        }
+                        let kind = if s.browse.kind is .All { "  •  ${kind_word(x)}" } else { "" }
+                        let tail = if kind.is_empty() { 0.0 } else { std.f32.ceil(v.measure_text(kind, ui.Font.sized(14.0, REGULAR))) + 1.0 }
+                        let wide = std.f32.ceil(v.measure_text(x.name, ui.Font.sized(16.0, if on { HALF } else { REGULAR }))) + 1.0
+                        line(mut v, "n", x.name, px(std.f32.min(wide, std.f32.max(room - lead - tail, 40.0))), type_of(16.0, if on { HALF } else { REGULAR }, name))
+                        if !kind.is_empty() { line(mut v, "k", kind, px(tail), type_of(14.0, REGULAR, DIM)) }
+                        v.space()
+                    }
+                    if plays { symbol(mut v, s.way(), "p", "speaker.wave.2.fill", 18.0, 12.0, 2, ink(BLOOD)) }
+                    if x.folder { symbol(mut v, s.way(), "o", if open { "chevron.down" } else { "chevron.right" }, 18.0, 11.0, 2, ink(FAINT)) }
+                }
+            }
+        }
+        if above || below {
+            v.col("drop", ui.Box { h: .Fill, justify: if below { .End } else { .Start }, pad: ui.Insets.xy(12.0, 0.0) }) { v => v.rect("l", ui.Box { h: px(3.0), style: v.style(ui.Style { corners: .Capsule, bg: .Some(ink(BRIGHT)), shadow_blur: 8.0, shadow_alpha: 0.7 }) }) }
+        }
+    }
+    // The names that don't show are told.
+    if small || c.n > 1 && (s.browse.shape is .Small) {
+        let hot = !s.rolling && v.hover_within(v.scope_id().index(k))
+        let i = s.shelf[k].i
+        v.on_input { move e =>
+            // Both at once: who asks where the pointer is hears the presses too.
+            let t = tip_of(e, x.name, hot)
+            if t is .Pass { spot_input(e, .Side(i), .SideScroll(wheel_of(e)), s.drag is .Some(_)) } else { t }
+        }
+    }
+}
+
+/// The picture of a thing of the library; a folder and the songs of this PC have a sign.
+fn draw_face(mut v: ui.View<Msg>, look: Look, x: Side, size: f32, radius: f32) {
+    if !x.folder && x.uri != LOCAL {
+        cover(mut v, look, "c", if x.made { look.covers.steady(x.uri, x.cover, size > 128.0) } else { x.cover.clone() }, x.name, size, if sort_of(x.uri) is .Artist { size * 0.5 } else { radius })
+        return
+    }
+    v.col("c", ui.Box { w: px(size), h: px(size), align: .Center, justify: .Center, style: v.style(ui.Style { radius, bg: .Some(ink(0x211a1b)) }) }) { v =>
+        v.decorative()
+        symbol(mut v, look.way(), "f", if x.folder { "folder.fill" } else { "music.note.house.fill" }, size, size * 0.4, 1, ink(DIM))
+    }
+}
+
+/// "Playlist", "Album", "EP", "Artist", "Folder"
+fn kind_word(x: Side) -> str {
+    if x.folder { return "Папка" }
+    match sort_of(x.uri) { .Album => if x.note.is_empty() { "Альбом" } else { x.note.clone() }, .Artist => "Автор", .Show => "Подкаст", _ => "Плейлист" }
+}
+
+/// How the library is ordered and shown, to choose.
+fn draw_side_menu(mut v: ui.View<Msg>, s: State) {
+    draw_behind(mut v, 0.0)
+    float(mut v, "sidemenu", std.f32.max(s.side_w() - 250.0, 10.0), s.side_top() - 4.0, 266.0, 296.0) { v =>
+        v.col("in", ui.Box { h: .Fill, pad: ui.Insets.all(8.0) }) { v =>
+            v.row("h", ui.Box { h: px(30.0), align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { v => line(mut v, "t", "Сортировка", .Fill, type_of(13.0, HALF, FAINT)) }
+            for i in 0..ORDERS.len() {
+                let on = ORDERS[i] == s.browse.by
+                v.row_ix(i, ui.Box { h: px(34.0), align: .Center, pad: ui.Insets.xy(10.0, 0.0), style: v.style(ui.Style { radius: 7.0, bg: .Some(if on { white(0.09) } else { ui.Color.clear() }), hover_bg: .Some(white(0.12)) }) }) { v =>
+                    v.on_click(.SideBy(ORDERS[i]))
+                    line(mut v, "t", ORDERS[i].name(), .Fill, type_of(15.0, REGULAR, if on { BRIGHT } else { TEXT }))
+                    if on { symbol(mut v, s.way(), "c", "checkmark", 18.0, 13.0, 2, ink(BRIGHT)) }
+                }
+            }
+            v.col("l", ui.Box { h: px(13.0), justify: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { v => v.rect("r", ui.Box { h: px(1.0), style: v.style(ui.Style { bg: .Some(white(0.08)) }) }) }
+            v.row("h2", ui.Box { h: px(26.0), align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { v => line(mut v, "t", "Вид", .Fill, type_of(13.0, HALF, FAINT)) }
+            v.row("shapes", ui.Box { h: .Fill, gap: 4.0, align: .Center }) { v =>
+                for i in 0..SHAPES.len() {
+                    let on = SHAPES[i] == s.browse.shape
+                    v.row_ix(i, ui.Box { h: px(36.0), align: .Center, justify: .Center, style: v.style(ui.Style { radius: 7.0, bg: .Some(if on { white(0.14) } else { ui.Color.clear() }) }) }) { v => icon(mut v, s.way(), "b", shape_sign(SHAPES[i]), ["Компактный список", "С обложками", "Мелкие обложки", "Крупные обложки"][i], 36.0, 15.0, if on { BLOOD } else { DIM }, .SideShape(SHAPES[i])) }
+                }
+            }
+        }
+    }
+}
+
+/// An edge that can be dragged: 1 the sidebar's, 2 the right panel's. Not as an overlay, so it stays in the same layer as the rest of the window.
+fn draw_edge(mut v: ui.View<Msg>, s: State, which: u8, x: f32) {
+    let hot = s.edge == which || s.grabbed == which
+    v.row(if which == 1 { "edge1" } else { "edge2" }, ui.Box { w: px(x + 5.0), h: px(s.h - BAR_H), pad: ui.Insets { left: x - 5.0, top: 0.0, right: 0.0, bottom: 0.0 }, style: v.style(ui.Style { blocks_input: false }) }) { v =>
+        v.row("grip", ui.Box { w: px(10.0), h: .Fill, justify: .Center, style: v.style(ui.Style { bg: .Some(ui.Color.clear()), blocks_input: true }) }) { v =>
+            v.decorative()
+            v.rect("l", ui.Box { w: px(2.0), h: .Fill, style: v.style(ui.Style { bg: .Some(if hot { ink(BLOOD, 0.8) } else { ui.Color.clear() }) }) })
+        }
+        v.on_input { move e => match e.kind {
+            .Down { button: .Left, clicks } => .Send(if clicks == 2 && which == 1 { .SideSmall } else { .EdgeGrab(which) })
+            .Move => if s.grabbed == which { .Send(.EdgeTo(e.rect.x + e.x)) } else if s.edge == which { .Pass } else { .Send(.EdgeOver(which)) }
+            .Up { button: .Left } | .Cancel => .Send(.EdgeGrab(0))
+            .Leave => .Send(.EdgeOver(0))
+            _ => .Pass
+        } }
+    }
+}
+
+fn wheel_of(e: ui.InputEvent) -> f32 { if e.kind is .Wheel { dy, .. } { dy } else { 0.0 } }
+
+/// What the pointer does on something that can be opened, dragged, scrolled and asked for its menu. `held` says that a
+/// press is on its way to be a drag; without one, moving over things is nobody's business here.
+fn spot_input(e: ui.InputEvent, on: Spot, scroll: Msg, held: bool) -> ui.Reply<Msg> {
+    let x = e.rect.x + e.x
+    let y = e.rect.y + e.y
+    match e.kind {
+        .Wheel { .. } => .Send(scroll.clone())
+        .Down { button: .Right, .. } => if on is .Nothing { .Pass } else { .Send(.RightClick { on: on.clone(), x, y }) }
+        .Down { button: .Left, .. } if e.mods.ctrl => if on is .Nothing { .Pass } else { .Send(.RightClick { on: on.clone(), x, y }) }
+        .Down { button: .Left, clicks } => if on is .Nothing { .Pass } else { .Send(.Press { on: on.clone(), x, y, clicks, mods: e.mods }) }
+        .Move => if held { .Send(.DragTo { x, y }) } else { .Pass }
+        .Up { button: .Left } => .Send(.LetGo { x, y })
+        .Cancel => .Send(.DragOff)
+        _ => .Pass
+    }
+}
+
+/// The same on a whole list, for all its lines: who took a press hears where the pointer goes and when it lets go, and a
+/// line is no more once it has rolled out of view.
+fn list_input(e: ui.InputEvent, s: State, scroll: Msg) -> ui.Reply<Msg> {
+    let on: Spot = if e.kind is .Down { .. } { s.spot_at(e.rect.x + e.x, e.rect.y + e.y) } else { .Nothing }
+    spot_input(e, on, scroll, s.drag is .Some(_))
+}

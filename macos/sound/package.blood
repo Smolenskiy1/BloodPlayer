@@ -1,0 +1,16 @@
+/// `sound`: the equalizer (`eq/`), local files (`files/`), and the Mac speaker (`speaker/`).
+/// All but the equalizer touch macOS through the C in `mac/`; whoever calls them provides `sound.Mac`.
+Package {
+    name: "sound"
+    caps: []
+    test_caps: [.Clock, .Env, .Fs, .Process, .Scheduler, .Stdio]
+    ffi: Ffi {
+        symbols: ["sm_*"]
+        macos: Link {
+            c_sources: ["mac/files.c", "mac/speaker.c"]
+            include_dirs: ["mac"]
+            c_flags: ["-std=c17", "-Os", "-Wall", "-Wextra"]
+            frameworks: ["AudioToolbox", "CoreAudio", "CoreFoundation", "Foundation"]
+        }
+    }
+}

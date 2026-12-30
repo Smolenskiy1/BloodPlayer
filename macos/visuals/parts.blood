@@ -1,0 +1,117 @@
+namespace visuals
+
+// The corners of a song, found as they pass. The last third of a second is held against every such moment of the ten seconds
+// before: music repeats itself, so in a groove there is always one much like it, and right after a change there is none. How
+// far the nearest one is, against how far it usually is in this song, is the evidence; it adds up until it is enough, for a
+// strong change in a fifth of a second. Only four seconds need to have been heard.
+
+/// Bands of a look, looks between two comparisons, and looks in a long and a short moment.
+priv const SHAPE: u64 = 16
+priv const EVERY: u64 = 4
+priv const LONG: u64 = 28
+priv const SHORT: u64 = 12
+/// Moments kept, ten seconds of them, and how many of the newest overlap this one.
+priv const MOMENTS: u64 = 224
+priv const BACK: u64 = 215
+priv const OVER: u64 = 9
+
+pub struct Parts {
+    priv looks: Vec<f32>
+    priv at: u64
+    priv long: Vec<f32>
+    priv short: Vec<f32>
+    priv moments: u64
+    /// The loudest look so far, in decibels.
+    priv top: f32
+    /// How far the nearest moment is, and usually is.
+    priv unlike: f32
+    priv usual: f32
+    priv evidence: f32
+    /// Seconds since the last corner, and seconds heard.
+    priv since: f32
+    priv heard: f32
+    /// How loud it was over the last seconds.
+    priv level: f32
+    pub part: f32
+    pub turn: f32
+    pub force: f32
+}
+
+pub fn Parts.new() -> Parts {
+    Parts {
+        looks: Vec.filled(SHAPE * LONG, 0.0), at: 0, long: Vec.filled(SHAPE * MOMENTS, 0.0), short: Vec.filled(SHAPE * MOMENTS, 0.0), moments: 0,
+        top: -100.0, unlike: 0.0, usual: 1.2, evidence: 0.0, since: 6.0, heard: 0.0, level: -100.0, part: 0.0, turn: 0.0, force: 0.0,
+    }
+}
+
+/// One look: `shape` holds decibels, low to high, `loud` those of it all. `drops` is a drop in this very look.
+pub fn Parts.step(mut p: Parts, shape: [f32], loud: f32, drops: bool, sounding: f32) {
+    let dt = 1.0 / LOOKS
+    p.turn *= 1.0 - pace(1.4)
+    if p.turn < 0.002 { p.turn = 0.0 }
+    p.since += dt
+    if sounding > 0.5 { p.heard += dt }
+    p.top = std.f32.max(p.top - 0.05 * dt, loud)
+    p.level += (loud - p.level) * pace(3.0)
+    // What is far under the song does not count.
+    for i in 0..SHAPE { p.looks[p.at % LONG * SHAPE + i] = std.f32.max(shape[i], p.top - 48.0) }
+    p.at += 1
+    if p.at % EVERY == 0 && p.at >= LONG { p.compare() }
+
+    if drops {
+        // Right after a turn it is the same corner, only harder.
+        if p.since < 1.5 {
+            p.turn = std.f32.max(p.turn, 0.2)
+            p.force = 1.0
+        } else { p.corner(1.0) }
+        return
+    }
+    if p.heard < 4.0 || sounding < 0.5 || p.since < 2.5 || p.evidence < 0.08 { return }
+    // Coming down is softer than coming in.
+    let hard = std.f32.clamp((p.unlike - 4.0) / 10.0, 0.0, 0.95)
+    p.corner(if loud < p.level - 1.5 { hard * 0.5 } else { hard })
+}
+
+priv fn Parts.corner(mut p: Parts, force: f32) {
+    p.part += 1.0
+    p.turn = 1.0
+    p.force = force
+    p.since = 0.0
+    p.evidence = 0.0
+}
+
+/// Keeps the mean of the last `n` looks among the `all`, and answers how far the nearest one before is, in decibels.
+priv fn Parts.nearest(p: Parts, mut all: Vec<f32>, n: u64) -> f32 {
+    let at = p.moments % MOMENTS * SHAPE
+    for i in 0..SHAPE { all[at + i] = 0.0 }
+    for k in 0..n {
+        let from = (p.at + LONG - 1 - k) % LONG * SHAPE
+        for i in 0..SHAPE { all[at + i] += p.looks[from + i] / n.to_f32() }
+    }
+    let best: f32 = 1000000.0
+    for k in OVER..std.num.min(p.moments, BACK) {
+        let from = (p.moments - k) % MOMENTS * SHAPE
+        let far: f32 = 0.0
+        for i in 0..SHAPE {
+            let by = all[from + i] - all[at + i]
+            far += by * by
+        }
+        best = std.f32.min(best, far)
+    }
+    (best / SHAPE.to_f32()).sqrt()
+}
+
+priv fn Parts.compare(mut p: Parts) {
+    let dt = EVERY.to_f32() / LOOKS
+    let long = p.nearest(mut p.long, LONG)
+    let short = p.nearest(mut p.short, SHORT)
+    p.moments += 1
+    if p.moments < OVER + 9 { return }
+    p.unlike = long
+    // Soon after a corner it takes more, long after one less.
+    let need = std.f32.max(4.0, p.usual * 2.0) * if p.since < 6.0 { 1.6 } else { 1.0 - 0.22 * std.f32.smoothstep(14.0, 34.0, p.since) }
+    // The short one says whether it still goes on.
+    let more = std.f32.min(long, short * 1.25) / need - 1.0
+    p.evidence = std.f32.max(p.evidence + if more > 0.0 { more * dt } else { -4.0 * dt }, 0.0)
+    p.usual += (std.f32.min(long, p.usual * 3.0) - p.usual) * dt / 10.0
+}

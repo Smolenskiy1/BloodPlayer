@@ -1,0 +1,492 @@
+/// The library as the window shows it. A change shows at once and is sent after; until Spotify has answered it stays in
+/// `waiting`, and what comes from Spotify meanwhile is laid under it: the list as it is there, then our waiting changes.
+namespace bloodify
+
+/// One thing in the library, in the person's own order: what a folder holds follows it, `depth` folders deep.
+@derive(Eq, std.Json, bind.Pack)
+pub struct Side {
+    pub uri: str = ""
+    pub name: str = ""
+    pub by: str = ""
+    pub cover: str = ""
+    /// The playlist has no picture of its own: `cover` is made of its songs, as they were at `made_of`, Spotify's number
+    /// for that state of it.
+    pub made: bool = false
+    pub made_of: str = ""
+    pub mine: bool = false
+    pub depth: u64 = 0
+    pub folder: bool = false
+    /// The folder it lies in.
+    pub inside: str = ""
+    /// "Album", "EP", "Single"; "" for what its address tells.
+    pub note: str = ""
+    /// Whose it is, as Spotify's own name for that user.
+    pub owner: str = ""
+    pub added_ms: i64 = 0
+    pub played_ms: i64 = 0
+    /// How many songs it has; 0 when that isn't known.
+    pub length: u64 = 0
+    /// Its place among the pinned, from 1; 0 for the rest.
+    pub pinned: u64 = 0
+}
+
+/// Where something of the library goes.
+@derive(Eq, bind.Pack)
+pub enum Put { Before(str), After(str), Inside(str), End }
+
+/// A change of a list or of the sidebar. `before` is the mark of the row it goes in front of, "" for the end.
+@derive(Eq, bind.Pack)
+pub enum Edit {
+    Add { list: str, rows: Vec<Row>, before: str }
+    Remove { list: str, marks: Vec<str> }
+    /// Takes every row with one of these songs out, wherever it stands: the rows need not be known here.
+    Drop { list: str, songs: Vec<u32> }
+    Move { list: str, marks: Vec<str>, before: str }
+    Words { list: str, name: str, about: str }
+    /// A playlist enters the sidebar at row `at`: made, followed, or brought back.
+    Enter { side: Side, at: u64 }
+    /// It leaves: deleted when it is the person's own.
+    Leave { list: str }
+    /// A playlist or a folder goes elsewhere in the person's own order.
+    Arrange { what: str, put: Put }
+    Pin { what: str, on: bool }
+    All(Vec<Edit>)
+}
+
+priv struct Waiting { priv ticket: u64, priv edit: Edit }
+
+pub struct Library {
+    pub songs: Songs = Songs {}
+    /// What the sidebar and the pages show.
+    pub side: Vec<Side> = []
+    pub lists: Map<str, List> = Map.new()
+    pub liked: Set<u32> = Set.new()
+    priv waiting: Vec<Waiting> = []
+    /// How the lists with waiting changes are at Spotify.
+    priv there: Map<str, List> = Map.new()
+    priv side_there: Vec<Side> = []
+    /// Goes up with every change, for what is drawn from it.
+    pub rev: u64 = 1
+}
+
+pub fn Library.list(l: Library, uri: str) -> Option<view List> from { l } { l.lists.get_view(uri) }
+
+priv fn touches(e: Edit, list: str) -> bool {
+    match e {
+        .Add { list: l, .. } | .Remove { list: l, .. } | .Drop { list: l, .. } | .Move { list: l, .. } | .Words { list: l, .. } => l == list
+        .Enter { .. } | .Leave { .. } | .Arrange { .. } | .Pin { .. } => false
+        .All(es) => es.any { x => touches(x, list) }
+    }
+}
+
+priv fn lists_of(e: Edit, mut out: Vec<str>) {
+    match e {
+        .Add { list, .. } | .Remove { list, .. } | .Drop { list, .. } | .Move { list, .. } | .Words { list, .. } => if !out.contains(list) { out.push(list.clone()) }
+        .Enter { .. } | .Leave { .. } | .Arrange { .. } | .Pin { .. } => {}
+        .All(es) => for x in es { lists_of(x, mut out) }
+    }
+}
+
+priv fn place_of(rows: Vec<Row>, mark: str) -> u64 {
+    if !mark.is_empty() { for i in 0..rows.len() { if rows[i].mark == mark { return i } } }
+    rows.len()
+}
+
+priv fn put_in(mut rows: Vec<Row>, new: Vec<Row>, at: u64) {
+    let out: Vec<Row> = Vec.with_capacity(rows.len() + new.len())
+    for i in 0..rows.len() {
+        if i == at { for r in new { out.push(r.clone()) } }
+        out.push(rows[i].clone())
+    }
+    if at >= rows.len() { for r in new { out.push(r.clone()) } }
+    rows = out
+}
+
+/// Makes a change in one list. What it speaks of and is gone meanwhile is passed over.
+pub fn List.change(mut l: List, e: Edit) {
+    match e {
+        .Add { list, rows, before } => if list == l.uri {
+            put_in(mut l.rows, rows, place_of(l.rows, before))
+            l.total += rows.len()
+        }
+        .Remove { list, marks } => if list == l.uri {
+            let gone: Set<str> = Set.new()
+            for m in marks { gone.insert(m.clone()) }
+            let had = l.rows.len()
+            l.rows.retain { r => !gone.contains(r.mark) }
+            l.total -= std.num.min(had - l.rows.len(), l.total)
+        }
+        .Drop { list, songs } => if list == l.uri {
+            let had = l.rows.len()
+            l.rows.retain { r => !songs.contains(r.song) }
+            l.total -= std.num.min(had - l.rows.len(), l.total)
+        }
+        .Move { list, marks, before } => if list == l.uri && !marks.contains(before) {
+            let going: Set<str> = Set.new()
+            for m in marks { going.insert(m.clone()) }
+            let moved = [r.clone() for r in l.rows if going.contains(r.mark)]
+            l.rows.retain { r => !going.contains(r.mark) }
+            put_in(mut l.rows, moved, place_of(l.rows, before))
+        }
+        .Words { list, name, about } => if list == l.uri {
+            l.name = name.clone()
+            l.about = about.clone()
+        }
+        .Enter { .. } | .Leave { .. } | .Arrange { .. } | .Pin { .. } => {}
+        .All(es) => for x in es { l.change(x) }
+    }
+}
+
+priv fn change_side(mut side: Vec<Side>, e: Edit) {
+    match e {
+        .Words { list, name, .. } => for s in mut side { if s.uri == list { s.name = name.clone() } }
+        .Enter { side: s, at } => if !side.any({ x => x.uri == s.uri }) { side.insert(std.num.min(at, side.len()), s.clone()) ?? {} }
+        .Leave { list } => side.retain { s => s.folder || s.uri != list }
+        .Arrange { what, put } => arrange(mut side, what, put)
+        .Add { list, rows, .. } => for s in mut side { if s.uri == list { s.length += rows.len() } }
+        .Remove { list, marks } => for s in mut side { if s.uri == list { s.length -= std.num.min(marks.len(), s.length) } }
+        .Drop { list, songs } => for s in mut side { if s.uri == list { s.length -= std.num.min(songs.len(), s.length) } }
+        .Pin { what, on } => {
+            let last: u64 = 0
+            for s in side { last = std.num.max(last, s.pinned) }
+            for s in mut side { if s.uri == what { s.pinned = if on { last + 1 } else { 0 } } }
+        }
+        .All(es) => for x in es { change_side(mut side, x) }
+        _ => {}
+    }
+}
+
+/// The places `from..to` of a thing with all that is in it.
+priv fn stretch(side: Vec<Side>, uri: str) -> Option<(u64, u64)> {
+    let i = side.find_index({ x => x.uri == uri }) ?? return .None
+    let k = i + 1
+    while side[i].folder && k < side.len() && side[k].depth > side[i].depth { k += 1 }
+    .Some((i, k))
+}
+
+/// Whether it stands in the person's own order: playlists and folders do.
+pub fn Side.ordered(x: Side) -> bool { x.folder || (sort_of(x.uri) is .Playlist) }
+
+priv fn arrange(mut side: Vec<Side>, what: str, put: Put) {
+    let .Some((from, to)) = stretch(side, what) else { return }
+    let part = [x.clone() for x in side.slice(from, to)]
+    let rest = [side[i].clone() for i in 0..side.len() if i < from || i >= to]
+    let (at, depth, inside): (u64, u64, str) = match put {
+        .Before(u) => if stretch(rest, u) is .Some((a, _)) { (a, rest[a].depth, rest[a].inside.clone()) } else { return }
+        .After(u) => if stretch(rest, u) is .Some((a, b)) { (b, rest[a].depth, rest[a].inside.clone()) } else { return }
+        .Inside(u) => if stretch(rest, u) is .Some((a, b)) { (b, rest[a].depth + 1, u.clone()) } else { return }
+        .End => {
+            let n: u64 = 0
+            for i in 0..rest.len() { if rest[i].ordered() { n = i + 1 } }
+            (n, 0, "")
+        }
+    }
+    let was = part[0].depth
+    part[0].inside = inside
+    for x in mut part { x.depth = x.depth - was + depth }
+    side = [x.clone() for x in rest.slice(0, at)]
+    for x in part { side.push(x.clone()) }
+    for x in rest.slice(at, rest.len()) { side.push(x.clone()) }
+}
+
+/// What takes `e` back, from how things are before it.
+pub fn Library.inverse(l: Library, e: Edit) -> Edit {
+    match e {
+        .Add { list, rows, .. } => .Remove { list: list.clone(), marks: [r.mark.clone() for r in rows] }
+        .Remove { list, marks } => l.back_to(list, marks, true)
+        .Drop { list, songs } => {
+            let marks: Vec<str> = if l.list(list) is .Some(x) { [r.mark.clone() for r in x.rows if songs.contains(r.song)] } else { [] }
+            l.back_to(list, marks, true)
+        }
+        .Move { list, marks, .. } => l.back_to(list, marks, false)
+        .Words { list, .. } => {
+            if l.list(list) is .Some(x) { return .Words { list: list.clone(), name: x.name.clone(), about: x.about.clone() } }
+            for s in l.side { if s.uri == list { return .Words { list: list.clone(), name: s.name.clone(), about: "" } } }
+            .All([])
+        }
+        .Enter { side, .. } => .Leave { list: side.uri.clone() }
+        .Leave { list } => {
+            for i in 0..l.side.len() { if l.side[i].uri == list { return .Enter { side: l.side[i].clone(), at: i } } }
+            .All([])
+        }
+        .Arrange { what, .. } => {
+            let .Some((from, to)) = stretch(l.side, what) else { return .All([]) }
+            let inside = l.side[from].inside
+            if to < l.side.len() && l.side[to].inside == inside && l.side[to].ordered() { return .Arrange { what: what.clone(), put: .Before(l.side[to].uri.clone()) } }
+            .Arrange { what: what.clone(), put: if inside.is_empty() { .End } else { .Inside(inside.clone()) } }
+        }
+        .Pin { what, on } => .Pin { what: what.clone(), on: !on }
+        .All(es) => {
+            // Only ever made here, of changes that don't build on each other.
+            let out = [l.inverse(x) for x in es]
+            out.reverse()
+            .All(out)
+        }
+    }
+}
+
+/// Puts each of the rows `marks` back before the row it stands before now, the last first.
+priv fn Library.back_to(l: Library, uri: str, marks: Vec<str>, gone: bool) -> Edit {
+    let out: Vec<Edit> = []
+    let .Some(list) = l.list(uri) else { return .All(out) }
+    let which: Set<str> = Set.new()
+    for m in marks { which.insert(m.clone()) }
+    let i = list.rows.len()
+    let before: str = ""
+    while i > 0 {
+        i -= 1
+        let r = list.rows[i]
+        if which.contains(r.mark) {
+            out.push(if gone { .Add { list: uri.clone(), rows: [r.clone()], before: before.clone() } } else { .Move { list: uri.clone(), marks: [r.mark.clone()], before: before.clone() } })
+        }
+        before = r.mark.clone()
+    }
+    .All(out)
+}
+
+/// Shows a change now; `ticket` is how its answer will name it.
+pub fn Library.edit(mut l: Library, ticket: u64, e: Edit) {
+    let on: Vec<str> = []
+    lists_of(e, mut on)
+    for uri in on {
+        if !l.there.contains(uri) && l.lists.get_view(uri) is .Some(x) { l.there.insert(uri.clone(), x.to_owned()) }
+    }
+    if l.waiting.is_empty() { l.side_there = l.side.clone() }
+    l.waiting.push(Waiting { ticket, edit: e.clone() })
+    for uri in on { l.show(uri) }
+    change_side(mut l.side, e)
+    l.rev += 1
+}
+
+/// The change is made. `fresh` are the lists as they are after it, where Spotify told them.
+pub fn Library.settled(mut l: Library, ticket: u64, fresh: Vec<List>) {
+    let .Some(i) = l.waiting.find_index({ w => w.ticket == ticket }) else { return }
+    let w = (try l.waiting.remove(i)).ok() ?? return
+    let on: Vec<str> = []
+    lists_of(w.edit, mut on)
+    for uri in on {
+        if l.there.contains(uri) {
+            let base = (try l.there.get(uri)).ok() ?? continue
+            base.change(w.edit)
+            l.there.insert(uri.clone(), base)
+        }
+    }
+    change_side(mut l.side_there, w.edit)
+    for f in fresh { l.there.insert(f.uri.clone(), f.clone()) }
+    for uri in on { l.show(uri) }
+    for f in fresh { if !on.contains(f.uri) { l.show(f.uri) } }
+    l.show_side()
+}
+
+/// The change could not be made: it is taken back here too.
+pub fn Library.failed(mut l: Library, ticket: u64) {
+    let .Some(i) = l.waiting.find_index({ w => w.ticket == ticket }) else { return }
+    let w = (try l.waiting.remove(i)).ok() ?? return
+    let on: Vec<str> = []
+    lists_of(w.edit, mut on)
+    for uri in on { l.show(uri) }
+    l.show_side()
+}
+
+/// A list as it is at Spotify now, read or changed elsewhere.
+pub fn Library.fresh(mut l: Library, move list: List) {
+    let uri = list.uri.clone()
+    l.there.insert(uri.clone(), list)
+    l.show(uri)
+}
+
+/// More rows of a list that comes in parts.
+/// One shelf of a page, with more in it.
+pub fn Library.shelved(mut l: Library, uri: str, shelf: Shelf) {
+    let list = (try l.there.get(uri)).ok() ?? return
+    for x in mut list.shelves { if x.name == shelf.name { x.cards = shelf.cards.clone() } }
+    l.fresh(list)
+}
+
+pub fn Library.more(mut l: Library, uri: str, rows: Vec<Row>) {
+    let base = (try l.there.get(uri)).ok() ?? (try l.lists.get(uri)).ok() ?? return
+    for r in rows { base.rows.push(r.clone()) }
+    l.there.insert(uri.clone(), base)
+    l.show(uri)
+}
+
+/// Answers the playlists whose picture has to be made, or made again; what they had stays until then.
+pub fn Library.fresh_side(mut l: Library, move side: Vec<Side>) -> Vec<str> {
+    let old: Vec<str> = []
+    for x in mut side {
+        if !x.made || !x.cover.is_empty() || x.length == 0 { continue }
+        let now = x.made_of.clone()
+        for o in l.side { if o.uri == x.uri {
+            x.cover = o.cover.clone()
+            x.made_of = o.made_of.clone()
+        } }
+        if x.cover.is_empty() || x.made_of != now { old.push(x.uri.clone()) }
+    }
+    l.side_there = side
+    l.show_side()
+    old
+}
+
+priv fn Library.show_side(mut l: Library) {
+    l.side = l.side_there.clone()
+    for w in l.waiting { change_side(mut l.side, w.edit) }
+    l.rev += 1
+}
+
+/// What `uri` looks like: as it is there, and the waiting changes on top.
+priv fn Library.show(mut l: Library, uri: str) {
+    let base = (try l.there.get(uri)).ok() ?? return
+    let busy = false
+    for w in l.waiting {
+        if touches(w.edit, uri) {
+            busy = true
+            base.change(w.edit)
+        }
+    }
+    if !busy { let _ = l.there.remove(uri) }
+    // Its picture goes with its songs, as long as enough of them are here.
+    if base.made {
+        if l.four_of(base) is .Some(x) {
+            base.cover = x.clone()
+            for s in mut l.side { if s.uri == uri { s.cover = x.clone() } }
+            for s in mut l.side_there { if s.uri == uri { s.cover = x.clone() } }
+        } else if base.cover.is_empty() { base.cover = l.art(uri, "") }
+    }
+    if uri == LIKED {
+        l.liked = Set.new()
+        for r in base.rows { l.liked.insert(r.song) }
+    }
+    l.lists.insert(uri.clone(), base)
+    l.rev += 1
+}
+
+priv fn renamed(x: str, names: Map<str, str>) -> str { names.get_cloned(x) ?? x.clone() }
+
+/// Our marks and addresses become Spotify's, wherever they are spoken of.
+pub fn Edit.renamed(e: Edit, names: Map<str, str>) -> Edit {
+    match e {
+        .Add { list, rows, before } => .Add { list: renamed(list, names), rows: [Row { song: r.song, mark: renamed(r.mark, names), added_ms: r.added_ms } for r in rows], before: renamed(before, names) }
+        .Remove { list, marks } => .Remove { list: renamed(list, names), marks: [renamed(m, names) for m in marks] }
+        .Drop { list, songs } => .Drop { list: renamed(list, names), songs: songs.clone() }
+        .Move { list, marks, before } => .Move { list: renamed(list, names), marks: [renamed(m, names) for m in marks], before: renamed(before, names) }
+        .Words { list, name, about } => .Words { list: renamed(list, names), name: name.clone(), about: about.clone() }
+        .Leave { list } => .Leave { list: renamed(list, names) }
+        .Enter { side, at } => .Enter { side: Side { uri: renamed(side.uri, names), ..side.clone() }, at }
+        .Arrange { what, put } => .Arrange { what: renamed(what, names), put: match put { .Before(u) => .Before(renamed(u, names)), .After(u) => .After(renamed(u, names)), .Inside(u) => .Inside(renamed(u, names)), .End => .End } }
+        .Pin { what, on } => .Pin { what: renamed(what, names), on }
+        .All(es) => .All([x.renamed(names) for x in es])
+    }
+}
+
+pub fn Library.rename(mut l: Library, names: Map<str, str>) {
+    if names.len() == 0 { return }
+    for w in mut l.waiting { w.edit = w.edit.renamed(names) }
+    for s in mut l.side { s.uri = renamed(s.uri, names) }
+    for s in mut l.side_there { s.uri = renamed(s.uri, names) }
+    for old in names.keys_view() {
+        let new = names.get_cloned(old) ?? continue
+        if l.lists.remove(old) is .Some(x) {
+            x.uri = new.clone()
+            l.lists.insert(new.clone(), x)
+        }
+        if l.there.remove(old) is .Some(x) {
+            x.uri = new.clone()
+            l.there.insert(new.clone(), x)
+        }
+    }
+    let on: Vec<str> = []
+    for w in l.waiting { lists_of(w.edit, mut on) }
+    for uri in on { l.show(uri) }
+    for uri in l.lists.keys() { if l.lists.get_view(uri) is .Some(x) && x.rows.any({ r => names.contains(r.mark) }) {
+        let x = (try l.lists.get(uri)).ok() ?? continue
+        for r in mut x.rows { r.mark = renamed(r.mark, names) }
+        l.lists.insert(uri.clone(), x)
+    } }
+    l.rev += 1
+}
+
+/// The picture of a list from the covers of its songs, in their order, like Spotify's own programs: the first four
+/// different ones among a hundred, or the first one when there are fewer. `whole` tells that no more are to come; without
+/// it, `.None` when more are needed.
+pub fn made_of(covers: Vec<str>, whole: bool) -> Option<str> {
+    let four: Vec<str> = []
+    for c in covers.slice(0, std.num.min(covers.len(), 100)) { if !c.is_empty() && !four.contains(c) {
+        four.push(c.clone())
+        if four.len() == 4 { break }
+    } }
+    if four.len() == 4 || whole || covers.len() >= 100 { .Some(mosaic(four)) } else { .None }
+}
+priv fn Library.four_of(l: Library, x: List) -> Option<str> {
+    made_of([l.songs.get(x.rows[i].song).cover.clone() for i in 0..std.num.min(x.rows.len(), 100)], x.rows.len() >= x.total)
+}
+
+/// The picture of a playlist as it is here now; `other` when none was made for it.
+pub fn Library.art(l: Library, uri: str, other: str) -> str {
+    if l.list(uri) is .Some(x) { if x.made && !x.cover.is_empty() { return x.cover.clone() } }
+    for s in l.side { if s.uri == uri && s.made && !s.cover.is_empty() { return s.cover.clone() } }
+    other.clone()
+}
+
+/// A picture for a list that has none of its own, made of its songs as they were at `of`.
+pub fn Library.dress(mut l: Library, uri: str, cover: str, of: str) {
+    // What the person has just changed is newer.
+    if l.waiting.any({ w => touches(w.edit, uri) }) { return }
+    for s in mut l.side { if s.uri == uri {
+        s.cover = cover.clone()
+        s.made_of = of.clone()
+    } }
+    for s in mut l.side_there { if s.uri == uri {
+        s.cover = cover.clone()
+        s.made_of = of.clone()
+    } }
+    if (try l.lists.get(uri)).ok() is .Some(x) {
+        x.cover = cover.clone()
+        l.lists.insert(uri.clone(), x)
+    }
+    if (try l.there.get(uri)).ok() is .Some(x) {
+        x.cover = cover.clone()
+        l.there.insert(uri.clone(), x)
+    }
+    l.rev += 1
+}
+
+/// Something is played from `uri` at this moment.
+pub fn Library.played(mut l: Library, uri: str, ms: i64) {
+    for s in mut l.side { if s.uri == uri { s.played_ms = ms } }
+    for s in mut l.side_there { if s.uri == uri { s.played_ms = ms } }
+    l.rev += 1
+}
+
+pub fn Library.is_waiting(l: Library) -> bool { !l.waiting.is_empty() }
+
+/// The change that still waits for Spotify under this ticket.
+pub fn Library.waiting_edit(l: Library, ticket: u64) -> Option<Edit> {
+    for w in l.waiting { if w.ticket == ticket { return .Some(w.edit.clone()) } }
+    .None
+}
+
+/// The numbers of the songs that a change speaks of.
+pub fn Edit.songs(e: Edit, mut out: Set<u32>) {
+    match e {
+        .Add { rows, .. } => for r in rows { out.insert(r.song) }
+        .Drop { songs, .. } => for n in songs { out.insert(n) }
+        .All(es) => for x in es { x.songs(mut out) }
+        _ => {}
+    }
+}
+
+/// The same of everything here, and the lists that changes speak of.
+pub fn Library.songs_used(l: Library, mut out: Set<u32>) {
+    for m in [l.lists.values_view(), l.there.values_view()] { for x in m { for r in x.rows { out.insert(r.song) } } }
+    for w in l.waiting { w.edit.songs(mut out) }
+}
+pub fn Edit.lists(e: Edit) -> Vec<str> {
+    let out: Vec<str> = []
+    lists_of(e, mut out)
+    out
+}
+pub fn Library.lists_waited_for(l: Library) -> Vec<str> {
+    let out = l.there.keys()
+    for w in l.waiting { lists_of(w.edit, mut out) }
+    out
+}

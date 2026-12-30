@@ -1,0 +1,167 @@
+namespace visuals
+
+// Kick, snare and hat, by where a hit puts its sound: a kick deep down, a snare in its body and its hiss at once, a hat only at
+// the very top. They are listened to apart from everything else, 344 times a second and without a transform, for a light has
+// to be on the hit: what a hit was is known 12 to 27 ms after it began.
+
+/// One drum, and when it was last hit.
+@derive(Copy)
+pub struct Drum {
+    pub count: u64 = 0
+    /// The sample of the last one.
+    pub at: u64 = 0
+}
+
+/// 1 at the hit, a third of it half a second later; 0 before the first.
+pub fn Drum.rings(d: Drum, heard: u64) -> f32 {
+    if d.count == 0 { return 0.0 }
+    std.f32.exp(-(heard - d.at).to_f32() / 44100.0 / 0.5)
+}
+
+/// Samples to a step; the step of a hit at which a hat is known, and the one at which a snare is.
+priv const STEP: u64 = 128
+priv const SOON: u64 = 4
+priv const LATE: u64 = 8
+/// The places: deep, body, hiss, top.
+priv const PLACES: u64 = 4
+
+/// A hit that is being looked at: how strong each place was before it (power), at its strongest in it, and what is left 20 ms
+/// after its start: the click of a kick is as bright as a snare, but only a snare goes on hissing.
+@derive(Copy)
+priv struct Look {
+    priv open: u64 = 0
+    priv from: [f32; 4] = [0.0; 4]
+    priv peak: [f32; 4] = [0.0; 4]
+    priv left: [f32; 4] = [0.0; 4]
+}
+
+pub struct Drums {
+    pub kick: Drum
+    pub snare: Drum
+    pub hat: Drum
+    /// Kicks and snares of the last seconds, each fading away.
+    pub many: f32
+    /// From 0 to 1 when they come thick and fast, as it was at the last one.
+    pub thick: f32
+    /// The samples of the last three.
+    priv marks: [u64; 3]
+    priv next: u64
+    /// Two poles for each edge of the places.
+    priv low: [f32; 12]
+    priv sum: [f32; 4]
+    priv samples: u64
+    /// The power of each place lately (about 50 ms).
+    priv calm: [f32; 4]
+    /// Each drum has a look of its own, begun by the place it is known by, and its strongest of the last seconds.
+    priv kick_look: Look
+    priv snare_look: Look
+    priv hat_look: Look
+    priv kick_top: f32
+    priv snare_top: f32
+    priv hat_top: f32
+}
+
+pub fn Drums.new() -> Drums {
+    Drums {
+        kick: Drum {}, snare: Drum {}, hat: Drum {}, many: 0.0, thick: 0.0, marks: [0; 3], next: 0, low: [0.0; 12], sum: [0.0; 4], samples: 0, calm: [0.0; 4],
+        kick_look: Look {}, snare_look: Look {}, hat_look: Look {}, kick_top: 0.0, snare_top: 0.0, hat_top: 0.0,
+    }
+}
+
+/// How far a one-pole filter with this edge goes in one sample.
+priv const EDGES: [f32; 6] = [0.0170, 0.0240, 0.0620, 0.3000, 0.5200, 0.0036]
+
+/// One sample, both sides together. `heard` counts it.
+@inline
+pub fn Drums.hear(mut d: Drums, x: f32, loud: f32, heard: u64) {
+    // Each edge twice, so that a place ends steeply enough.
+    let at: [f32; 6] = [0.0; 6]
+    for i in 0u64..6 {
+        d.low[i * 2] += (x - d.low[i * 2]) * EDGES[i]
+        d.low[i * 2 + 1] += (d.low[i * 2] - d.low[i * 2 + 1]) * EDGES[i]
+        at[i] = d.low[i * 2 + 1]
+    }
+    let deep = at[0] - at[5]
+    let body = at[2] - at[1]
+    let hiss = at[4] - at[3]
+    let top = x - d.low[8]
+    d.sum[0] += deep * deep
+    d.sum[1] += body * body
+    d.sum[2] += hiss * hiss
+    d.sum[3] += top * top
+    d.samples += 1
+    if d.samples == STEP {
+        d.samples = 0
+        d.step(loud, heard)
+        d.sum = [0.0; 4]
+    }
+}
+
+/// One step of a look. True while there is something to judge.
+priv fn Look.step(mut k: Look, begins: bool, p: [f32; 4], calm: [f32; 4]) -> bool {
+    if k.open >= LATE { k.open = 0 }
+    if k.open == 0 {
+        if !begins { return false }
+        k = Look { from: calm }
+    }
+    k.open += 1
+    for i in 0..PLACES {
+        k.peak[i] = std.f32.max(k.peak[i], p[i] - k.from[i])
+        if k.open + 1 >= LATE { k.left[i] += (p[i] - k.from[i]) * 0.5 }
+    }
+    true
+}
+
+priv fn Drum.hit(mut d: Drum, heard: u64, apart: f32) -> bool {
+    if d.count > 0 && (heard - d.at).to_f32() < apart * 44100.0 { return false }
+    d.count += 1
+    d.at = heard
+    true
+}
+
+priv fn Drums.struck(mut d: Drums, heard: u64) {
+    d.many += 1.0
+    d.thick = std.f32.clamp((d.many - 3.0) / 2.0, 0.0, 1.0)
+    // The fourth in a second, whatever came before.
+    let third = d.marks[d.next % 3]
+    if d.next >= 3 && heard - third < 46000 { d.thick = 1.0 }
+    d.marks[d.next % 3] = heard
+    d.next += 1
+}
+
+priv fn Drums.step(mut d: Drums, loud: f32, heard: u64) {
+    // What cannot be heard beside the song is nothing.
+    let least = std.f32.max(loud * loud, 0.000004) * 0.0004
+    let p: [f32; 4] = [0.0; 4]
+    for i in 0..PLACES { p[i] = d.sum[i] / STEP.to_f32() }
+    let calm = d.calm
+    d.kick_top *= 0.9995
+    d.snare_top *= 0.9995
+    d.hat_top *= 0.9995
+    d.many *= 0.99807
+    if d.many < 1.5 { d.thick = 0.0 }
+
+    // Each begins when its place is three times what it was, and a good part of the strongest lately.
+    if d.kick_look.step(p[0] > calm[0] * 3.0 + least && p[0] > d.kick_top * 0.1, p, calm) {
+        let (deep, body, hiss) = (d.kick_look.peak[0], d.kick_look.peak[1], d.kick_look.peak[2])
+        if deep > d.kick_top * 0.30 && deep > least * 4.0 && deep > d.kick_look.from[0] * 2.0 && deep > hiss * 3.0 && deep > body * 0.4 {
+            if d.kick.hit(heard, 0.12) { d.struck(heard) }
+            d.kick_top = std.f32.max(d.kick_top, deep)
+        }
+    }
+    if d.snare_look.step(p[2] > calm[2] * 3.0 + least * 0.03 && p[2] > d.snare_top * 0.15, p, calm) && d.snare_look.open == LATE {
+        let (hiss, top) = (d.snare_look.left[2], d.snare_look.left[3])
+        if hiss > d.snare_top * 0.25 && hiss > least * 0.03 && hiss > d.snare_look.from[2] * 1.3 && hiss > top * 0.4 && top > hiss * 0.3 && d.snare.hit(heard, 0.10) {
+            d.snare_top = std.f32.max(d.snare_top, hiss)
+            d.struck(heard)
+        }
+    }
+    if d.hat_look.step(p[3] > calm[3] * 3.0 + least * 0.004 && p[3] > d.hat_top * 0.2, p, calm) && d.hat_look.open == SOON {
+        // A hat is all at the top.
+        let (deep, body, hiss, top) = (d.hat_look.peak[0], d.hat_look.peak[1], d.hat_look.peak[2], d.hat_look.peak[3])
+        if top > hiss * 2.0 && top * 60.0 > std.f32.min(deep, body) && top > d.hat_top * 0.25 && top > d.hat_look.from[3] * 2.0 && d.hat.hit(heard, 0.07) {
+            d.hat_top = std.f32.max(d.hat_top, top)
+        }
+    }
+    for i in 0..PLACES { d.calm[i] += (p[i] - calm[i]) * if p[i] > calm[i] { 0.06 } else { 0.05 } }
+}

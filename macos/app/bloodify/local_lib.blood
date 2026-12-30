@@ -1,0 +1,51 @@
+/// Local-only library thread for bloodPlayer.
+/// Keeps playlists, liked songs, folders, search, and home shelves strictly on this PC.
+namespace bloodify
+
+pub const ON_PAGE: u64 = 50
+
+pub fn number_of(_name: str) -> u64 { 0 }
+
+pub enum ToLibrary {
+    Ask(Ask)
+    Errand(Errand)
+    Forget { lists: Vec<str>, songs: Vec<str> }
+    Quit
+}
+
+pub fn library_on(
+    _first: str,
+    inbox: std.sync.Channel<ToLibrary>,
+    news: std.sync.Channel<News>,
+    _deck: std.sync.Channel<ToPlayer>,
+    _open_url: (str) -> (),
+    wake: () -> (),
+) {
+    // Immediately tell the window we're ready as a local PC player.
+    let _ = news.try_send(.SignedIn { name: "Local" })
+    wake()
+    loop {
+        let m = (try inbox.recv()).ok() ?? return
+        match m {
+            .Quit => return
+            .Forget { .. } => {}
+            .Errand(_) => {}
+            .Ask(ask) => {
+                match ask {
+                    .Change { ticket, .. } | .TakeBack { ticket, .. } => {
+                        let _ = news.try_send(.Made { ticket, marks: [], made: .None })
+                    }
+                    .Kept { .. } => {
+                        let _ = news.try_send(.Kept(0))
+                    }
+                    .Where { ticket, .. } => {
+                        let _ = news.try_send(.Where { ticket, lists: [], done: true })
+                    }
+                    .TryKeys => {}
+                    _ => {}
+                }
+            }
+        }
+        wake()
+    }
+}

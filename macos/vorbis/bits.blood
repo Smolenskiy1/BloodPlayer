@@ -1,0 +1,37 @@
+namespace vorbis
+
+/// A place in a packet, in bits, lowest bit first. Once a read goes past `end` it stays "over" and reads zeros,
+/// which is how Vorbis says a packet stopped early. The bytes after `end` must be readable for `SPARE` more.
+@derive(Copy)
+priv struct Bits {
+    pos: u64
+    end: u64
+}
+
+priv const SPARE: u64 = 16
+
+priv fn bits_of(from: u64, to: u64) -> Bits { Bits { pos: from * 8, end: to * 8 } }
+
+@inline
+priv fn is_over(b: Bits) -> bool { b.pos > b.end }
+
+/// Up to 32 bits.
+@inline
+priv fn take(mut b: Bits, data: [u8], count: u64) -> u32 {
+    if b.pos + count > b.end {
+        b.pos = b.end + 1
+        return 0
+    }
+    let word = std.bytes.load_u64_le(data, b.pos >> 3) >> (b.pos & 7)
+    b.pos += count
+    (word & ((1u64 << count) - 1)).to_u32()
+}
+
+@inline
+priv fn take_flag(mut b: Bits, data: [u8]) -> bool { take(mut b, data, 1) != 0 }
+
+@inline
+priv fn take_index(mut b: Bits, data: [u8], count: u64) -> u64 { take(mut b, data, count).to_u64() }
+
+/// The number of bits `x` needs: 0 for 0, 3 for 7, 4 for 8.
+priv fn ilog(x: u64) -> u64 { 64 - x.leading_zeros() }

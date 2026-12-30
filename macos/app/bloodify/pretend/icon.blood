@@ -1,0 +1,141 @@
+/// The app's icon: a drop of blood that shines, with the sign for playing cut out of it, on nearly black.
+/// `bloodify.icon.main FILE.png` draws it, 1024 pixels wide; `build.sh` makes the sizes from it.
+namespace bloodify.icon
+
+const N: u64 = 1024
+
+@derive(Copy)
+priv struct Ink { r: f32, g: f32, b: f32 }
+priv fn ink(rgb: u32) -> Ink { Ink { r: ((rgb >> 16) & 255).to_f32() / 255.0, g: ((rgb >> 8) & 255).to_f32() / 255.0, b: (rgb & 255).to_f32() / 255.0 } }
+priv fn Ink.to(a: Ink, b: Ink, t: f32) -> Ink {
+    let k = std.f32.clamp(t, 0.0, 1.0)
+    Ink { r: a.r + (b.r - a.r) * k, g: a.g + (b.g - a.g) * k, b: a.b + (b.b - a.b) * k }
+}
+priv fn soft(a: f32, b: f32, x: f32) -> f32 {
+    let t = std.f32.clamp((x - a) / (b - a), 0.0, 1.0)
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Half the drop's width at each height, both from 0 to 1; below 0 where there is none.
+priv fn outline() -> Vec<f32> {
+    let out: Vec<f32> = Vec.filled(N + 1, 0.0 - 1.0)
+    for i in 0u64..=40_000 {
+        let t = i.to_f32() / 40_000.0 * 3.14159265
+        let up = (1.0 + t.cos()) * 0.5
+        let x = t.sin() * 0.33 * (1.0 - up * up * 0.72)
+        let y = 0.62 - t.cos() * 0.33 - up * up * up * 0.25
+        let k = std.num.min((y * N.to_f32()).to_u64(), N)
+        out[k] = std.f32.max(out[k], x)
+    }
+    out
+}
+
+/// Points along the outline's right half, for the distance to it.
+priv fn points() -> Vec<(f32, f32)> {
+    [{
+        let t = i.to_f32() / 300.0 * 3.14159265
+        let up = (1.0 + t.cos()) * 0.5
+        (t.sin() * 0.33 * (1.0 - up * up * 0.72), 0.62 - t.cos() * 0.33 - up * up * up * 0.25)
+    } for i in 0u64..=300]
+}
+
+/// How far inside a triangle that points right `x`, `y` lies, with round corners; below 0 is outside.
+priv fn sign(x: f32, y: f32) -> f32 {
+    // Two slanted sides and the straight one on the left.
+    let a = x + 0.062
+    let b = 0.112 - (x * 0.5 + y.abs() * 0.8660254) - 0.016
+    let k: f32 = 0.022
+    let h = std.f32.clamp(0.5 + 0.5 * (b - a) / k, 0.0, 1.0)
+    b + (a - b) * h - k * h * (1.0 - h)
+}
+
+priv fn colour(px: f32, py: f32, shape: Vec<f32>, line: Vec<(f32, f32)>, weight: f32) -> (Ink, f32) {
+    // The plate: Apple's, 824 of 1024 wide, its corners a power of five.
+    let u = (px - 0.5) / 0.4023
+    let w = (py - 0.5) / 0.4023
+    let plate = std.f32.pow(std.f32.pow(u.abs(), 5.0) + std.f32.pow(w.abs(), 5.0), 0.2)
+    let cover = 1.0 - soft(0.9975, 1.0025, plate)
+    if cover <= 0.0 { return (ink(0), 0.0) }
+    let far = std.f32.sqrt((px - 0.5) * (px - 0.5) + (py - 0.60) * (py - 0.60))
+    let c = ink(0x1b0f12).to(ink(0x070405), py * 1.15 - 0.1).to(ink(0x7a0a1c), (1.0 - soft(0.05, 0.46, far)) * 0.55)
+    // An edge of light above.
+    c = c.to(ink(0xffffff), soft(0.982, 0.996, plate) * (1.0 - soft(0.1, 0.55, py)) * 0.22)
+
+    // The drop, in a square of its own.
+    let x = (px - 0.5) / 0.69
+    let y = (py - 0.5) / 0.69 + 0.515
+    if y > 0.0 && y < 1.0 {
+        let at = y * N.to_f32()
+        let i = at.to_u64()
+        let f = at - i.to_f32()
+        let half = shape[i] + (shape[std.num.min(i + 1, N)] - shape[i]) * f
+        let near: f32 = 9.0
+        if half > 0.0 && x.abs() < half {
+            for k in 1..line.len() {
+                // To the piece between two points.
+                let (ax, ay) = line[k - 1]
+                let (dx, dy) = (line[k].0 - ax, line[k].1 - ay)
+                let t = std.f32.clamp(((x.abs() - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy), 0.0, 1.0)
+                let (ex, ey) = (x.abs() - ax - dx * t, y - ay - dy * t)
+                near = std.f32.min(near, ex * ex + ey * ey)
+            }
+        }
+        let inside = if near < 9.0 { std.f32.sqrt(near) } else { 0.0 }
+        let body = if half > 0.0 { soft(0.0, 0.0022, inside) } else { 0.0 }
+        // Its light on the plate around it.
+        if body > 0.0 {
+            let e = x / std.f32.max(half, 0.001)
+            let round = std.f32.sqrt(std.f32.max(1.0 - e * e, 0.0))
+            let d = ink(0xff3a50).to(ink(0xd90f2b), soft(0.05, 0.55, y)).to(ink(0x7d0618), soft(0.5, 0.98, y))
+            d = d.to(ink(0x5c0412), (1.0 - soft(0.0, 0.075, inside)) * 0.62)
+            d = d.to(ink(0xff6a78), (1.0 - soft(0.0, 0.022, (inside - 0.030).abs())) * soft(0.62, 0.95, y) * round * 0.55)
+            // A window's shine on the left shoulder, and a small one on the right.
+            let sx = (x + 0.140 + (y - 0.46) * 0.36) / 0.034
+            let sy = (y - 0.475) / 0.125
+            d = d.to(ink(0xffffff), (1.0 - soft(0.45, 1.0, std.f32.sqrt(sx * sx + sy * sy))) * 0.62)
+            let hole = sign(x + weight, y - 0.645)
+            // Cut out: the plate shows, with a shadow from above and light on the lower lip.
+            let deep = ink(0x0c0406).to(ink(0x2a0810), soft(0.55, 0.78, y))
+            d = d.to(ink(0xff8b96), (1.0 - soft(0.0, 0.007, hole.abs())) * soft(0.6, 0.76, y) * 0.8)
+            d = d.to(deep, soft(0.0 - 0.0012, 0.0012, hole))
+            c = c.to(d, body)
+        }
+    }
+    (c, cover)
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.is_empty() { return 2 }
+        let shape = outline()
+        let line = points()
+        // Where the sign's middle of mass lies: that stands in the drop's middle, not the middle of its box.
+        let sum: f32 = 0.0
+        let n: f32 = 0.0
+        for i in 0u64..400 { for j in 0u64..400 {
+            let x = i.to_f32() / 1000.0 - 0.2
+            if sign(x, j.to_f32() / 1000.0 - 0.2) > 0.0 {
+                sum += x
+                n += 1.0
+            }
+        } }
+        let weight = sum / n
+        let out: Vec<u8> = Vec.with_capacity(N * N * 4)
+        for j in 0..N { for i in 0..N {
+            // Nine looks into every pixel.
+            let sum = Ink { r: 0.0, g: 0.0, b: 0.0 }
+            let all: f32 = 0.0
+            for k in 0u64..9 {
+                let (c, a) = colour((i.to_f32() + (k % 3).to_f32() / 3.0 + 0.1667) / N.to_f32(), (j.to_f32() + (k / 3).to_f32() / 3.0 + 0.1667) / N.to_f32(), shape, line, weight)
+                sum = Ink { r: sum.r + c.r * a, g: sum.g + c.g * a, b: sum.b + c.b * a }
+                all += a
+            }
+            for v in [sum.r, sum.g, sum.b] { out.push(if all > 0.0 { std.f32.round(std.f32.clamp(v / all, 0.0, 1.0) * 255.0).to_u8() } else { 0 }) }
+            out.push(std.f32.round(all / 9.0 * 255.0).to_u8())
+        } }
+        let png = (try image.png_encode(image.Image { w: N.to_u32(), h: N.to_u32(), pixels: out })).ok() ?? return 1
+        if (try std.sys.Fs.write(args[0], png)).ok() is .None { return 1 }
+        0
+    }
+}

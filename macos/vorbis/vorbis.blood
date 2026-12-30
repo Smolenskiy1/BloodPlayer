@@ -1,0 +1,407 @@
+/// Ogg Vorbis to samples, fed in pieces. Nothing here touches the machine: bytes go in, samples come out.
+namespace vorbis
+
+/// Why a stream can't be played. Damage inside a song is no error: it is skipped (see `Decoder.skipped`).
+@derive(Copy, Eq, Show)
+pub enum Error {
+    /// The first header isn't Vorbis I, or makes no sense.
+    BadIdent,
+    /// The headers are out of order or incomplete.
+    BadHeaders,
+    /// The setup header is broken.
+    BadSetup,
+    /// The setup header asks for more memory than any real song needs.
+    TooBig,
+    /// The bytes ended and no Vorbis stream was in them.
+    NoStream,
+}
+
+@derive(Copy, Eq, Show)
+pub struct Info {
+    /// Frames a second.
+    pub rate: u32
+    pub channels: u64
+    /// What the encoder aimed for, in bits a second; 0 if it doesn't say.
+    pub bitrate: u32
+}
+
+/// What a call of `next` did.
+@derive(Copy, Eq, Show)
+pub enum Step {
+    /// All bytes so far are used up: `feed` more, or `finish`.
+    NeedMore,
+    /// A stream begins: `info` and `comments` are its own. A file may hold several, one after another.
+    Started,
+    /// This many frames were added to the samples.
+    Frames(u64),
+    /// Nothing is left after `finish`.
+    End,
+}
+
+@derive(Copy)
+priv enum Stage {
+    /// Looking for the first page of a stream.
+    Seeking,
+    /// Waiting for the comments, or for the setup.
+    Comments,
+    Setup,
+    Playing,
+}
+
+/// A decoder for one song, and for streams chained after it. `feed` it bytes and call `next` until it needs more.
+pub struct Decoder {
+    /// Bytes not yet made into pages, from `inbox_at` on.
+    priv inbox: Vec<u8> = []
+    priv inbox_at: u64 = 0
+    priv finished: bool = false
+
+    /// The last page's packets: `ends[k]` is where packet `k` ends in `store`. Bytes after the last end are the start of
+    /// a packet that goes on in the next page. While packets are left, `SPARE` zeros follow.
+    priv store: Vec<u8> = []
+    priv used: u64 = 0
+    priv ends: Vec<u64> = []
+    priv turn: u64 = 0
+    priv granule: i64 = -1
+    priv last_page: bool = false
+    /// Whether the page's granule has been turned into a position.
+    priv placed: bool = true
+
+    priv stage: Stage = .Seeking
+    priv serial: u32 = 0
+    priv sequence: u32 = 0
+    /// Whether `sequence` is the last page's, so that a hole can be seen.
+    priv in_order: bool = false
+    /// Only the first page of the stream has been seen.
+    priv only_first: bool = false
+    /// Whether a stream has begun, for good or bad.
+    priv seen: bool = false
+    priv ident: Option<Ident> = .None
+    /// One each while playing.
+    priv setup: Vec<Setup> = []
+    priv work: Vec<Work> = []
+    priv tags: Vec<str> = []
+
+    /// The frame that `next` gives next, counted by the stream; it is negative while frames before the start are cut.
+    priv place: i64 = 0
+    priv known: bool = false
+    /// Nothing of this stream has been placed yet: the only time a granule may cut the start.
+    priv fresh: bool = false
+    /// Frames from here on are cut.
+    priv limit: i64 = std.i64.MAX
+    /// Frames before this are cut.
+    priv wanted: u64 = 0
+    priv skipped: u64 = 0
+}
+
+pub fn Decoder.new() -> Decoder { Decoder {} }
+
+/// Adds the bytes that follow the last ones: any number of them.
+pub fn Decoder.feed(mut d: Decoder, bytes: [u8]) {
+    d.finished = false
+    if d.inbox_at > 0 {
+        d.inbox.consume(d.inbox_at)
+        d.inbox_at = 0
+    }
+    d.inbox.push_bytes(bytes)
+}
+
+/// Says that no bytes follow, so that `next` ends instead of asking for more.
+pub fn Decoder.finish(mut d: Decoder) { d.finished = true }
+
+/// The stream now playing: `None` until `next` says `Started`.
+pub fn Decoder.info(d: Decoder) -> Option<Info> {
+    if !(d.stage is .Playing) { return .None }
+    match d.ident {
+        .Some(ident) => .Some(ident.info),
+        .None => .None,
+    }
+}
+
+/// The stream's comments as they were written, such as `ARTIST=Dizzy Gillespie`.
+pub fn Decoder.comments(d: Decoder) -> [str] { d.tags }
+
+/// The frame in its stream that the next samples begin with. After a `resync` it is `None` until `next` gives frames
+/// again; what those began with is then `position() - n`.
+pub fn Decoder.position(d: Decoder) -> Option<u64> {
+    if !d.known { return .None }
+    .Some(std.num.max(std.num.min(d.place, d.limit), 0).to_u64())
+}
+
+/// How many damaged places were passed over: pages with a wrong checksum, holes, and packets that aren't audio.
+pub fn Decoder.skipped(d: Decoder) -> u64 { d.skipped }
+
+/// Forgets all bytes so far: the next ones come from another place of the same stream, wherever a page starts.
+/// Playing goes on with the first whole block after the next page, up to a page (about half a second) further on; start
+/// a page earlier and use `skip_to` to land exactly. A jump to the start of the stream says `Started` again. Before the
+/// headers are read, this starts over. For another song make a new decoder.
+pub fn Decoder.resync(mut d: Decoder) {
+    d.inbox.clear()
+    d.inbox_at = 0
+    d.finished = false
+    if !(d.stage is .Playing) { d.stage = .Seeking }
+    drop_packets(mut d)
+    lose_place(mut d)
+    d.in_order = false
+    d.wanted = 0
+}
+
+/// Cuts every frame before this one, so that the next samples begin with it exactly. It must lie ahead.
+pub fn Decoder.skip_to(mut d: Decoder, frame: u64) { d.wanted = std.num.min(frame, 1u64 << 62) }
+
+/// Takes the next step and adds its samples to the end of `out`: full scale 1.0, channels side by side in the order
+/// of the Vorbis specification. After a failure the decoder looks for the next stream, so calling on is safe.
+pub fn Decoder.next(mut d: Decoder, mut out: Vec<f32>) -> Step fails { Error } {
+    loop {
+        if d.turn < d.ends.len() {
+            let from = d.used
+            let to = d.ends[d.turn]
+            let before = d.stage is .Playing
+            if before && !d.placed { place_page(mut d) }
+            d.turn += 1
+            d.used = to
+            if before {
+                let frames = play_packet(mut d, from, to, mut out)
+                if frames > 0 { return .Frames(frames) }
+            } else if read_header(mut d, from, to)? {
+                return .Started
+            }
+            continue
+        }
+        let bad: u64 = 0
+        let found = next_page(d.inbox, d.inbox_at, mut bad)
+        d.skipped += bad
+        match found {
+            .Whole(page) => {
+                take_page(mut d, page)
+                d.inbox_at = page.at + page.len
+            },
+            .Short { from } => {
+                d.inbox_at = from
+                if !d.finished { return .NeedMore }
+                // What looks like a page and never ends may hide a whole one.
+                if from < d.inbox.len() {
+                    d.inbox_at = from + 1
+                    continue
+                }
+                if !d.seen {
+                    d.seen = true
+                    fail .NoStream
+                }
+                return .End
+            },
+        }
+    }
+}
+
+priv fn drop_packets(mut d: Decoder) {
+    d.store.clear()
+    d.ends.clear()
+    d.used = 0
+    d.turn = 0
+}
+
+/// The next block has nothing to overlap with, and where it lies is unknown.
+priv fn lose_place(mut d: Decoder) {
+    if d.work.len() > 0 { d.work[0].last = 0 }
+    d.place = 0
+    d.known = false
+    d.fresh = false
+    d.limit = std.i64.MAX
+}
+
+/// Puts a page's packets in the store, if they are the stream's.
+priv fn take_page(mut d: Decoder, page: Page) {
+    let head = page.at + 27
+    let count = d.inbox[page.at + 26].to_u64()
+    let body = head + count
+    let end = page.at + page.len
+    if page.first {
+        let first: u64 = 0
+        for i in 0..count {
+            let n = d.inbox[head + i].to_u64()
+            first += n
+            if n < 255 { break }
+        }
+        let vorbis = is_header(d.inbox[body..body + first], 1)
+        // Streams side by side all begin before any goes on: only the first one is played.
+        if d.only_first && page.serial != d.serial { return }
+        if !vorbis {
+            if page.serial == d.serial { d.stage = .Seeking }
+            return
+        }
+        // A new song in the chain; after a jump back to the start it is the same one, and `skip_to` still counts.
+        if d.stage is .Playing && d.in_order { d.wanted = 0 }
+        drop_packets(mut d)
+        lose_place(mut d)
+        d.stage = .Seeking
+        d.serial = page.serial
+        d.only_first = true
+        d.seen = true
+        d.fresh = true
+    } else {
+        if d.stage is .Seeking || page.serial != d.serial { return }
+        d.only_first = false
+        if d.in_order && page.sequence != d.sequence.wrapping_add(1) {
+            d.skipped += 1
+            drop_packets(mut d)
+            lose_place(mut d)
+        }
+    }
+    d.sequence = page.sequence
+    d.in_order = true
+
+    // Keep the start of a packet that goes on here, unless it can't be one.
+    let kept = std.num.max(d.store.len(), SPARE) - SPARE - d.used
+    if kept > 0 && (!page.continued || kept > MAX_PACKET) {
+        d.skipped += 1
+        kept = 0
+    }
+    if kept == 0 {
+        d.store.clear()
+    } else {
+        d.store.consume(d.used)
+        d.store.truncate(kept)
+    }
+    d.ends.clear()
+    d.used = 0
+    d.turn = 0
+    // The end of a packet whose start is gone is passed over.
+    let headless = page.continued && kept == 0
+    let at = kept
+    for i in 0..count {
+        let n = d.inbox[head + i].to_u64()
+        at += n
+        if headless { d.used = at }
+        if n == 255 { continue }
+        if !headless { d.ends.push(at) }
+        headless = false
+    }
+    d.store.push_bytes(d.inbox[body..end])
+    d.store.resize_u8(d.store.len() + SPARE, 0)
+    // No song is 2^62 frames long; a granule that says so is damage.
+    d.granule = if page.granule < 1i64 << 62 { page.granule } else { -1 }
+    d.last_page = page.last
+    d.placed = false
+}
+
+/// Reads a header packet. True when it was the last one and the stream can play.
+priv fn read_header(mut d: Decoder, from: u64, to: u64) -> bool fails { Error } {
+    let packet = d.store[from..to]
+    match d.stage {
+        .Seeking => {
+            d.ident = .Some(read_ident(packet) catch {
+                e => {
+                    give_up(mut d)
+                    fail e
+                },
+            })
+            d.stage = .Comments
+            false
+        },
+        .Comments => {
+            if !is_header(packet, 3) {
+                give_up(mut d)
+                fail .BadHeaders
+            }
+            d.tags = read_comments(packet)
+            d.stage = .Setup
+            false
+        },
+        .Setup => {
+            if !is_header(packet, 5) {
+                give_up(mut d)
+                fail .BadHeaders
+            }
+            let .Some(ident) = d.ident else { fail .BadHeaders }
+            let setup = read_setup(ident, d.store, from, to) catch {
+                e => {
+                    give_up(mut d)
+                    fail e
+                },
+            }
+            d.work = [new_work(setup.channels, setup.halves[1])]
+            d.setup = [setup]
+            d.stage = .Playing
+            true
+        },
+        .Playing => false,
+    }
+}
+
+/// Passes over the rest of a stream whose headers are broken.
+priv fn give_up(mut d: Decoder) {
+    drop_packets(mut d)
+    d.stage = .Seeking
+    d.only_first = false
+}
+
+/// Works out where the page's packets lie. A granule says where the last packet to end on its page ends, and a packet's
+/// first bits say how many frames it gives, so the place of the first one follows.
+priv fn place_page(mut d: Decoder) {
+    d.placed = true
+    let last = d.work[0].last
+    let total: i64 = 0
+    let opening: i64 = 0
+    let start = d.used
+    for k in d.turn..d.ends.len() {
+        let end = d.ends[k]
+        if mode_of(d.setup[0], d.store, mut bits_of(start, end)) is .Some(mode) {
+            let half = d.setup[0].halves[mode.long]
+            if last > 0 {
+                let n = ((last + half) / 2).to_i64()
+                if total == 0 { opening = n }
+                total += n
+            }
+            last = half
+        }
+        start = end
+    }
+    if d.granule < 0 {
+        // Some very old encoders left it out here and there. A stream begins at 0; elsewhere the last place holds.
+        if d.fresh && total > 0 {
+            d.known = true
+            d.fresh = false
+        }
+        return
+    }
+    let first = d.granule - total
+    if d.last_page {
+        // The last granule may be early, which cuts the end. A stream of one page is cut there too, never at its start.
+        if !d.known { d.place = std.num.max(first, 0) }
+        d.limit = d.granule
+    } else if d.fresh {
+        // A start before 0 cuts what the encoder had to add there: no more than the first two blocks give.
+        d.place = if first < -opening { 0 } else { first }
+    } else {
+        d.place = std.num.max(first, 0)
+    }
+    d.known = true
+    // A first page with only one packet gives no frames yet, so the start may still be cut.
+    d.fresh = d.fresh && total == 0
+}
+
+/// Decodes a packet and adds the frames that aren't cut to `out`. Answers how many.
+priv fn play_packet(mut d: Decoder, from: u64, to: u64, mut out: Vec<f32>) -> u64 {
+    let .Some(frames) = decode_block(d.setup[0], mut d.work[0], d.store, from, to) else {
+        d.skipped += 1
+        return 0
+    }
+    let begin = d.place
+    let end = begin + frames.to_i64()
+    d.place = end
+    // After a jump nothing is given before its place is known.
+    if !d.known { return 0 }
+    let a = std.num.max(begin, d.wanted.to_i64())
+    let b = std.num.min(end, d.limit)
+    if a >= b { return 0 }
+    let channels = d.setup[0].channels
+    let count = (b - a).to_u64() * channels
+    let skip = (a - begin).to_u64() * channels
+    let have = out.len()
+    out.items.reserve(count)
+    out.items.copy_from_slice(have, d.work[0].frames.view_of()[skip..skip + count], 0, count)
+    (b - a).to_u64()
+}
+
+/// Longer packets than this are dropped. Comments may hold a cover picture; nothing else comes near.
+priv const MAX_PACKET: u64 = 1u64 << 25

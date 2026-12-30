@@ -1,0 +1,397 @@
+namespace vorbis
+
+/// Floor 0: a curve from line spectral pairs. Only very old encoders wrote it.
+priv struct Floor0 {
+    order: u64
+    rate: u64
+    bark_size: u64
+    amplitude_bits: u64
+    amplitude_offset: u64
+    books: Vec<u64>
+    /// For short and long blocks: the place on the bark scale of each spectrum line.
+    maps: [Vec<u32>; 2]
+}
+
+priv struct Class {
+    dims: u64
+    /// log2 of the number of books to choose from.
+    sub_bits: u64
+    master: u64
+    /// Book numbers, NONE for "always 0".
+    books: Vec<u64>
+}
+
+/// Where a point lies between the nearest points before it in the list.
+@derive(Copy)
+priv struct Between {
+    low: u64
+    high: u64
+    /// How far along, with 32 bits after the point, rounded up.
+    along: u64
+}
+
+/// Floor 1: a curve of straight lines between points.
+priv struct Floor1 {
+    parts: Vec<u64>
+    classes: Vec<Class>
+    multiplier: i32
+    range: i32
+    xs: Vec<i32>
+    between: Vec<Between>
+    /// The points from left to right.
+    order: Vec<u64>
+}
+
+priv enum Floor {
+    Zero(Floor0),
+    One(Floor1),
+}
+
+/// The most points a floor 1 may have.
+priv const POINTS: u64 = 65
+/// The most numbers a floor 0 may have.
+priv const PAIRS: u64 = 256
+
+priv fn read_floor(mut b: Bits, data: [u8], books: Vec<Book>, halves: [u64; 2]) -> Floor fails { Error } {
+    match take(mut b, data, 16) {
+        0 => .Zero(read_floor0(mut b, data, books, halves)?),
+        1 => .One(read_floor1(mut b, data, books)?),
+        _ => fail .BadSetup,
+    }
+}
+
+priv fn bark(x: f64) -> f64 {
+    13.1 * std.f64.atan(0.00074 * x) + 2.24 * std.f64.atan(0.0000000185 * x * x) + 0.0001 * x
+}
+
+priv fn bark_map(rate: u64, size: u64, half: u64) -> Vec<u32> {
+    let top = bark(rate.to_f64() * 0.5)
+    let out: Vec<u32> = Vec.with_capacity(half)
+    for i in 0..half {
+        let place = bark(rate.to_f64() * i.to_f64() / (2.0 * half.to_f64())) * size.to_f64() / top
+        out.push(std.num.min(place.floor().to_u64(), size - 1).to_u32())
+    }
+    out
+}
+
+priv fn read_floor0(mut b: Bits, data: [u8], books: Vec<Book>, halves: [u64; 2]) -> Floor0 fails { Error } {
+    let order = take_index(mut b, data, 8)
+    let rate = take_index(mut b, data, 16)
+    let bark_size = take_index(mut b, data, 16)
+    let amplitude_bits = take_index(mut b, data, 6)
+    let amplitude_offset = take_index(mut b, data, 8)
+    let count = take_index(mut b, data, 4) + 1
+    if order == 0 || rate == 0 || bark_size == 0 { fail .BadSetup }
+    let list: Vec<u64> = []
+    for _ in 0..count {
+        let book = take_index(mut b, data, 8)
+        if is_over(b) || book >= books.len() || books[book].vectors.len() == 0 { fail .BadSetup }
+        list.push(book)
+    }
+    let maps: [Vec<u32>; 2] = [bark_map(rate, bark_size, halves[0]), bark_map(rate, bark_size, halves[1])]
+    Floor0 { order, rate, bark_size, amplitude_bits, amplitude_offset, books: list, maps }
+}
+
+priv fn read_floor1(mut b: Bits, data: [u8], books: Vec<Book>) -> Floor1 fails { Error } {
+    let parts: Vec<u64> = []
+    let class_count: u64 = 0
+    for _ in 0..take_index(mut b, data, 5) {
+        let class = take_index(mut b, data, 4)
+        class_count = std.num.max(class_count, class + 1)
+        parts.push(class)
+    }
+    let classes: Vec<Class> = []
+    for _ in 0..class_count {
+        let dims = take_index(mut b, data, 3) + 1
+        let sub_bits = take_index(mut b, data, 2)
+        let master: u64 = NONE
+        if sub_bits > 0 {
+            master = take_index(mut b, data, 8)
+            if master >= books.len() { fail .BadSetup }
+        }
+        let choices: Vec<u64> = []
+        for _ in 0..1u64 << sub_bits {
+            let book = take_index(mut b, data, 8)
+            if book > books.len() { fail .BadSetup }
+            choices.push(if book == 0 { NONE } else { book - 1 })
+        }
+        classes.push(Class { dims, sub_bits, master, books: choices })
+    }
+    let multiplier = take(mut b, data, 2).to_i32() + 1
+    let ranges: [i32; 4] = [256, 128, 86, 64]
+    let range = ranges[(multiplier - 1).to_u64()]
+    let width = take_index(mut b, data, 4)
+    let xs: Vec<i32> = [0, 1i32 << width.to_i32()]
+    for part in parts {
+        for _ in 0..classes[part].dims { xs.push(take(mut b, data, width).to_i32()) }
+    }
+    if is_over(b) || xs.len() > POINTS { fail .BadSetup }
+    let nowhere = Between { low: 0, high: 1, along: 0 }
+    let between: Vec<Between> = [nowhere, nowhere]
+    for i in 2..xs.len() {
+        let l: u64 = 0
+        let h: u64 = 1
+        for j in 0..i {
+            if xs[j] == xs[i] { fail .BadSetup }
+            if xs[j] < xs[i] && xs[j] > xs[l] { l = j }
+            if xs[j] > xs[i] && xs[j] < xs[h] { h = j }
+        }
+        let along = ((xs[i] - xs[l]).to_u64() << 32) / (xs[h] - xs[l]).to_u64() + 1
+        between.push(Between { low: l, high: h, along })
+    }
+    let order: Vec<u64> = []
+    for i in 0..xs.len() { order.push(i) }
+    order.sort_by { p, q => xs[p].cmp(xs[q]) }
+    Floor1 { parts, classes, multiplier, range, xs, between, order }
+}
+
+/// Reads a channel's curve from a packet as points from left to right in `points`: a height in the table of
+/// loudnesses, or -1 for a point to skip. False when the channel is silent in this block.
+priv fn read_curve1(floor: Floor1, books: Vec<Book>, data: [u8], mut b: Bits, mut points: [i32]) -> bool {
+    if !take_flag(mut b, data) { return false }
+    let raw: [i32; 72] = [0; 72]
+    let width = ilog(floor.range.to_u64() - 1)
+    raw[0] = take(mut b, data, width).to_i32()
+    raw[1] = take(mut b, data, width).to_i32()
+    let at: u64 = 2
+    for part in floor.parts {
+        let class = floor.classes[part]
+        let choice: u64 = 0
+        if class.sub_bits > 0 {
+            choice = book_entry(books[class.master], data, mut b)
+            if choice == NONE { return false }
+        }
+        for _ in 0..class.dims {
+            let book = class.books[choice & ((1u64 << class.sub_bits) - 1)]
+            choice = choice >> class.sub_bits
+            if book != NONE {
+                let y = book_entry(books[book], data, mut b)
+                if y == NONE { return false }
+                raw[at] = y.to_i32()
+            }
+            at += 1
+        }
+    }
+    if is_over(b) { return false }
+    // Each point is a correction to the line between its neighbours.
+    let range = floor.range
+    let ys: [i32; 65] = [0; 65]
+    let set: [bool; 65] = [false; 65]
+    ys[0] = std.num.min(raw[0], range - 1)
+    ys[1] = std.num.min(raw[1], range - 1)
+    set[0] = true
+    set[1] = true
+    for i in 2..floor.between.len() {
+        let near = floor.between[i]
+        let (l, h) = (near.low, near.high)
+        let guess = line_at(ys[l], ys[h], near.along)
+        let v = raw[i]
+        if v == 0 {
+            ys[i] = guess
+            continue
+        }
+        set[l] = true
+        set[h] = true
+        set[i] = true
+        let above = range - guess
+        let below = guess
+        let room = std.num.min(above, below) * 2
+        let y = if v >= room {
+            if above > below { v } else { range - 1 - v }
+        } else if (v & 1) != 0 {
+            guess - ((v + 1) >> 1)
+        } else {
+            guess + (v >> 1)
+        }
+        // A sound stream never leaves the range.
+        ys[i] = std.num.clamp(y, 0, range - 1)
+    }
+    for i in 0..floor.order.len() {
+        let p = floor.order[i]
+        points[i] = if set[p] { std.num.min(ys[p] * floor.multiplier, 255) } else { -1 }
+    }
+    true
+}
+
+/// The height at a place between two points: the way there times the difference, rounded towards `y0`. Heights are below
+/// 256 and lines shorter than 2^15, so `along`'s rounding never shows.
+@inline(always)
+@overflow(wrap)
+priv fn line_at(y0: i32, y1: i32, along: u64) -> i32 {
+    let off = (((y1 - y0).abs().to_u64() * along) >> 32).to_i32()
+    if y1 < y0 { y0 - off } else { y0 + off }
+}
+
+/// Multiplies a spectrum by the curve through `points`.
+priv fn apply_curve1(floor: Floor1, points: [i32], mut lines: [f32]) {
+    let x0: i32 = 0
+    let y0 = points[0]
+    for i in 1..floor.order.len() {
+        let y1 = points[i]
+        if y1 < 0 { continue }
+        let x1 = floor.xs[floor.order[i]]
+        let to = std.num.min(x1.to_u64(), lines.len())
+        draw_line(x1 - x0, y0, y1, mut lines[x0.to_u64()..to])
+        x0 = x1
+        y0 = y1
+        if x0.to_u64() >= lines.len() { return }
+    }
+    let gain = LOUDNESS[y0.to_u64()]
+    let end = lines.len()
+    scale(mut lines[x0.to_u64()..end], gain)
+}
+
+/// The format's own integer line, exactly: `y0` plus or minus `floor(i * |y1 - y0| / dx)` after `i` steps. It is
+/// done with 32 bits after the point. The step is rounded up, by less than could reach the next whole number.
+@inline
+@overflow(wrap)
+priv fn draw_line(dx: i32, y0: i32, y1: i32, mut part: [f32]) {
+    if y0 == y1 {
+        scale(mut part, LOUDNESS[(y0 & 255).to_u64()])
+        return
+    }
+    let step = ((y1 - y0).abs().to_u64() << 32) / dx.to_u64() + 1
+    let y = y0.to_u64() << 32
+    if y1 < y0 {
+        y += 0xffff_ffff
+        step = 0 - step
+    }
+    for x in mut part {
+        x *= LOUDNESS[(y >> 32) & 255]
+        y += step
+    }
+}
+
+@inline
+priv fn scale(mut xs: [f32], by: f32) {
+    for x in mut xs { x *= by }
+}
+
+/// Reads a channel's floor 0 numbers into `pairs`. Its loudness, or 0 when the channel is silent in this block.
+priv fn read_curve0(floor: Floor0, books: Vec<Book>, data: [u8], mut b: Bits, mut pairs: [f32]) -> f64 {
+    let low = std.num.min(floor.amplitude_bits, 32)
+    let raw = take(mut b, data, low).to_u64()
+    raw |= take(mut b, data, floor.amplitude_bits - low).to_u64() << low
+    if raw == 0 || is_over(b) { return 0.0 }
+    let pick = take_index(mut b, data, ilog(floor.books.len()))
+    if is_over(b) || pick >= floor.books.len() { return 0.0 }
+    let book = books[floor.books[pick]]
+    let have: u64 = 0
+    let last: f32 = 0.0
+    while have < floor.order {
+        let entry = book_entry(book, data, mut b)
+        if entry == NONE { return 0.0 }
+        for j in 0..book.dims {
+            if have + j < floor.order { pairs[have + j] = book.vectors[entry * book.dims + j] + last }
+        }
+        last += book.vectors[entry * book.dims + book.dims - 1]
+        have += book.dims
+    }
+    let most = ((1u64 << floor.amplitude_bits) - 1).to_f32()
+    (raw.to_f32() / most * floor.amplitude_offset.to_f32()).to_f64()
+}
+
+/// Multiplies a spectrum by a floor 0 curve.
+priv fn apply_curve0(floor: Floor0, long: u64, loudness: f64, pairs: [f32], mut lines: [f32]) {
+    let cosines: [f64; 256] = [0.0; 256]
+    let order = floor.order
+    for i in 0..order { cosines[i] = 2.0 * std.f64.cos(pairs[i].to_f64()) }
+    let offset = floor.amplitude_offset.to_f64()
+    let i: u64 = 0
+    let n = std.num.min(lines.len(), floor.maps[long].len())
+    while i < n {
+        let place = floor.maps[long][i]
+        let w = 2.0 * std.f64.cos(std.f64.PI * place.to_f64() / floor.bark_size.to_f64())
+        let p: f64 = 0.5
+        let q: f64 = 0.5
+        let j: u64 = 0
+        while j + 1 < order {
+            q *= cosines[j] - w
+            p *= cosines[j + 1] - w
+            j += 2
+        }
+        if j < order {
+            q *= cosines[j] - w
+            p = p * p * (4.0 - w * w)
+            q = q * q
+        } else {
+            p = p * p * (2.0 - w)
+            q = q * q * (2.0 + w)
+        }
+        let db = loudness / std.f64.sqrt(p + q) - offset
+        // Past this the numbers are nonsense and would only make infinities.
+        let gain = std.f64.exp(0.11512925 * std.num.min(db, 600.0)).to_f32()
+        while i < n && floor.maps[long][i] == place {
+            lines[i] *= gain
+            i += 1
+        }
+    }
+}
+
+/// The loudness of each floor 1 height, from the specification's section 10.1.
+priv const LOUDNESS: [f32; 256] = [
+    1.0649863e-07, 1.1341951e-07, 1.2079015e-07, 1.2863978e-07,
+    1.3699951e-07, 1.4590251e-07, 1.5538408e-07, 1.6548181e-07,
+    1.7623575e-07, 1.8768855e-07, 1.9988561e-07, 2.1287530e-07,
+    2.2670913e-07, 2.4144197e-07, 2.5713223e-07, 2.7384213e-07,
+    2.9163793e-07, 3.1059021e-07, 3.3077411e-07, 3.5226968e-07,
+    3.7516214e-07, 3.9954229e-07, 4.2550680e-07, 4.5315863e-07,
+    4.8260743e-07, 5.1396998e-07, 5.4737065e-07, 5.8294187e-07,
+    6.2082472e-07, 6.6116941e-07, 7.0413592e-07, 7.4989464e-07,
+    7.9862701e-07, 8.5052630e-07, 9.0579828e-07, 9.6466216e-07,
+    1.0273513e-06, 1.0941144e-06, 1.1652161e-06, 1.2409384e-06,
+    1.3215816e-06, 1.4074654e-06, 1.4989305e-06, 1.5963394e-06,
+    1.7000785e-06, 1.8105592e-06, 1.9282195e-06, 2.0535261e-06,
+    2.1869758e-06, 2.3290978e-06, 2.4804557e-06, 2.6416497e-06,
+    2.8133190e-06, 2.9961443e-06, 3.1908506e-06, 3.3982101e-06,
+    3.6190449e-06, 3.8542308e-06, 4.1047004e-06, 4.3714470e-06,
+    4.6555282e-06, 4.9580707e-06, 5.2802740e-06, 5.6234160e-06,
+    5.9888572e-06, 6.3780469e-06, 6.7925283e-06, 7.2339451e-06,
+    7.7040476e-06, 8.2047000e-06, 8.7378876e-06, 9.3057248e-06,
+    9.9104632e-06, 1.0554501e-05, 1.1240392e-05, 1.1970856e-05,
+    1.2748789e-05, 1.3577278e-05, 1.4459606e-05, 1.5399272e-05,
+    1.6400004e-05, 1.7465768e-05, 1.8600792e-05, 1.9809576e-05,
+    2.1096914e-05, 2.2467911e-05, 2.3928002e-05, 2.5482978e-05,
+    2.7139006e-05, 2.8902651e-05, 3.0780908e-05, 3.2781225e-05,
+    3.4911534e-05, 3.7180282e-05, 3.9596466e-05, 4.2169667e-05,
+    4.4910090e-05, 4.7828601e-05, 5.0936773e-05, 5.4246931e-05,
+    5.7772202e-05, 6.1526565e-05, 6.5524908e-05, 6.9783085e-05,
+    7.4317983e-05, 7.9147585e-05, 8.4291040e-05, 8.9768747e-05,
+    9.5602426e-05, 0.00010181521, 0.00010843174, 0.00011547824,
+    0.00012298267, 0.00013097477, 0.00013948625, 0.00014855085,
+    0.00015820453, 0.00016848555, 0.00017943469, 0.00019109536,
+    0.00020351382, 0.00021673929, 0.00023082423, 0.00024582449,
+    0.00026179955, 0.00027881276, 0.00029693158, 0.00031622787,
+    0.00033677814, 0.00035866388, 0.00038197188, 0.00040679456,
+    0.00043323036, 0.00046138411, 0.00049136745, 0.00052329927,
+    0.00055730621, 0.00059352311, 0.00063209358, 0.00067317058,
+    0.00071691700, 0.00076350630, 0.00081312324, 0.00086596457,
+    0.00092223983, 0.00098217216, 0.0010459992, 0.0011139742,
+    0.0011863665, 0.0012634633, 0.0013455702, 0.0014330129,
+    0.0015261382, 0.0016253153, 0.0017309374, 0.0018434235,
+    0.0019632195, 0.0020908006, 0.0022266726, 0.0023713743,
+    0.0025254795, 0.0026895994, 0.0028643847, 0.0030505286,
+    0.0032487691, 0.0034598925, 0.0036847358, 0.0039241906,
+    0.0041792066, 0.0044507950, 0.0047400328, 0.0050480668,
+    0.0053761186, 0.0057254891, 0.0060975636, 0.0064938176,
+    0.0069158225, 0.0073652516, 0.0078438871, 0.0083536271,
+    0.0088964928, 0.009474637, 0.010090352, 0.010746080,
+    0.011444421, 0.012188144, 0.012980198, 0.013823725,
+    0.014722068, 0.015678791, 0.016697687, 0.017782797,
+    0.018938423, 0.020169149, 0.021479854, 0.022875735,
+    0.024362330, 0.025945531, 0.027631618, 0.029427276,
+    0.031339626, 0.033376252, 0.035545228, 0.037855157,
+    0.040315199, 0.042935108, 0.045725273, 0.048696758,
+    0.051861348, 0.055231591, 0.058820850, 0.062643361,
+    0.066714279, 0.071049749, 0.075666962, 0.080584227,
+    0.085821044, 0.091398179, 0.097337747, 0.10366330,
+    0.11039993, 0.11757434, 0.12521498, 0.13335215,
+    0.14201813, 0.15124727, 0.16107617, 0.17154380,
+    0.18269168, 0.19456402, 0.20720788, 0.22067342,
+    0.23501402, 0.25028656, 0.26655159, 0.28387361,
+    0.30232132, 0.32196786, 0.34289114, 0.36517414,
+    0.38890521, 0.41417847, 0.44109412, 0.46975890,
+    0.50028648, 0.53279791, 0.56742212, 0.60429640,
+    0.64356699, 0.68538959, 0.72993007, 0.77736504,
+    0.82788260, 0.88168307, 0.9389798, 1.0,
+]

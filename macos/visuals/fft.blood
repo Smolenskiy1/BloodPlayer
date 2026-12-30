@@ -1,0 +1,80 @@
+namespace visuals
+
+// A plain radix-2 FFT with its tables made once.
+
+pub struct Fft {
+    priv n: u64
+    priv cos: Vec<f32>
+    priv sin: Vec<f32>
+    priv rev: Vec<u64>
+}
+
+/// `n` is a power of two.
+pub fn Fft.new(n: u64) -> Fft requires n >= 4 && (n & (n - 1)) == 0 {
+    let cos: Vec<f32> = []
+    let sin: Vec<f32> = []
+    for i in 0..n / 2 {
+        let a: f64 = 6.283185307179586 * i.to_f64() / n.to_f64()
+        cos.push(std.f64.cos(a).to_f32())
+        sin.push(-std.f64.sin(a).to_f32())
+    }
+    let rev: Vec<u64> = Vec.filled(n, 0u64)
+    for i in 1..n {
+        rev[i] = (rev[i / 2] / 2) + if i % 2 == 1 { n / 2 } else { 0 }
+    }
+    Fft { n, cos, sin, rev }
+}
+
+/// Forward transform in place.
+pub fn Fft.run(f: Fft, mut re: Vec<f32>, mut im: Vec<f32>) {
+    let n = f.n
+    for i in 0..n {
+        let j = f.rev[i]
+        if j > i {
+            let r = re[i]
+            re[i] = re[j]
+            re[j] = r
+            let m = im[i]
+            im[i] = im[j]
+            im[j] = m
+        }
+    }
+    // The first two rounds turn by nothing or a quarter: no multiplying.
+    let i: u64 = 0
+    while i + 3 < n {
+        let (ar, ai) = (re[i] + re[i + 1], im[i] + im[i + 1])
+        let (br, bi) = (re[i] - re[i + 1], im[i] - im[i + 1])
+        let (cr, ci) = (re[i + 2] + re[i + 3], im[i + 2] + im[i + 3])
+        let (dr, di) = (re[i + 2] - re[i + 3], im[i + 2] - im[i + 3])
+        re[i] = ar + cr
+        im[i] = ai + ci
+        re[i + 2] = ar - cr
+        im[i + 2] = ai - ci
+        re[i + 1] = br + di
+        im[i + 1] = bi - dr
+        re[i + 3] = br - di
+        im[i + 3] = bi + dr
+        i += 4
+    }
+    let half: u64 = 4
+    while half < n {
+        let step = n / (half * 2)
+        let at: u64 = 0
+        while at < n {
+            for k in 0..half {
+                let c = f.cos[k * step]
+                let s = f.sin[k * step]
+                let a = at + k
+                let b = a + half
+                let r = re[b] * c - im[b] * s
+                let m = re[b] * s + im[b] * c
+                re[b] = re[a] - r
+                im[b] = im[a] - m
+                re[a] += r
+                im[a] += m
+            }
+            at += half * 2
+        }
+        half *= 2
+    }
+}

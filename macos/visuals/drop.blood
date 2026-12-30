@@ -1,0 +1,144 @@
+namespace visuals
+
+// A build-up takes the bass away and pushes the rest up; the drop is the bass coming in at once. The two are looked for apart,
+// for many a real song drops without the first.
+
+pub fn Drop.new() -> Drop { Drop { lows: Vec.filled(SPAN, 0.0), alls: Vec.filled(SPAN, 0.0) } }
+
+/// Looks it compares with, and seconds without low end that count as a cut.
+priv const SPAN: u64 = 540
+priv const HOLE: f32 = 0.3
+
+pub struct Drop {
+    /// How strong the bass of this song is when it is there.
+    priv usual: f32 = 0.0
+    priv bass: f32 = 0.0
+    priv rest: f32 = 0.0
+    priv rest_long: f32 = 0.0
+    /// Seconds without bass, while something else plays.
+    priv without: f32 = 0.0
+    priv rise: f32 = 0.0
+    priv busy: f32 = 0.0
+    priv busy_long: f32 = 0.0
+    priv age: f32 = 0.0
+    /// Seconds in which the low end carried the sound.
+    priv known: f32 = 0.0
+    priv lows: Vec<f32> = []
+    priv alls: Vec<f32> = []
+    priv looks: u64 = 0
+    priv fast_low: f32 = 0.0
+    priv fast_all: f32 = 0.0
+    priv had_low: f32 = 0.0
+    priv had_all: f32 = 0.0
+    priv top: f32 = 0.0
+    priv hole: f32 = 0.0
+    priv longest: f32 = 0.0
+    priv fresh: f32 = 0.0
+    /// Cuts in the last twenty seconds or so.
+    priv holes: f32 = 0.0
+    priv held: f32 = 0.0
+    /// Seconds since the last drop.
+    priv calm: f32 = 60.0
+    /// A drop in this very look.
+    pub landed: bool = false
+    pub build: f32 = 0.0
+    pub shown: f32 = 0.0
+}
+
+pub fn Drop.step(mut d: Drop, bass: f32, rest: f32, all: f32, busy: f32, sounding: f32, sure: f32) {
+    let dt = 1.0 / LOOKS
+    d.bass += (bass - d.bass) * if bass > d.bass { 0.5 } else { pace(0.18) }
+    d.rest += (rest - d.rest) * pace(0.5)
+    // At a song's start there is no long time to compare with yet: a plain mean until then.
+    d.age += dt
+    d.rest_long += (rest - d.rest_long) * pace(std.f32.clamp(d.age, 0.02, 5.0))
+    d.busy += (busy - d.busy) * pace(0.8)
+    d.busy_long += (busy - d.busy_long) * pace(std.f32.clamp(d.age, 0.02, 6.0))
+    // Most of the bass a moment has, forgotten over a minute; before any was heard, a share of the whole will do.
+    d.usual = std.f32.max(std.f32.max(d.usual * (1.0 - pace(60.0)), d.bass * 0.9), all * 0.35)
+    d.shown *= 1.0 - pace(1.1)
+    if d.shown < 0.002 { d.shown = 0.0 }
+
+    let missing = d.bass < d.usual * 0.42 && sounding > 0.5
+    if missing {
+        d.without += dt
+    } else {
+        d.without = 0.0
+    }
+    // Rising: the rest is louder or busier than it has been.
+    let louder = std.f32.clamp((d.rest / std.f32.max(d.rest_long, 0.0001) - 1.0) * 1.6, 0.0, 1.0)
+    let busier = std.f32.clamp((d.busy / std.f32.max(d.busy_long, 0.0001) - 1.0) * 1.4, 0.0, 1.0)
+    // A song that has not had its bass yet has to be busier too: chords that only swell are an opening, not a build-up.
+    let up = if d.known > 3.0 { std.f32.max(louder, busier) } else { std.f32.max(louder * 0.25, busier) }
+    d.rise += (up - d.rise) * if up > d.rise { pace(0.7) } else { pace(2.5) }
+    let goal = if missing {
+        std.f32.clamp(d.without / 7.0, 0.0, 1.0) * 0.2 + d.rise * std.f32.clamp(d.without / 2.0, 0.0, 1.0) * 0.8
+    } else { 0.0 }
+    d.build += (goal - d.build) * if goal > d.build { pace(0.5) } else { pace(0.25) }
+
+    if d.bass > all * 0.5 && sounding > 0.5 { d.known += dt }
+    d.slam(bass, all, sure, dt)
+    if d.landed {
+        d.shown = 1.0
+        d.build = 0.0
+        d.rise = 0.0
+    }
+}
+
+/// Finds the drop itself, in one of two shapes: the low end and the whole come in far above what the last six seconds had;
+/// or the low end was cut off for a moment, which this song seldom does, and comes back.
+priv fn Drop.slam(mut d: Drop, bass: f32, all: f32, sure: f32, dt: f32) {
+    d.landed = false
+    d.fast_low += (bass - d.fast_low) * pace(0.03)
+    d.fast_all += (all - d.fast_all) * pace(0.03)
+    d.top = std.f32.max(d.top * (1.0 - dt / 60.0), d.fast_all)
+    d.lows[d.looks % SPAN] = d.fast_low
+    d.alls[d.looks % SPAN] = d.fast_all
+    d.looks += 1
+    d.calm += dt
+    d.holes *= 1.0 - dt / 20.0
+    if d.looks < SPAN { return }
+    if d.looks % 8 == 0 { d.had_low = d.most_of(d.lows) }
+    if d.looks % 8 == 4 { d.had_all = d.most_of(d.alls) }
+    if d.fast_low < d.had_low * 0.12 {
+        d.hole += dt
+        d.fresh = 0.6
+        if d.hole >= HOLE && d.hole - dt < HOLE { d.holes += 1.0 }
+        d.longest = std.f32.max(d.longest, d.hole)
+    } else {
+        d.hole = 0.0
+        d.fresh -= dt
+        if d.fresh < 0.0 { d.longest = 0.0 }
+    }
+    // In the first seconds it is only a song that starts.
+    if d.age < 12.0 { return }
+    let carries = d.fast_low > d.fast_all * 0.4
+    let higher = carries && d.fast_low > d.had_low * 1.6 && d.fast_all > d.had_all * 1.35 && d.fast_all > d.top * 0.7
+    d.held = if higher { d.held + dt } else { 0.0 }
+    // Without a beat it has to last longer than a syllable.
+    let lasts = d.held > if sure > 0.5 || d.build > 0.3 { 0.05 } else { 0.28 }
+    let back = carries && d.longest >= HOLE && d.holes < 2.2 && d.fast_low > d.had_low * 0.6 && d.fast_all > d.had_all * 0.75 && d.fast_all > d.top * 0.55
+    if lasts && d.calm > 8.0 || back && sure > 0.35 && d.had_low > d.had_all * 0.35 && d.calm > 14.0 {
+        d.landed = true
+        d.calm = 0.0
+        d.held = 0.0
+        d.longest = 0.0
+    }
+}
+
+/// What nine tenths of them stay under: halved down to it, so nothing is sorted or copied.
+priv fn Drop.most_of(d: Drop, of: Vec<f32>) -> f32 {
+    let low: f32 = 0.0
+    let high: f32 = 0.0
+    for v in of { high = std.f32.max(high, v) }
+    let want = (SPAN - 26) * 9 / 10
+    for _ in 0u64..11 {
+        let middle = (low + high) * 0.5
+        let under: u64 = 0
+        for v in of { if v < middle { under += 1 } }
+        // The last third of a second does not count.
+        for i in SPAN - 26..SPAN { if of[(d.looks + i) % SPAN] < middle { under -= 1 } }
+        if under > want { high = middle } else { low = middle }
+    }
+    high
+}
