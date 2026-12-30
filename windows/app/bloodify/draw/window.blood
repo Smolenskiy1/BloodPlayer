@@ -1,0 +1,136 @@
+/// The window.
+namespace bloodify
+
+pub fn draw(mut v: ui.View<Msg>, look: Look, s: State) {
+    // Asked for so that the toolkit draws anew for every size, instead of laying out the old parts again.
+    let _ = v.width()
+    v.stack("window", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(ink(BACK)) }) }) { v =>
+        if s.stage {
+            draw_stage(mut v, look, s)
+        } else {
+            v.col("all", ui.Box { h: .Fill }) { v =>
+                v.row("up", ui.Box { h: px(s.h - BAR_H) }) { v =>
+                    let all = stamp(s.window_stamp(look))
+                    let again = s.replays()
+                    if !again { draw_sidebar(mut v, look, s) } else if v.begin_memo("side", stamp([all, 1, bits(s.side_scroll), bits(s.chips_scroll)])) is .Some(g) {
+                        draw_sidebar(mut v, look, s)
+                        v.end_memo(move g)
+                    }
+                    // While it rolls the page is replayed row by row, inside.
+                    if s.right_alone() {} else if !again || s.rolling || s.open_list() is .None && (s.place is .List(_)) { draw_main(mut v, look, s) } else if v.begin_memo("main", stamp([all, 2, bits(s.off()), s.shelf_rev])) is .Some(g) {
+                        draw_main(mut v, look, s)
+                        v.end_memo(move g)
+                    }
+                    // The lyrics glide by themselves.
+                    if !again || (s.right is .Lyrics) || (s.words is .Loading) { draw_right(mut v, look, s) } else {
+                        let verse = if s.words is .Timed(vs) { verse_at(vs, s.play.at_ms) ?? 0 } else { 0 }
+                        if v.begin_memo("right", stamp([all, 3, bits(s.right_scroll), if s.right is .Now { verse } else { 0 }])) is .Some(g) {
+                            draw_right(mut v, look, s)
+                            v.end_memo(move g)
+                        }
+                    }
+                }
+            }
+            v.col("low", ui.Box { h: .Fill, justify: .End }) { v => draw_bar(mut v, look, s) }
+        }
+        if !s.stage {
+            draw_edge(mut v, s, 1, s.side_w())
+            if s.right_w() > 0.0 && !s.right_alone() { draw_edge(mut v, s, 2, s.w - s.right_w()) }
+        }
+        if s.side_menu && !s.stage { draw_side_menu(mut v, s) }
+        if s.eq_open && s.stage { draw_eq(mut v, s) }
+        if s.menu is .Some(m) { draw_menu(mut v, s, m) }
+        if s.adder is .Some(a) { draw_adder(mut v, look, s, a) }
+        if s.palette is .Some(p) { draw_palette(mut v, look, s, p) }
+        if s.dialog is .Some(d) { draw_dialog(mut v, s, d) }
+        draw_toasts(mut v, s)
+        if s.drag is .Some(d) && d.live { draw_dragged(mut v, s, d) }
+        draw_tip(mut v, s)
+        keys(mut v, s)
+    }
+}
+
+fn ch(c: u8) -> ui.KeyIn { .Char { ch: c.to_u32() } }
+fn ukey(c: u32) -> ui.KeyIn { .Char { ch: c } }
+
+/// Binds a hotkey for both Latin and Russian (ЙЦУКЕН) layouts (lower & upper Cyrillic for Caps/Shift).
+fn bind_key(mut v: ui.View<Msg>, latin: u8, cyr: u32, mods: ui.Mods, move msg: Msg) {
+    v.key(ch(latin), mods, msg.clone())
+    if cyr != 0 {
+        v.key(ukey(cyr), mods, msg.clone())
+        if cyr >= 0x0430 && cyr <= 0x044F {
+            v.key(ukey(cyr - 0x20), mods, msg.clone())
+        }
+    }
+}
+
+/// Every key, working identically on English and Russian keyboard layouts.
+fn keys(mut v: ui.View<Msg>, s: State) {
+    let none = ui.Mods {}
+    let cmd = ui.Mods { cmd: true }   // Ctrl on Windows
+    let alt = ui.Mods { opt: true }   // Alt on Windows
+    let both = ui.Mods { cmd: true, shift: true }
+    v.key(.Escape, none, .Close)
+    bind_key(mut v, 'k', 0x043B, cmd, .Palette)      // k / л
+    bind_key(mut v, 'z', 0x044F, cmd, .Undo)         // z / я
+    bind_key(mut v, 'z', 0x044F, both, .Redo)        // Ctrl+Shift+Z / Я
+    bind_key(mut v, 'y', 0x043D, cmd, .Redo)         // y / н
+    bind_key(mut v, 'q', 0x0439, cmd, .Quit)         // q / й
+    v.key(ch('+'), cmd, .Zoom(1))
+    v.key(ch('='), cmd, .Zoom(1))
+    v.key(ch('-'), cmd, .Zoom(-1))
+    v.key(ch('0'), cmd, .Zoom(0))
+    if !(s.palette is .Some(_)) && !(s.adder is .Some(_)) && (s.dialog is .None | .Some(.Keys)) {
+        v.key(ch('?'), ui.Mods { shift: true }, .AllKeys)
+        v.key(ch('/'), ui.Mods { shift: true }, .AllKeys)
+        v.key(ukey(0x002C), ui.Mods { shift: true }, .AllKeys) // Russian Shift+. = ,
+        v.key(ch('?'), none, .AllKeys)
+        v.key(ch('/'), cmd, .AllKeys)
+        v.key(ukey(0x002E), cmd, .AllKeys) // Russian '.' key at '/'
+    }
+    if s.palette is .Some(_) || s.dialog is .Some(_) || s.adder is .Some(_) { return }
+    v.key(.Space, none, .Toggle)
+    v.key(.Left, cmd, .Previous)
+    v.key(.Right, cmd, .Next)
+    v.key(.Left, none, .SeekBy(-5))
+    v.key(.Right, none, .SeekBy(5))
+    v.key(.Up, cmd, .VolumeBy(LOUDER))
+    v.key(.Down, cmd, .VolumeBy(0.0 - LOUDER))
+    bind_key(mut v, 'v', 0x043C, none, .Stage(!s.stage))                           // v / м
+    bind_key(mut v, 'l', 0x0434, none, if s.stage { .StageWords } else { .Show(.Lyrics) }) // l / д
+    bind_key(mut v, 'q', 0x0439, none, .Show(.Queue))                              // q / й
+    bind_key(mut v, 'e', 0x0443, none, .Equalizer)                                 // e / у
+    if !s.stage { bind_key(mut v, 'p', 0x0437, none, .Show(.Now)) }                // p / з
+    bind_key(mut v, 's', 0x044B, none, .Shuffle)                                   // s / ы
+    bind_key(mut v, 'r', 0x043A, none, .Repeat)                                    // r / к
+    bind_key(mut v, 'm', 0x044C, none, .Mute)                                      // m / ь
+    bind_key(mut v, 'a', 0x0444, none, .AdderNow)                                  // a / ф
+    bind_key(mut v, 'f', 0x0430, ui.Mods { cmd: true, opt: true }, .Fullscreen)    // f / а
+    v.key(.Enter, alt, .Fullscreen)
+    if s.stage {
+        bind_key(mut v, 'n', 0x0442, none, .NextLook(true))                        // n / т
+        bind_key(mut v, 'o', 0x0449, none, .StageSettings)                         // o / щ
+        return
+    }
+    bind_key(mut v, 'f', 0x0430, cmd, .FilterOpen)                                 // f / а
+    bind_key(mut v, '/', 0x002E, none, .Go(.Search))                               // / or . (RU)
+    bind_key(mut v, 'l', 0x0434, cmd, .Go(.Search))                                // l / д
+    bind_key(mut v, 'n', 0x0442, cmd, .NewList)                                    // n / т
+    bind_key(mut v, ',', 0x0431, cmd, .Go(.Settings))                              // , / б
+    bind_key(mut v, '[', 0x0445, cmd, .Back)                                       // [ / х
+    bind_key(mut v, ']', 0x044A, cmd, .Ahead)                                      // ] / ъ
+    v.key(.Left, alt, .Back)
+    v.key(.Right, alt, .Ahead)
+    v.key(ch('1'), cmd, .Go(.Home))
+    v.key(ch('2'), cmd, .Go(.Search))
+    v.key(ch('3'), cmd, .Go(.List(LIKED)))
+    v.key(ch('4'), cmd, .Go(.List(LOCAL)))
+    bind_key(mut v, 'a', 0x0444, cmd, .SelectAll)                                  // a / ф
+    v.key(.Up, none, .Select(false, false))
+    v.key(.Down, none, .Select(true, false))
+    v.key(.Up, ui.Mods { shift: true }, .Select(false, true))
+    v.key(.Down, ui.Mods { shift: true }, .Select(true, true))
+    v.key(.Enter, none, .Enter)
+    v.key(.Backspace, none, .Delete)
+    v.key(.Delete, none, .Delete)
+}

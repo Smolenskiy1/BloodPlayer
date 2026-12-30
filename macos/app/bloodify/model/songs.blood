@@ -62,6 +62,17 @@ pub fn Songs.get(t: Songs, n: u32) -> view Song from { t } { t.all[n.to_u64()] }
 pub fn Songs.find(t: Songs, uri: str) -> Option<u32> { t.at.get_cloned(uri) }
 pub fn Songs.len(t: Songs) -> u64 { t.all.len() }
 
+/// Replaces a pending `yt:` or `ym:` stream song's URI (and optional cover) in place once fetched locally.
+pub fn Songs.resolve(mut t: Songs, n: u32, uri: str, cover: str) {
+    let i = n.to_u64()
+    if i >= t.all.len() { return }
+    let old_uri = t.all[i].uri.clone()
+    let _ = t.at.remove(old_uri)
+    t.all[i].uri = uri.clone()
+    if !cover.is_empty() { t.all[i].cover = cover.clone() }
+    t.at.insert(uri.clone(), n)
+}
+
 /// One row of a list. `mark` is what tells it from another row with the same song.
 @derive(Eq, std.Json, bind.Pack)
 pub struct Row { pub song: u32, pub mark: str = "", pub added_ms: i64 = 0 }
@@ -86,6 +97,9 @@ pub fn sort_of(uri: str) -> Sort {
 /// The lists that have no address at Spotify.
 pub const LIKED: str = "bloodify:liked"
 pub const LOCAL: str = "bloodify:local"
+pub const WAVE: str = "bloodify:wave"
+pub const YM_LIKED: str = "ym:liked"
+pub const YM_PL: str = "ym:pl:"
 /// The liked songs of one artist, whose address follows.
 pub const LIKED_BY: str = "bloodify:liked:"
 

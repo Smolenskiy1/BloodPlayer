@@ -35,7 +35,7 @@ pub fn State.forget(mut s: State, most: u64) -> (Vec<str>, Vec<str>) {
             stay.insert(u.clone())
         }
     }
-    let lists = [u.clone() for u in s.lib.lists.keys() if !stay.contains(u) && !u.starts_with("bloodify:new") && !u.starts_with("local:album:") && !u.starts_with("local:artist:") && (if s.lib.list(u) is .Some(l) { l.rows.len() >= l.total } else { false })]
+    let lists = [u.clone() for u in s.lib.lists.keys() if !stay.contains(u) && !u.starts_with("bloodify:new") && (if s.lib.list(u) is .Some(l) { l.rows.len() >= l.total } else { false })]
     for u in lists { let _ = s.lib.lists.remove(u) }
     let used: Set<u32> = Set.new()
     s.songs_used(mut used)

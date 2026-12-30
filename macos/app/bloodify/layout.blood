@@ -73,7 +73,7 @@ pub fn Page.span(p: Page, off: f32, view: f32) -> Span {
 
 /// How cards stand on a shelf `w` wide: how many beside each other and how wide each is.
 pub fn cards(w: f32) -> (u64, f32) {
-    let n = std.num.max(((w + 20.0) / 196.0).to_u64(), 2)
+    let n = std.num.max(((w + 20.0) / 152.0).to_u64(), 3)
     (n, (w + 20.0) / n.to_f32() - 20.0)
 }
 
@@ -87,9 +87,14 @@ pub fn shelf_height(w: f32, n: u64, all: bool) -> f32 {
 pub fn State.side_w(s: State) -> f32 { if s.side_small || s.w - s.side_wide < PAGE_LEAST { SIDE_SMALL } else { s.side_wide } }
 /// A window as narrow as a pane beside something else: one thing at a time, and the player's most needed buttons.
 pub fn State.slim(s: State) -> bool { s.w < 860.0 }
-/// In a narrow window the queue and the lyrics take the page's place.
-pub fn State.right_alone(s: State) -> bool { s.slim() && (s.right is .Queue | .Lyrics) }
-pub fn State.right_w(s: State) -> f32 { if s.right_alone() { s.w - s.side_w() } else if (s.right is .None) || (s.right is .Now) && (s.play.song is .None) || s.w - s.side_w() - s.right_wide < PAGE_LEAST { 0.0 } else { s.right_wide } }
+/// In a narrow window the right panel tabs take the page's place.
+pub fn State.right_alone(s: State) -> bool { s.slim() && !(s.right is .None) && !((s.right is .Now) && (s.play.song is .None)) }
+pub fn State.right_w(s: State) -> f32 {
+    if s.right_alone() { return s.w - s.side_w() }
+    if (s.right is .None) || ((s.right is .Now) && (s.play.song is .None)) { return 0.0 }
+    let room = s.w - s.side_w() - PAGE_LEAST
+    if room >= 260.0 { std.f32.min(s.right_wide, room) } else { 0.0 }
+}
 pub fn State.main_w(s: State) -> f32 { s.w - s.side_w() - s.right_w() }
 
 /// How the library's things stand: so many beside each other, each so wide and so high.
@@ -97,11 +102,11 @@ pub fn State.main_w(s: State) -> f32 { s.w - s.side_w() - s.right_w() }
 pub struct Cells { pub n: u64, pub w: f32, pub h: f32 }
 pub fn State.side_cells(s: State) -> Cells {
     let w = s.side_w()
-    if w == SIDE_SMALL { return Cells { n: 1, w, h: 60.0 } }
-    let room = w - 20.0
+    if w == SIDE_SMALL { return Cells { n: 1, w, h: 64.0 } }
+    let room = w - 24.0
     match s.browse.shape {
-        .Compact => Cells { n: 1, w, h: 35.0 }
-        .List => Cells { n: 1, w, h: 62.0 }
+        .Compact => Cells { n: 1, w, h: 38.0 }
+        .List => Cells { n: 1, w, h: 68.0 }
         .Small => {
             let n = std.num.max((room / 82.0).to_u64(), 2)
             Cells { n, w: room / n.to_f32(), h: room / n.to_f32() }
@@ -113,7 +118,7 @@ pub fn State.side_cells(s: State) -> Cells {
     }
 }
 /// Above the library's first line.
-pub fn State.side_top(s: State) -> f32 { if s.side_w() == SIDE_SMALL { 144.0 } else { 220.0 } }
+pub fn State.side_top(s: State) -> f32 { if s.side_w() == SIDE_SMALL { 152.0 } else { 236.0 } }
 
 /// The place in the library's lines at `x`, `y`, and how far down in it, 0 to 1.
 pub fn State.side_at(s: State, x: f32, y: f32) -> Option<(u64, f32)> {
@@ -138,7 +143,7 @@ priv fn State.shelf_target(s: State, d: Drag) -> Target {
         return .Nowhere
     }
     let x = s.lib.side[s.shelf[k].i]
-    if x.uri == d.list || x.pinned > 0 || !x.ordered() { return .Nowhere }
+    if x.uri == d.list { return .Nowhere }
     if x.folder && part > 0.25 && part < 0.75 { return .Shelf { put: .Inside(x.uri.clone()), row: k } }
     if part < 0.5 { return .Shelf { put: .Before(x.uri.clone()), row: k } }
     if x.folder && s.browse.open.contains(x.uri) && k + 1 < s.shelf.len() && s.shelf[k + 1].depth > s.shelf[k].depth { return .Shelf { put: .Before(s.lib.side[s.shelf[k + 1].i].uri.clone()), row: k + 1 } }
@@ -284,7 +289,7 @@ pub fn State.target(s: State, d: Drag) -> Target {
     if d.y >= bar { return .LineEnd }
     if d.x < s.side_w() {
         // In the person's own order what comes from here moves; everything else is put into a playlist.
-        if (d.on is .Side(_)) && (s.browse.by is .Custom) && s.side_cells().n == 1 && s.browse.text.trim().is_empty() || (d.on is .Side(i) && s.lib.side[i].folder) { return if s.browse.by is .Custom { s.shelf_target(d) } else { .Nowhere } }
+        if (d.on is .Side(_)) && s.side_cells().n == 1 && s.browse.text.trim().is_empty() { return s.shelf_target(d) }
         if d.songs.is_empty() { return .Nowhere }
         if s.side_at(d.x, d.y) is .Some((k, _)) && k < s.shelf.len() {
             let x = s.lib.side[s.shelf[k].i]

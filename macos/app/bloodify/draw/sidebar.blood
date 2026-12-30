@@ -32,31 +32,32 @@ priv fn chip_w(mut v: ui.View<Msg>, label: str) -> f32 {
 }
 
 fn draw_side_head(mut v: ui.View<Msg>, s: State) {
-    v.row("title", ui.Box { h: px(42.0), gap: 2.0, align: .Center, pad: ui.Insets { left: 4.0, top: 0.0, right: 2.0, bottom: 0.0 } }) { v =>
-        icon(mut v, s.way(), "fold", "sidebar.left", "Только обложки", 34.0, 15.0, DIM, .SideSmall)
+    v.row("title", ui.Box { h: px(48.0), gap: 4.0, align: .Center, pad: ui.Insets { left: 6.0, top: 2.0, right: 2.0, bottom: 0.0 } }) { v =>
+        icon(mut v, s.way(), "fold", "sidebar.left", "Только обложки", 36.0, 15.0, DIM, .SideSmall)
         line(mut v, "t", "Медиатека", .Fill, type_of(16.0, HALF, TEXT))
-        icon(mut v, s.way(), "new", "plus", "Новый плейлист", 34.0, 15.0, DIM, .NewList)
+        icon(mut v, s.way(), "yt", "globe", "Добавить по ссылке", 36.0, 15.0, DIM, .YouTubeOpen)
+        icon(mut v, s.way(), "new", "plus", "Новый плейлист", 36.0, 15.0, DIM, .NewList)
     }
     let b = s.browse
-    let view_w = std.f32.max(s.side_w() - 20.0, 1.0)
+    let view_w = std.f32.max(s.side_w() - 28.0, 1.0)
     let total_w: f32 = if b.kind is .All {
         let sum: f32 = 0.0
         for i in 1..KINDS.len() {
-            if i > 1 { sum += 5.0 }
+            if i > 1 { sum += 7.0 }
             sum += chip_w(mut v, KINDS[i].name())
         }
         sum
     } else {
-        let sum: f32 = 30.0 + 5.0 + chip_w(mut v, b.kind.name())
+        let sum: f32 = 30.0 + 7.0 + chip_w(mut v, b.kind.name())
         if b.kind is .Playlists && !(b.whose is .Spotify) {
-            sum += 5.0 + chip_w(mut v, "Мои")
+            sum += 7.0 + chip_w(mut v, "Мои")
         }
         sum
     }
     let max_scroll = std.f32.max(total_w - view_w, 0.0)
     let scroll = std.f32.clamp(s.chips_scroll, 0.0, max_scroll)
-    v.row("chips", ui.Box { h: px(38.0), justify: .End, align: .Center, pad: ui.Insets.xy(2.0, 0.0), style: v.style(ui.Style { clip_children: true }) }) { v =>
-        v.row("track", ui.Box { w: px(view_w + scroll), h: .Fill, gap: 5.0, align: .Center }) { v =>
+    v.row("chips", ui.Box { h: px(46.0), justify: .End, align: .Center, pad: ui.Insets.xy(2.0, 0.0), style: v.style(ui.Style { clip_children: true }) }) { v =>
+        v.row("track", ui.Box { w: px(view_w + scroll), h: .Fill, gap: 7.0, align: .Center }) { v =>
             if b.kind is .All {
                 for i in 1..KINDS.len() { chip(mut v, KINDS[i].name(), KINDS[i].name(), false, .SideKind(KINDS[i])) }
             } else {
@@ -98,13 +99,13 @@ fn draw_sidebar(mut v: ui.View<Msg>, look: Look, s: State) {
     let small = w == SIDE_SMALL
     let here = s.place.key()
     v.col("side", ui.Box { w: px(w), h: .Fill, style: v.style(ui.Style { bg: .Some(ink(0x070505)) }) }) { v =>
-        v.col("nav", ui.Box { h: px(if small { 96.0 } else { 92.0 }), gap: 2.0, pad: ui.Insets { left: 10.0, top: 46.0, right: 10.0, bottom: 0.0 } }) { v =>
+        v.col("nav", ui.Box { h: px(if small { 104.0 } else { 102.0 }), gap: 4.0, pad: ui.Insets { left: 14.0, top: 50.0, right: 14.0, bottom: 0.0 } }) { v =>
             draw_nav(mut v, s.way(), "home", "house.fill", "Главная", s.place is .Home, small, .Home)
         }
         if small {
-            v.row("tools", ui.Box { h: px(48.0), align: .Center, justify: .Center }) { v => icon(mut v, s.way(), "fold", "sidebar.left", "Медиатека", 42.0, 17.0, DIM, .SideSmall) }
+            v.row("tools", ui.Box { h: px(52.0), align: .Center, justify: .Center }) { v => icon(mut v, s.way(), "fold", "sidebar.left", "Медиатека", 42.0, 17.0, DIM, .SideSmall) }
         } else {
-            v.col("tools", ui.Box { h: px(s.side_top() - 92.0), pad: ui.Insets.xy(8.0, 0.0) }) { v => draw_side_head(mut v, s) }
+            v.col("tools", ui.Box { h: px(s.side_top() - 102.0), pad: ui.Insets.xy(12.0, 0.0) }) { v => draw_side_head(mut v, s) }
         }
         let c = s.side_cells()
         let n = (s.shelf.len() + c.n - 1) / c.n
@@ -136,7 +137,7 @@ fn draw_thing(mut v: ui.View<Msg>, look: Look, s: State, k: u64, c: Cells, small
     let into = goal is .List(u) && u == x.uri || goal is .Shelf { put, .. } && put == .Inside(x.uri.clone())
     let above = goal is .Shelf { put, row } && row == k && !(put is .Inside(_))
     let below = goal is .Shelf { put, row } && row == k + 1 && k + 1 == s.shelf.len() && !(put is .Inside(_))
-    let open = x.folder && s.browse.open.contains(x.uri)
+    let open = (x.folder || x.uri == LOCAL) && s.browse.open.contains(x.uri)
     let hot = (!s.rolling && v.hover_within(v.scope_id().index(k)))
     let st = v.style(ui.Style {
         radius: 8.0
@@ -152,7 +153,7 @@ fn draw_thing(mut v: ui.View<Msg>, look: Look, s: State, k: u64, c: Cells, small
         if c.n > 1 {
             // A cover, with its name under it where it is large.
             v.col("in", ui.Box { h: .Fill, gap: 0.0, pad: ui.Insets.all(5.0), style: st }) { v =>
-                draw_face(mut v, look, x, c.w - 10.0, 6.0)
+                draw_face(mut v, look, x, c.w - 10.0, 6.0, s.wave_mode == 1)
                 if s.browse.shape is .Large {
                     gap(mut v, "g", 6.0)
                     line(mut v, "n", x.name, .Fill, type_of(14.0, MEDIUM, name))
@@ -162,16 +163,16 @@ fn draw_thing(mut v: ui.View<Msg>, look: Look, s: State, k: u64, c: Cells, small
         } else if small {
             v.col("in", ui.Box { h: .Fill, align: .Center, justify: .Center }) { v =>
                 v.stack("c", ui.Box { w: px(52.0), h: px(52.0), style: st }) { v =>
-                    v.col("m", ui.Box { h: .Fill, align: .Center, justify: .Center }) { v => draw_face(mut v, look, x, 44.0, 5.0) }
+                    v.col("m", ui.Box { h: .Fill, align: .Center, justify: .Center }) { v => draw_face(mut v, look, x, 44.0, 5.0, s.wave_mode == 1) }
                 }
             }
         } else {
-            v.row("pad", ui.Box { h: .Fill, pad: ui.Insets.xy(8.0, 0.0) }) { v =>
-                v.row("in", ui.Box { h: .Fill, gap: 0.0, align: .Center, pad: ui.Insets { left: 10.0 + deep, top: 0.0, right: 10.0, bottom: 0.0 }, style: st }) { v =>
+            v.row("pad", ui.Box { h: .Fill, pad: ui.Insets.xy(12.0, 3.0) }) { v =>
+                v.row("in", ui.Box { h: .Fill, gap: 0.0, align: .Center, pad: ui.Insets { left: 12.0 + deep, top: 0.0, right: 12.0, bottom: 0.0 }, style: st }) { v =>
                     let plays = playing && s.play.on
                     let room = c.w - 36.0 - deep - (if plays { 22.0 } else { 0.0 })
                     if s.browse.shape is .List {
-                        draw_face(mut v, look, x, 46.0, 5.0)
+                        draw_face(mut v, look, x, 46.0, 5.0, s.wave_mode == 1)
                         v.spacer("g", px(12.0), px(1.0))
                         v.col("w", ui.Box { gap: 0.0 }) { v =>
                             line(mut v, "n", x.name, .Fill, type_of(16.0, if on { HALF } else { REGULAR }, name))
@@ -194,6 +195,7 @@ fn draw_thing(mut v: ui.View<Msg>, look: Look, s: State, k: u64, c: Cells, small
                         v.space()
                     }
                     if plays { symbol(mut v, s.way(), "p", "speaker.wave.2.fill", 18.0, 12.0, 2, ink(BLOOD)) }
+                    if x.uri == LOCAL { icon(mut v, s.way(), "lo", if open { "chevron.down" } else { "chevron.right" }, if open { "Скрыть альбомы и авторов" } else { "Показать альбомы и авторов" }, 28.0, 12.0, DIM, .ToggleLocalTree) }
                     if x.folder { symbol(mut v, s.way(), "o", if open { "chevron.down" } else { "chevron.right" }, 18.0, 11.0, 2, ink(FAINT)) }
                 }
             }
@@ -215,9 +217,10 @@ fn draw_thing(mut v: ui.View<Msg>, look: Look, s: State, k: u64, c: Cells, small
 }
 
 /// The picture of a thing of the library; a folder and the songs of this PC have a sign.
-fn draw_face(mut v: ui.View<Msg>, look: Look, x: Side, size: f32, radius: f32) {
+fn draw_face(mut v: ui.View<Msg>, look: Look, x: Side, size: f32, radius: f32, ym_wave: bool) {
     if !x.folder && x.uri != LOCAL {
-        cover(mut v, look, "c", if x.made { look.covers.steady(x.uri, x.cover, size > 128.0) } else { x.cover.clone() }, x.name, size, if sort_of(x.uri) is .Artist { size * 0.5 } else { radius })
+        let cov = if x.uri == WAVE && ym_wave { "bloodify:wave:ym" } else if x.made { look.covers.steady(x.uri, x.cover, size > 128.0) } else { x.cover.clone() }
+        cover(mut v, look, "c", cov, x.name, size, if sort_of(x.uri) is .Artist { size * 0.5 } else { radius })
         return
     }
     v.col("c", ui.Box { w: px(size), h: px(size), align: .Center, justify: .Center, style: v.style(ui.Style { radius, bg: .Some(ink(0x211a1b)) }) }) { v =>

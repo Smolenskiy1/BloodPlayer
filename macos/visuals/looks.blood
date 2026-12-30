@@ -1003,6 +1003,486 @@ fn shade(uv: vec2f, px: vec2f) -> vec4f {
 fn round_to(x: f32) -> f32 { return floor(x + 0.5); }
 "#
 
+priv const SYNTHWAVE: str = r#"// @shader name("Synthwave")
+// @about("Neon perspective grid, striped retro sunset, and subtle CRT scanlines.")
+struct Params {
+  // @color default(var(--cover-1, #f52985)) label("Primary")
+  c1: vec3f,
+  // @color default(var(--cover-2, #ff8c33)) label("Secondary")
+  c2: vec3f,
+  // @color default(var(--cover-3, #29d9ff)) label("Grid")
+  c3: vec3f,
+  // @range(0.2, 2) step(0.05) default(1) label("Speed")
+  speed: f32,
+}
+
+fn sw_hash21(p: vec2f) -> f32 {
+  let q = fract(p * vec2f(123.34, 456.21));
+  let r = q + dot(q, q + 45.32);
+  return fract(r.x * r.y);
+}
+
+fn sw_tonemap(x: vec3f) -> vec3f {
+  return (x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14);
+}
+
+fn shade(uv: vec2f, px: vec2f) -> vec4f {
+  let t = frame.time * max(params.speed, 0.2);
+  let p = aspect_uv(px);
+  let hor: f32 = -0.05;
+  let c1 = params.c1;
+  let c2 = params.c2;
+  let c3 = params.c3;
+
+  var col = mix(
+    vec3f(0.03, 0.01, 0.06),
+    mix(c1 * 0.22, vec3f(0.01, 0.0, 0.03), clamp((p.y - hor) * 1.4, 0.0, 1.0)),
+    clamp(p.y - hor + 0.15, 0.0, 1.0)
+  );
+
+  if (p.y > hor) {
+    let st = floor(p * 110.0);
+    let h = sw_hash21(st);
+    if (h > 0.992) {
+      col += vec3f(0.9, 0.85, 1.0) * (0.4 + 0.6 * sin(t * 2.5 + h * 50.0)) * (0.4 + sound.high);
+    }
+  }
+
+  let sp = p - vec2f(0.0, hor + 0.24);
+  let sr = length(sp);
+  let sun_r = 0.26 + sound.bass * 0.03 + sound.kick * 0.025;
+  let sun_glow = exp(-max(sr - sun_r, 0.0) * 5.0) * (0.55 + sound.kick * 0.45);
+  col += mix(c1, c2, 0.4) * sun_glow * smoothstep(hor - 0.1, hor + 0.12, p.y);
+  if (sr < sun_r && p.y > hor) {
+    let grad = clamp((sp.y + sun_r) / (2.0 * sun_r), 0.0, 1.0);
+    let sun_col = mix(c1 * 1.35, mix(vec3f(1.0, 0.52, 0.22), vec3f(1.0, 0.92, 0.55), grad), grad);
+    let stripe = sin((sp.y + sun_r) * 75.0 - t * 1.2);
+    let cut = smoothstep(-0.1, 0.1, stripe + grad * 1.45 - 0.25);
+    col = mix(col, sun_col, cut);
+  }
+
+  col += mix(c1, c2, 0.35) * exp(-abs(p.y - hor) * 26.0) * (0.9 + sound.beat * 0.6 + sound.drop * 0.8);
+
+  if (p.y < hor) {
+    let dy = max(hor - p.y, 0.004);
+    let z = 0.55 / dy;
+    let wave_h = spectrum(clamp(abs(p.x) * 0.65, 0.0, 1.0)) * 0.18 * exp(-abs(p.x) * 0.45);
+    let gx = p.x * z * 1.4;
+    let gz = z + t * (2.8 + sound.loudness * 1.8) + wave_h;
+    let lx = abs(fract(gx - 0.5) - 0.5) / max(0.015, 0.012 * z);
+    let lz = abs(fract(gz - 0.5) - 0.5) / max(0.015, 0.006 * z * z);
+    let line_v = max(1.0 - clamp(lx * 0.75, 0.0, 1.0), 1.0 - clamp(lz * 0.75, 0.0, 1.0));
+    let fade = exp(-z * 0.085);
+    let grid_col = mix(c1, c3, clamp(sin(z * 0.25 - t) * 0.5 + 0.5, 0.0, 1.0));
+    col += grid_col * line_v * fade * (1.25 + sound.kick * 0.75 + sound.beat * 0.35);
+    col += c1 * exp(-dy * 9.0) * 0.18 * (0.6 + sound.bass);
+  }
+
+  col *= 0.90 + 0.10 * sin(px.y * 1.57);
+  let d = uv - 0.5;
+  col *= 1.0 - 0.28 * dot(d, d) * 2.2;
+  return vec4f(clamp(sw_tonemap(col), vec3f(0.0), vec3f(1.0)), 1.0);
+}
+"#
+
+priv const AURORA: str = r#"// @shader name("Aurora")
+// @about("Silky flowing northern lights ribbons reacting to mids and vocals.")
+struct Params {
+  // @color default(var(--cover-1, #eb2957)) label("Ribbon 1")
+  c1: vec3f,
+  // @color default(var(--cover-2, #f5b847)) label("Ribbon 2")
+  c2: vec3f,
+  // @color default(var(--cover-3, #1adbc2)) label("Ribbon 3")
+  c3: vec3f,
+  // @range(0.2, 2) step(0.05) default(1) label("Speed")
+  speed: f32,
+}
+
+fn au_hash21(p: vec2f) -> f32 {
+  let q = fract(p * vec2f(123.34, 456.21));
+  let r = q + dot(q, q + 45.32);
+  return fract(r.x * r.y);
+}
+
+fn au_noise(p: vec2f) -> f32 {
+  let i = floor(p);
+  let f = fract(p);
+  let u = f * f * (3.0 - 2.0 * f);
+  let a = au_hash21(i);
+  let b = au_hash21(i + vec2f(1.0, 0.0));
+  let c = au_hash21(i + vec2f(0.0, 1.0));
+  let d = au_hash21(i + vec2f(1.0, 1.0));
+  return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
+fn au_fbm(p: vec2f) -> f32 {
+  var v: f32 = 0.0;
+  var a: f32 = 0.5;
+  var q = p;
+  for (var i: i32 = 0; i < 4; i = i + 1) {
+    v += a * au_noise(q);
+    q = q * 2.03 + vec2f(17.1, 31.7);
+    a *= 0.5;
+  }
+  return v;
+}
+
+fn au_tonemap(x: vec3f) -> vec3f {
+  return (x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14);
+}
+
+fn shade(uv: vec2f, px: vec2f) -> vec4f {
+  let t = frame.time * (0.35 + 0.35 * max(params.speed, 0.2));
+  let p = aspect_uv(px);
+  var col = vec3f(0.015, 0.018, 0.038);
+
+  let sg = floor(p * 125.0);
+  let sh = au_hash21(sg);
+  if (sh > 0.991) {
+    col += vec3f(0.85, 0.92, 1.0) * (0.35 + 0.65 * sin(t * 3.0 + sh * 40.0)) * (0.5 + sound.high * 0.8);
+  }
+
+  let c1 = params.c1;
+  let c2 = params.c2;
+  let c3 = params.c3;
+
+  for (var i: i32 = 0; i < 4; i = i + 1) {
+    let fi = f32(i);
+    let phase = fi * 1.7 + t * (0.45 + fi * 0.1);
+    var band_y = -0.18 + fi * 0.13 + sin(p.x * 1.8 + phase) * (0.14 + sound.mid * 0.08) + (au_fbm(vec2f(p.x * 1.6 + phase * 0.3, fi * 3.1)) - 0.5) * 0.28;
+    band_y += (spectrum(clamp(abs(p.x) * 0.55 + fi * 0.12, 0.0, 1.0)) - 0.2) * 0.22;
+    let dist = p.y - band_y;
+    let curtain = exp(-max(dist, 0.0) * (4.2 - sound.loudness * 1.1)) * smoothstep(-0.08, 0.03, dist);
+    let rays = 0.55 + 0.45 * sin(p.x * 22.0 + au_fbm(vec2f(p.x * 4.0, t * 0.4 + fi)) * 6.0);
+    var rc = mix(c1, c3, 0.5);
+    if (i == 0) { rc = c1; }
+    if (i == 1) { rc = c3; }
+    if (i == 2) { rc = c2; }
+    col += rc * curtain * rays * (0.62 + sound.beat * 0.3 + sound.drop * 0.4);
+  }
+
+  col += mix(c1, c3, 0.5) * exp(-max(p.y + 0.55, 0.0) * 5.0) * (0.12 + sound.bass * 0.15);
+  return vec4f(clamp(au_tonemap(col), vec3f(0.0), vec3f(1.0)), 1.0);
+}
+"#
+
+priv const BLACK_HOLE: str = r#"// @shader name("Black Hole")
+// @about("Gravitational lensing ring and fiery accretion disk pulsing on drops.")
+struct Params {
+  // @color default(var(--cover-1, #fa333d)) label("Ring")
+  c1: vec3f,
+  // @color default(var(--cover-2, #ffad3d)) label("Disk")
+  c2: vec3f,
+  // @range(0.2, 2) step(0.05) default(1) label("Speed")
+  speed: f32,
+}
+
+fn bh_hash21(p: vec2f) -> f32 {
+  let q = fract(p * vec2f(123.34, 456.21));
+  let r = q + dot(q, q + 45.32);
+  return fract(r.x * r.y);
+}
+
+fn bh_noise(p: vec2f) -> f32 {
+  let i = floor(p);
+  let f = fract(p);
+  let u = f * f * (3.0 - 2.0 * f);
+  let a = bh_hash21(i);
+  let b = bh_hash21(i + vec2f(1.0, 0.0));
+  let c = bh_hash21(i + vec2f(0.0, 1.0));
+  let d = bh_hash21(i + vec2f(1.0, 1.0));
+  return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
+fn bh_fbm(p: vec2f) -> f32 {
+  var v: f32 = 0.0;
+  var a: f32 = 0.5;
+  var q = p;
+  for (var i: i32 = 0; i < 4; i = i + 1) {
+    v += a * bh_noise(q);
+    q = q * 2.03 + vec2f(17.1, 31.7);
+    a *= 0.5;
+  }
+  return v;
+}
+
+fn bh_tonemap(x: vec3f) -> vec3f {
+  return (x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14);
+}
+
+fn shade(uv: vec2f, px: vec2f) -> vec4f {
+  let t = frame.time * max(params.speed, 0.2);
+  let p = aspect_uv(px);
+  let r = length(p) + 0.001;
+  let a = atan2(p.y, p.x);
+  let eh = 0.165 + sound.bass * 0.02 + sound.kick * 0.015;
+
+  let warp = 1.0 + 0.11 / (r * r + 0.04);
+  let wp = p * warp;
+  let st = floor(wp * 95.0);
+  let sh = bh_hash21(st);
+  var col = vec3f(0.008, 0.006, 0.012);
+  if (sh > 0.992 && r > eh * 1.1) {
+    col += vec3f(0.9, 0.85, 1.0) * (0.4 + 0.6 * sh) * smoothstep(eh, eh + 0.2, r);
+  }
+
+  let c1 = params.c1;
+  let c2 = params.c2;
+
+  let ring_d = abs(r - eh * 1.28);
+  let photon = exp(-ring_d * 28.0) * (1.2 + sound.kick * 0.9 + sound.drop * 0.8);
+  let swirl_n = bh_fbm(vec2f(a * 3.0 + t * 0.9, r * 14.0 - t * 1.4));
+  col += mix(c1, vec3f(1.0, 0.92, 0.85), clamp(photon * 0.6, 0.0, 1.0)) * photon * (0.65 + 0.55 * swirl_n);
+
+  var dp = rot2(p, -0.18);
+  dp.y = dp.y * 3.8;
+  let dr = length(dp) + 0.001;
+  let da = atan2(dp.y, dp.x);
+  let disk_mask = exp(-abs(dr - 0.34) * 7.5) * smoothstep(eh * 1.05, eh * 1.3, dr);
+  let streaks = bh_fbm(vec2f(da * 4.0 + t * (1.8 + sound.mid * 1.2) + 3.0 / (dr + 0.15), dr * 16.0));
+  let doppler = 0.72 + 0.45 * cos(da + 0.6);
+  var disk_col = mix(c1, c2, clamp(streaks * 1.25, 0.0, 1.0));
+  disk_col = mix(disk_col, vec3f(1.0, 0.95, 0.9), pow(clamp(streaks * doppler, 0.0, 1.0), 3.0));
+  let spec_hit = spectrum(clamp(abs(da) / PI, 0.0, 1.0));
+  col += disk_col * disk_mask * (0.55 + streaks * 1.35 + spec_hit * 0.7 + sound.beat * 0.45) * doppler;
+
+  let arc_d = abs(r - eh * 1.55) * select(2.5, 1.0, p.y > 0.0);
+  col += mix(c1, c2, 0.5) * exp(-arc_d * 18.0) * (0.45 + 0.4 * swirl_n) * (0.7 + sound.high * 0.8);
+
+  col *= smoothstep(eh * 0.96, eh * 1.05, r);
+  return vec4f(clamp(bh_tonemap(col), vec3f(0.0), vec3f(1.0)), 1.0);
+}
+"#
+
+priv const RAIN: str = r#"// @shader name("Rain")
+// @about("Raindrops on moody glass refracting blurred cover-colored bokeh.")
+struct Params {
+  // @color default(var(--cover-1, #f22e47)) label("Bokeh 1")
+  c1: vec3f,
+  // @color default(var(--cover-2, #ff9e38)) label("Bokeh 2")
+  c2: vec3f,
+  // @color default(var(--cover-3, #2ec7ff)) label("Bokeh 3")
+  c3: vec3f,
+  // @range(0.2, 2) step(0.05) default(1) label("Speed")
+  speed: f32,
+}
+
+fn rn_hash21(p: vec2f) -> f32 {
+  let q = fract(p * vec2f(123.34, 456.21));
+  let r = q + dot(q, q + 45.32);
+  return fract(r.x * r.y);
+}
+
+fn rn_noise(p: vec2f) -> f32 {
+  let i = floor(p);
+  let f = fract(p);
+  let u = f * f * (3.0 - 2.0 * f);
+  let a = rn_hash21(i);
+  let b = rn_hash21(i + vec2f(1.0, 0.0));
+  let c = rn_hash21(i + vec2f(0.0, 1.0));
+  let d = rn_hash21(i + vec2f(1.0, 1.0));
+  return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
+fn rn_fbm(p: vec2f) -> f32 {
+  var v: f32 = 0.0;
+  var a: f32 = 0.5;
+  var q = p;
+  for (var i: i32 = 0; i < 4; i = i + 1) {
+    v += a * rn_noise(q);
+    q = q * 2.03 + vec2f(17.1, 31.7);
+    a *= 0.5;
+  }
+  return v;
+}
+
+fn rn_tonemap(x: vec3f) -> vec3f {
+  return (x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14);
+}
+
+fn shade(uv: vec2f, px: vec2f) -> vec4f {
+  let t = frame.time * max(params.speed, 0.2);
+  let p = aspect_uv(px);
+  let c1 = params.c1;
+  let c2 = params.c2;
+  let c3 = params.c3;
+
+  var bg = vec3f(0.025, 0.02, 0.035);
+  for (var i: i32 = 0; i < 10; i = i + 1) {
+    let fi = f32(i);
+    let bp = vec2f(sin(fi * 2.13 + 0.5 + t * 0.05) * 0.85, cos(fi * 1.67 + t * 0.04) * 0.42 - 0.05);
+    let br = 0.14 + 0.09 * rn_hash21(vec2f(fi, 7.3)) + sound.bass * 0.03;
+    let d = length(p - bp);
+    let b = smoothstep(br, br * 0.15, d);
+    var bc = c3;
+    if (i % 3 == 0) { bc = c1; }
+    if (i % 3 == 1) { bc = c2; }
+    bg += bc * b * (0.34 + 0.28 * sin(t * 1.1 + fi * 2.3) + sound.beat * 0.18);
+  }
+
+  var refr = vec2f(0.0, 0.0);
+  var spec_hi: f32 = 0.0;
+  for (var layer: i32 = 0; layer < 2; layer = layer + 1) {
+    let fl = f32(layer);
+    let scale = select(24.0, 14.0, layer == 0);
+    var gv = uv * vec2f(scale * 1.75, scale * 0.55);
+    let col_h = rn_hash21(vec2f(floor(gv.x), fl * 17.0));
+    gv.y = gv.y - (t * (0.35 + col_h * 0.55 + sound.high * 0.25) + col_h * 10.0);
+    let id = floor(gv);
+    let f = fract(gv) - 0.5;
+    let drop_h = rn_hash21(id + fl * 31.7);
+    let dx = (drop_h - 0.5) * 0.55 + sin(gv.y * 2.4 + drop_h * 6.0) * 0.08;
+    let dy = sin(t * 0.8 + drop_h * 20.0) * 0.15;
+    let dp = vec2f((f.x - dx) * 1.5, (f.y - dy) * 0.75);
+    let d = length(dp);
+    let r = 0.11 + drop_h * 0.09 + sound.kick * 0.02;
+    if (d < r) {
+      let k = 1.0 - d / r;
+      refr += dp * k * 0.22;
+      spec_hi += pow(clamp(1.0 - length(dp - vec2f(-0.04, 0.05)) / r, 0.0, 1.0), 4.0) * 0.8;
+    }
+    let trail = smoothstep(0.055, 0.01, abs(f.x - dx)) * smoothstep(0.0, 0.45, f.y - dy) * smoothstep(0.5, 0.15, f.y);
+    spec_hi += trail * 0.10 * (0.6 + sound.mid * 0.5);
+  }
+
+  var col = bg;
+  let pr = p + refr * 0.5;
+  let sheen = rn_fbm(pr * 3.5 + vec2f(0.0, t * 0.06));
+  col += mix(c1, c3, 0.5) * (spec_hi * (0.7 + sound.high * 0.6) + sheen * 0.05);
+  col += vec3f(1.0, 0.96, 0.94) * spec_hi * 0.35;
+  let dd = uv - 0.5;
+  col *= 1.0 - 0.3 * dot(dd, dd) * 1.9;
+  return vec4f(clamp(rn_tonemap(col), vec3f(0.0), vec3f(1.0)), 1.0);
+}
+"#
+
+priv const HALO: str = r#"// @shader name("Halo")
+// @about("Circular radial spectrum equalizer with a pulsing atmospheric aura.")
+struct Params {
+  // @color default(var(--cover-1, #eb1738)) label("Base")
+  c1: vec3f,
+  // @color default(var(--cover-2, #ff429e)) label("Peak")
+  c2: vec3f,
+  // @color default(var(--cover-3, #f2d9e6)) label("Wave")
+  c3: vec3f,
+  // @range(0.2, 2) step(0.05) default(1) label("Speed")
+  speed: f32,
+}
+
+fn hl_hash21(p: vec2f) -> f32 {
+  let q = fract(p * vec2f(123.34, 456.21));
+  let r = q + dot(q, q + 45.32);
+  return fract(r.x * r.y);
+}
+
+fn hl_noise(p: vec2f) -> f32 {
+  let i = floor(p);
+  let f = fract(p);
+  let u = f * f * (3.0 - 2.0 * f);
+  let a = hl_hash21(i);
+  let b = hl_hash21(i + vec2f(1.0, 0.0));
+  let c = hl_hash21(i + vec2f(0.0, 1.0));
+  let d = hl_hash21(i + vec2f(1.0, 1.0));
+  return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
+fn hl_fbm(p: vec2f) -> f32 {
+  var v: f32 = 0.0;
+  var a: f32 = 0.5;
+  var q = p;
+  for (var i: i32 = 0; i < 4; i = i + 1) {
+    v += a * hl_noise(q);
+    q = q * 2.03 + vec2f(17.1, 31.7);
+    a *= 0.5;
+  }
+  return v;
+}
+
+fn hl_tonemap(x: vec3f) -> vec3f {
+  return (x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14);
+}
+
+fn shade(uv: vec2f, px: vec2f) -> vec4f {
+  let t = frame.time * max(params.speed, 0.2);
+  let p = aspect_uv(px);
+  let r = length(p) + 0.001;
+  let a = atan2(p.y, p.x);
+  let sym_a = abs(a) / PI;
+  let c1 = params.c1;
+  let c2 = params.c2;
+  let c3 = params.c3;
+  var col = vec3f(0.018, 0.012, 0.018);
+
+  let base_r = 0.24 + sound.bass * 0.04 + sound.kick * 0.03;
+  let neb = hl_fbm(p * 3.0 + vec2f(cos(t * 0.25), sin(t * 0.22)) * 1.4);
+  let halo = exp(-abs(r - base_r) * (4.5 - sound.loudness * 1.2)) * (0.45 + neb * 0.55);
+  col += mix(c1, c2, sym_a) * halo * (0.75 + sound.beat * 0.45 + sound.drop * 0.5);
+
+  let bars: f32 = 72.0;
+  let ang01 = (a + PI) / TAU;
+  let bi = floor(ang01 * bars);
+  let bf = abs(fract(ang01 * bars) - 0.5);
+  let freq = abs((bi / bars) * 2.0 - 1.0);
+  let amp = spectrum(clamp(pow(freq, 1.35) * 0.85, 0.0, 1.0)) * 0.26 + 0.018 + sound.kick * 0.03;
+  let in_bar = smoothstep(0.28, 0.14, bf);
+  let bar_r = smoothstep(base_r - 0.004, base_r + 0.004, r) * smoothstep(base_r + amp + 0.006, base_r + amp - 0.004, r);
+  let h_grad = clamp((r - base_r) / max(amp, 0.01), 0.0, 1.0);
+  let bc = mix(c1, mix(c2, vec3f(1.0, 0.96, 0.95), h_grad), h_grad);
+  col += bc * in_bar * bar_r * (1.5 + sound.beat * 0.5);
+
+  let inner_ring = exp(-abs(r - (base_r - 0.018)) * 90.0);
+  col += mix(c1, vec3f(1.0, 0.9, 0.92), 0.4) * inner_ring * (1.0 + sound.high * 0.7);
+
+  let w = wave(uv.x) * 0.045;
+  col += c3 * exp(-abs(p.y - w) * 65.0) * smoothstep(base_r * 0.8, base_r * 0.3, abs(p.x)) * (0.45 + sound.mid * 0.6);
+  return vec4f(clamp(hl_tonemap(col), vec3f(0.0), vec3f(1.0)), 1.0);
+}
+"#
+
+priv const VORTEX: str = r#"// @shader name("Vortex")
+// @about("Swirling fractal vortex with MilkDrop-style motion feedback trails.")
+struct Params {
+  // @color default(var(--cover-1, #f5294d)) label("Primary")
+  c1: vec3f,
+  // @color default(var(--cover-2, #ff703d)) label("Accent")
+  c2: vec3f,
+  // @color default(var(--cover-3, #2edbf0)) label("Swirl")
+  c3: vec3f,
+  // @range(0.2, 2) step(0.05) default(1) label("Speed")
+  speed: f32,
+}
+
+fn vx_tonemap(x: vec3f) -> vec3f {
+  return (x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14);
+}
+
+fn shade(uv: vec2f, px: vec2f) -> vec4f {
+  let t = frame.time * max(params.speed, 0.2);
+  let p = aspect_uv(px);
+  let r = length(p) + 0.001;
+  let a = atan2(p.y, p.x);
+
+  let d = uv - 0.5;
+  let zoom = 0.968 - sound.bass * 0.016 - sound.kick * 0.012;
+  let twist = 0.028 * sin(t * 0.45) + sound.mid * 0.022;
+  let fuv = clamp(rot2(d * zoom, twist) + 0.5, vec2f(0.0), vec2f(1.0));
+  let prev = last(fuv).rgb * (0.915 - sound.drop * 0.03);
+
+  let c1 = params.c1;
+  let c2 = params.c2;
+  let c3 = params.c3;
+  let rings = abs(sin(r * 16.0 - t * 2.4 + sin(a * 3.0 + t) * 1.4));
+  let rib = pow(clamp(1.0 - rings, 0.0, 1.0), 6.0);
+  let sp = spectrum(clamp(abs(a) / PI, 0.0, 1.0));
+  var fresh = mix(c1, c3, clamp(sin(a * 2.0 + t * 0.8) * 0.5 + 0.5, 0.0, 1.0));
+  fresh = mix(fresh, c2, clamp(sp * 1.2 + sound.high * 0.4, 0.0, 1.0));
+  let center_ring = exp(-abs(r - (0.19 + sound.bass * 0.06 + sound.kick * 0.04)) * 38.0);
+  var col = prev + fresh * rib * (0.28 + sound.beat * 0.35 + sp * 0.25) * smoothstep(1.2, 0.08, r);
+  col += mix(c1, vec3f(1.0, 0.95, 0.9), 0.35) * center_ring * (0.55 + sound.kick * 0.7 + sound.drop * 0.5);
+  return vec4f(clamp(vx_tonemap(col), vec3f(0.0), vec3f(1.0)), 1.0);
+}
+"#
+
 /// The visuals that come with the library.
 pub fn looks() -> Vec<Built> {
     [
@@ -1011,6 +1491,12 @@ pub fn looks() -> Vec<Built> {
         Built { id: "tunnel", source: TUNNEL },
         Built { id: "blocks", source: BLOCKS },
         Built { id: "minimal", source: MINIMAL },
+        Built { id: "synthwave", source: SYNTHWAVE },
+        Built { id: "aurora", source: AURORA },
+        Built { id: "black-hole", source: BLACK_HOLE },
+        Built { id: "rain", source: RAIN },
+        Built { id: "halo", source: HALO },
+        Built { id: "vortex", source: VORTEX },
     ]
 }
 

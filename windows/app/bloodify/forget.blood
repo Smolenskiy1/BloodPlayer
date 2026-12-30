@@ -1,0 +1,61 @@
+/// What was seen and is not needed any more goes: a day of listening passes thousands of songs, and each has names and
+/// addresses. The lists that were opened last stay, so that going back is instant; others are asked for again.
+namespace bloodify
+
+/// Rows of the lists that stay besides those in use.
+const ROWS_KEPT: u64 = 1000
+/// New songs since the last look that make another one worth it.
+const WORTH: u64 = 300
+
+@derive(Copy)
+pub struct Forgetter { priv known: u64 = 0 }
+
+/// When the person rests. Answers what is gone, for the library's thread: the lists and the addresses of the songs.
+pub fn Forgetter.turn(mut f: Forgetter, mut s: State) -> Option<(Vec<str>, Vec<str>)> {
+    if s.lib.songs.known() < f.known + WORTH { return .None }
+    let gone = s.forget(ROWS_KEPT)
+    f.known = s.lib.songs.known()
+    .Some(gone)
+}
+
+pub fn State.forget(mut s: State, most: u64) -> (Vec<str>, Vec<str>) {
+    let stay: Set<str> = Set.new()
+    for u in [LIKED, LOCAL, s.place.key(), s.queue.from.clone()] { stay.insert(u.clone()) }
+    if s.when_here is .Some((u, _)) { stay.insert(u.clone()) }
+    for u in s.lib.lists_waited_for() { stay.insert(u.clone()) }
+    for ds in [s.undos.view_of(), s.redos.view_of()] { for d in ds { for u in d.back.lists() { stay.insert(u.clone()) } } }
+    // The latest first, as many as there is room for.
+    let rows: u64 = 0
+    for i in 0..s.seen.len() {
+        let u = s.seen[s.seen.len() - 1 - i]
+        if stay.contains(u) { continue }
+        if s.lib.list(u) is .Some(l) {
+            rows += l.rows.len()
+            if rows > most { break }
+            stay.insert(u.clone())
+        }
+    }
+    let lists = [u.clone() for u in s.lib.lists.keys() if !stay.contains(u) && !u.starts_with("bloodify:new") && (if s.lib.list(u) is .Some(l) { l.rows.len() >= l.total } else { false })]
+    for u in lists { let _ = s.lib.lists.remove(u) }
+    let used: Set<u32> = Set.new()
+    s.songs_used(mut used)
+    (lists, s.lib.songs.keep(used))
+}
+
+/// Every song that something here names by its number.
+priv fn State.songs_used(s: State, mut out: Set<u32>) {
+    s.lib.songs_used(mut out)
+    let q = s.queue
+    for es in [q.mine.view_of(), q.rest.view_of(), q.past.view_of()] { for e in es { out.insert(e.song) } }
+    if q.now is .Some(e) { out.insert(e.song) }
+    for ds in [s.undos.view_of(), s.redos.view_of()] { for d in ds { d.back.songs(mut out) } }
+    if s.play.song is .Some(n) { out.insert(n) }
+    if s.words_of is .Some(n) { out.insert(n) }
+    let many: Vec<Vec<u32>> = [q.context.clone(), s.found.songs.clone()]
+    if s.menu is .Some(m) { many.push(m.songs.clone()) }
+    if s.adder is .Some(a) { many.push(a.songs.clone()) }
+    if s.palette is .Some(p) { many.push(p.adding.clone()) }
+    if s.dialog is .Some(.Make { songs, .. }) { many.push(songs.clone()) }
+    if s.drag is .Some(d) { many.push(d.songs.clone()) }
+    for ns in many { for n in ns { out.insert(n) } }
+}

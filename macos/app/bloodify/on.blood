@@ -21,7 +21,9 @@ pub fn State.shelve(mut s: State) {
 priv fn State.happen(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
     // Behind the page that asks for a sign-in nothing opens, by key or menu.
     if (s.who is .Out | .Waiting) && (m is .Go(_) | .NewList | .Palette | .Stage(_) | .Show(_) | .Equalizer | .FilterOpen | .AddFolder | .Toggle | .Next | .Previous) { return }
-    if !(m is .Tick | .Nothing | .Moved | .Quiet | .Scroll(_) | .SideScroll(_) | .ChipsScroll { .. } | .RightScroll(_) | .WordsScroll { .. } | .WordsFollow(_) | .RollEnd(_) | .Hush(_) | .DragTo { .. } | .DragRoll | .TipOver { .. } | .TipOut(_) | .TipNow(_) | .TipCold(_) | .EdgeOver(_)) {
+    // While typing inside a modal dialog, ignore global playback/view hotkeys (e.g. `v` in a URL).
+    if (s.dialog is .Some(.Make { .. } | .Words { .. } | .YouTube { .. } | .YmToken { .. })) && (m is .Stage(_) | .StageWords | .StageSettings | .Show(_) | .Equalizer | .Shuffle | .Repeat | .Mute | .AdderNow | .Toggle | .Next | .Previous | .SeekBy(_) | .FilterOpen | .NewList | .NextLook(_) | .SelectAll | .Select(_, _) | .Enter | .Delete | .Go(_)) { return }
+    if !(m is .Tick | .Nothing | .Moved | .Quiet | .Scroll(_) | .SideScroll(_) | .ChipsScroll { .. } | .ShelfScroll { .. } | .RightScroll(_) | .WordsScroll { .. } | .WordsFollow(_) | .RollEnd(_) | .Hush(_) | .DragTo { .. } | .DragRoll | .TipOver { .. } | .TipOut(_) | .TipNow(_) | .TipCold(_) | .EdgeOver(_)) {
         s.stirs += 1
         // Whatever is done, the name of the button has been read; one that was still to show doesn't.
         if !s.tip.label.is_empty() {
@@ -49,6 +51,10 @@ priv fn State.happen(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
             s.roll_on(mut cmds)
             s.scroll_to(s.off() + dy)
         }
+        .ScrollToRatio(r) => {
+            s.roll_on(mut cmds)
+            s.scroll_to(std.f32.clamp(r, 0.0, 1.0) * s.most())
+        }
         .RollEnd(k) => if k == s.rolled { s.rolling = false } else { cmds.after(std.time.millis(140), .RollEnd(s.rolled)) }
         .SideScroll(dy) => {
             s.roll_on(mut cmds)
@@ -57,7 +63,11 @@ priv fn State.happen(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
         .ChipsScroll { delta, max } => s.chips_scroll = std.f32.clamp(s.chips_scroll + delta, 0.0, max)
         .ShelfScroll { key, delta, max } => {
             let cur = s.shelf_scroll.get_cloned(key) ?? 0.0
-            s.shelf_scroll.insert(key, std.f32.clamp(cur + delta, 0.0, max))
+            let next = std.f32.clamp(cur + delta, 0.0, max)
+            if next != cur {
+                s.shelf_scroll.insert(key, next)
+                s.shelf_rev += 1
+            }
         }
         .RightScroll(dy) => s.right_scroll = std.f32.clamp(s.right_scroll + dy, 0.0, s.line_most())
         .Press { on, x, y, clicks, mods } => s.press(on, x, y, clicks, mods)
@@ -366,12 +376,89 @@ priv fn State.happen(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
         .DialogText(t) => match s.dialog {
             .Some(.Make { songs, .. }) => s.dialog = .Some(.Make { name: t, songs: songs.clone() })
             .Some(.Words { list, about, .. }) => s.dialog = .Some(.Words { list: list.clone(), name: t, about: about.clone() })
+            .Some(.YouTube { save, .. }) => s.dialog = .Some(.YouTube { url: t, save })
+            .Some(.YmToken { .. }) => s.dialog = .Some(.YmToken { text: t })
             _ => {}
         }
         .DialogAbout(t) => if s.dialog is .Some(.Words { list, name, .. }) { s.dialog = .Some(.Words { list: list.clone(), name: name.clone(), about: t }) }
         .DialogOk => s.dialog_ok(mut cmds)
         .NewList => s.ask_name([], mut cmds)
         .NewListOf(which) => s.ask_name(which, mut cmds)
+        .YouTubeOpen => {
+            s.close_all()
+            s.dialog = .Some(.YouTube { url: "", save: false })
+            cmds.focus(ui.key("window").child("dialog").child("panel").child("in").child("name"))
+        }
+        .YouTubeToggle => if s.dialog is .Some(.YouTube { url, save }) {
+            s.dialog = .Some(.YouTube { url: url.clone(), save: !save })
+        }
+        .YtDlpInstall => {
+            s.dialog = .None
+            s.wishes.push(.YtDlpInstall)
+            s.say("Скачиваю yt-dlp…", .Plain, mut cmds)
+        }
+        .YmToggle => {
+            s.ym_enabled = !s.ym_enabled
+            if s.ym_enabled {
+                s.wishes.push(.YmSync)
+                s.say("Модуль Яндекс Музыки включён", .Plain, mut cmds)
+            } else {
+                s.wave_mode = 0
+                let side: Vec<Side> = []
+                for x in s.lib.side { if !x.uri.starts_with("ym:") { side.push(x.clone()) } }
+                s.lib.side = side
+                let home: Vec<Shelf> = []
+                for sh in s.home { if !sh.name.starts_with("Яндекс Музыка") { home.push(sh.clone()) } }
+                s.home = home
+                s.lib.rev += 1
+                s.say("Модуль Яндекс Музыки выключен", .Plain, mut cmds)
+            }
+        }
+        .YmLogin => {
+            s.close_all()
+            s.wishes.push(.Browse("https://oauth.yandex.ru/authorize?response_type=token&client_id=23cabbbdc6cd418abb4b39c32c41195d"))
+            s.dialog = .Some(.YmToken { text: "" })
+            cmds.focus(ui.key("window").child("dialog").child("panel").child("in").child("name"))
+        }
+        .YmLogout => {
+            s.ym_user = ""
+            s.wave_mode = 0
+            let side: Vec<Side> = []
+            for x in s.lib.side { if !x.uri.starts_with("ym:") { side.push(x.clone()) } }
+            s.lib.side = side
+            let home: Vec<Shelf> = []
+            for sh in s.home { if !sh.name.starts_with("Яндекс Музыка") { home.push(sh.clone()) } }
+            s.home = home
+            s.lib.rev += 1
+            s.wishes.push(.YmLogout)
+            s.say("Вышли из Яндекс Музыки", .Plain, mut cmds)
+        }
+        .YmSync => {
+            s.wishes.push(.YmSync)
+            s.say("Обновляю Яндекс Музыку…", .Plain, mut cmds)
+        }
+        .ToggleLocalTree => {
+            if s.browse.open.contains(LOCAL) { let _ = s.browse.open.remove(LOCAL) } else { s.browse.open.insert(LOCAL.clone()) }
+            s.browse_rev += 1
+        }
+        .WaveMode(mode) => {
+            if mode == 1 {
+                if !s.ym_enabled || s.ym_user.is_empty() {
+                    s.say("Включите Яндекс Музыку и войдите в Настройках", .Grave, mut cmds)
+                    return
+                }
+                s.wave_mode = 1
+                s.wishes.push(.YmWave)
+                s.say("Загружаю Мою волну…", .Plain, mut cmds)
+            } else {
+                s.wave_mode = 0
+                if s.lib.list(WAVE) is .Some(wl) && wl.rows.any({ r => s.lib.songs.get(r.song).uri.starts_with("ym:") }) {
+                    s.lib.fresh(List { uri: WAVE, name: "Волна", about: "Временный плейлист по ссылке", cover: WAVE, rows: [], total: 0, can_edit: false })
+                    s.lib.rev += 1
+                }
+                s.say("Режим волны: по ссылке", .Plain, mut cmds)
+            }
+        }
         .AddSongs { list, songs: which } => s.add_to(list, which, mut cmds)
         .PlaySong(n) => {
             s.queue.start("", "", [n], .Some(0))
@@ -472,23 +559,17 @@ priv fn State.show(mut s: State, move p: Place) {
     // The folders are looked through again each time their page is opened.
     if p is .List(u) {
         if u.is_empty() { return }
-        else if u.starts_with(LIKED_BY) {}
-        else if u == LOCAL { s.asks.push(.Folders(s.folders.clone())) }
-        else if u.starts_with("local:album:") || u.starts_with("local:artist:") {
-            if s.lib.list(u) is .None {
-                if s.lib.list(LOCAL) is .Some(_) { s.index_local() } else { s.asks.push(.Folders(s.folders.clone())) }
-            }
+        else if u.starts_with(LIKED_BY) || u == WAVE || u == YM_LIKED || u == "ym:chart" {}
+        else if u.starts_with(YM_PL) {
+            if s.lib.list(u) is .None { s.wishes.push(.YmPlaylist(u.replace(YM_PL, ""))) }
         }
+        else if u == LOCAL { s.asks.push(.Folders(s.folders.clone())) }
         else { s.asks.push(.List(u.clone())) }
     }
     if p is .Shelf { of, name } {
         // An artist's page has only the first of them.
         let some = if s.lib.list(of) is .Some(l) { l.shelves.any({ x => x.name == name && x.cards.len() >= ON_PAGE }) } else { false }
-        if s.lib.list(of) is .None {
-            if of.starts_with("local:artist:") || of.starts_with("local:album:") {
-                if s.lib.list(LOCAL) is .Some(_) { s.index_local() } else { s.asks.push(.Folders(s.folders.clone())) }
-            } else { s.asks.push(.List(of.clone())) }
-        } else if some && (of.starts_with("spotify:artist:") || of.starts_with("local:artist:")) { s.asks.push(.Shelf { of: of.clone(), name: name.clone() }) }
+        if s.lib.list(of) is .None { s.asks.push(.List(of.clone())) } else if some && (of.starts_with("spotify:artist:") || of.starts_with("local:artist:")) { s.asks.push(.Shelf { of: of.clone(), name: name.clone() }) }
     }
     s.early = if p is .List(u) && s.lib.list(u) is .None { s.known_of(u) } else { .None }
     if p is .List(u) {
@@ -618,7 +699,19 @@ priv fn State.start(mut s: State, e: Entry, mut cmds: ui.Cmds<Msg>) {
     s.ready = .None
     s.took_ms = 0
     s.play = Play { song: .Some(e.song), on: true, loading: true }
-    s.orders.push(.Play { ticket: s.playing, uri, from_ms: 0, paused: false })
+    if uri.starts_with("yt:") {
+        s.orders.push(.Stop)
+        let url = uri.replace("yt:", "")
+        s.wishes.push(.YouTube { url, dir: "", save: false })
+        s.say("Загружаю трек…", .Plain, mut cmds)
+    } else if uri.starts_with("ym:") {
+        s.orders.push(.Stop)
+        let id = uri.replace("ym:", "")
+        s.wishes.push(.YmFetch(id))
+        s.say("Загружаю трек из Яндекс Музыки…", .Plain, mut cmds)
+    } else {
+        s.orders.push(.Play { ticket: s.playing, uri, from_ms: 0, paused: false })
+    }
     s.want_words()
     s.prepare()
 }
@@ -669,9 +762,14 @@ pub fn State.prepare(mut s: State) {
     }
     let same = if s.ready is .Some((_, key)) { key == e.key } else { false }
     if same && !(s.queue.repeat is .One) { return }
+    let uri = s.lib.songs.get(e.song).uri.clone()
+    if uri.starts_with("yt:") || uri.starts_with("ym:") {
+        if s.ready is .Some(_) { s.orders.push(.NoNext) }
+        s.ready = .None
+        return
+    }
     s.ticket += 1
     s.ready = .Some((s.ticket, e.key))
-    let uri = s.lib.songs.get(e.song).uri.clone()
     s.orders.push(.Ready { ticket: s.ticket, uri })
 }
 
@@ -766,7 +864,11 @@ priv fn State.play_list(mut s: State, uri: str, at: Option<u64>, mixed: bool, mu
     }
     if songs.is_empty() {
         s.when_here = .Some((uri.clone(), mixed))
-        s.asks.push(.List(uri.clone()))
+        if uri.starts_with(YM_PL) {
+            s.wishes.push(.YmPlaylist(uri.replace(YM_PL, "")))
+        } else if uri != "ym:chart" && uri != YM_LIKED && uri != WAVE {
+            s.asks.push(.List(uri.clone()))
+        }
         return
     }
     s.when_here = .None
@@ -905,7 +1007,13 @@ priv fn State.let_go(mut s: State, x: f32, y: f32, mut cmds: ui.Cmds<Msg>) {
 priv fn State.drop(mut s: State, d: Drag, mut cmds: ui.Cmds<Msg>) {
     match s.target(d) {
         .Nowhere => {}
-        .Shelf { put, .. } => s.change(.Arrange { what: d.list.clone(), put }, "Moved ${d.label}", mut cmds)
+        .Shelf { put, .. } => {
+            if !(s.browse.by is .Custom) {
+                s.browse.by = .Custom
+                s.browse_rev += 1
+            }
+            s.change(.Arrange { what: d.list.clone(), put }, "Перемещено: ${d.label}", mut cmds)
+        }
         .List(uri) => s.add_to(uri, d.songs, mut cmds)
         .Before { list, mark, .. } => {
             if d.from == list {
@@ -1020,7 +1128,7 @@ priv fn State.right_click(mut s: State, move on: Spot, x: f32, y: f32) {
             }
             if !(sort is .Artist) && !mine { items.push(Choice { label: "Радио", symbol: "dot.radiowaves.left.and.right", act: .Radio }) }
             if d.list.starts_with("spotify:") { items.push(Choice { label: "Копировать ссылку", symbol: "link", act: .CopyLink }) }
-            if mine { items.push(Choice { label: "Удалить", symbol: "trash", act: .DeleteList, line: true, grave: true }) }
+            if mine && d.list != WAVE { items.push(Choice { label: "Удалить", symbol: "trash", act: .DeleteList, line: true, grave: true }) }
         }
     } else if !d.songs.is_empty() {
         let one = s.lib.songs.get(d.songs[0])
@@ -1228,6 +1336,16 @@ pub fn State.change(mut s: State, move e: Edit, said: str, mut cmds: ui.Cmds<Msg
     let uris: Vec<str> = []
     if e is .Add { rows, .. } { for r in rows { uris.push(s.lib.songs.get(r.song).uri.clone()) } }
     if e is .Drop { songs: gone, .. } { for n in gone { uris.push(s.lib.songs.get(n).uri.clone()) } }
+    if e is .Leave { list } && list.starts_with("ym:") {
+        if !s.ym_hidden.contains(list) { s.ym_hidden.push(list.clone()) }
+    }
+    if e is .Pin { what, on } && what.starts_with("ym:") {
+        if !on {
+            if !s.ym_unpinned.contains(what) { s.ym_unpinned.push(what.clone()) }
+        } else {
+            s.ym_unpinned.retain { u => u != what }
+        }
+    }
     s.lib.edit(t, e)
     s.undos.push(Done { ticket: t, label: said.clone(), back })
     if s.undos.len() > 100 { s.undos.drop_front(1) }
@@ -1358,6 +1476,23 @@ priv fn State.dialog_ok(mut s: State, mut cmds: ui.Cmds<Msg>) {
         .Delete { list, name } => {
             if s.place.key() == list { s.go(.Home) }
             s.change(.Leave { list }, "Deleted $name", mut cmds)
+        }
+        .YouTube { url, save } => {
+            let link = url.trim()
+            if link.is_empty() { return }
+            let dir = if save && !s.folders.is_empty() { s.folders[0].clone() } else { "" }
+            s.wishes.push(.YouTube { url: link, dir, save })
+            s.say(if save { "Скачиваю аудио…" } else { "Подключаю поток…" }, .Plain, mut cmds)
+        }
+        .YtDlpMissing { .. } => {
+            s.wishes.push(.YtDlpInstall)
+            s.say("Скачиваю yt-dlp…", .Plain, mut cmds)
+        }
+        .YmToken { text } => {
+            let tok = text.trim()
+            if tok.is_empty() { return }
+            s.wishes.push(.YmSetToken(tok))
+            s.say("Подключаю Яндекс Музыку…", .Plain, mut cmds)
         }
         .Keys | .Credits => {}
     }

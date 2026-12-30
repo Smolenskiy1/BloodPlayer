@@ -1,0 +1,165 @@
+namespace vorbis
+
+/// What the first header says.
+@derive(Copy)
+priv struct Ident {
+    info: Info
+    /// Half the short and the long block, which is how many spectrum lines each has.
+    halves: [u64; 2]
+}
+
+@derive(Copy)
+priv struct Couple {
+    louder: u64
+    angle: u64
+}
+
+priv struct Mapping {
+    coupling: Vec<Couple>
+    /// For each channel, its group; for each group, its channels, floor and residue.
+    groups: Vec<u64>
+    members: Vec<Vec<u64>>
+    floors: Vec<u64>
+    residues: Vec<u64>
+}
+
+@derive(Copy)
+priv struct Mode {
+    long: u64
+    mapping: u64
+}
+
+/// Everything the packets of a stream need.
+priv struct Setup {
+    channels: u64
+    halves: [u64; 2]
+    books: Vec<Book>
+    floors: Vec<Floor>
+    residues: Vec<Residue>
+    mappings: Vec<Mapping>
+    modes: Vec<Mode>
+    mode_bits: u64
+    windows: [Vec<f32>; 2]
+    turns: [Mdct; 2]
+}
+
+priv fn is_header(packet: [u8], kind: u8) -> bool {
+    packet.len() >= 7 && packet[0] == kind && packet[1..7].eq(b"vorbis")
+}
+
+/// `packet` is the whole first packet, 30 bytes.
+priv fn read_ident(packet: [u8]) -> Ident fails { Error } {
+    if packet.len() < 30 || !is_header(packet, 1) { fail .BadIdent }
+    if std.bytes.load_u32_le(packet, 7) != 0 { fail .BadIdent }
+    let channels = packet[11].to_u64()
+    let rate = std.bytes.load_u32_le(packet, 12)
+    let bitrate = std.bytes.load_i32_le(packet, 20)
+    let short = (packet[28] & 15).to_u64()
+    let long = (packet[28] >> 4).to_u64()
+    if channels == 0 || rate == 0 || short < 6 || long > 13 || short > long || (packet[29] & 1) == 0 {
+        fail .BadIdent
+    }
+    Ident {
+        info: Info { rate, channels, bitrate: std.num.max(bitrate, 0).to_u32() },
+        halves: [1u64 << (short - 1), 1u64 << (long - 1)],
+    }
+}
+
+/// The comments as text, in the file's order. Broken ones are left out: they never stop a song.
+priv fn read_comments(packet: [u8]) -> Vec<str> {
+    let out: Vec<str> = []
+    let r = std.bytes.Reader.new(packet[7..packet.len()])
+    let vendor = r.u32_le() ?? 0
+    let _ = r.skip(vendor.to_u64())
+    let count = r.u32_le() ?? 0
+    for _ in 0..count {
+        let .Some(len) = r.u32_le() else { break }
+        let .Some(text) = r.take(len.to_u64()) else { break }
+        out.push(std.text.from_utf8_lossy(text))
+    }
+    out
+}
+
+/// `data[from..to]` is the third packet.
+priv fn read_setup(ident: Ident, data: [u8], from: u64, to: u64) -> Setup fails { Error } {
+    let channels = ident.info.channels
+    let halves = ident.halves
+    let b = bits_of(from + 7, to)
+    let budget = Budget {}
+    let books: Vec<Book> = []
+    for _ in 0..take_index(mut b, data, 8) + 1 { books.push(read_book(mut b, data, mut budget)?) }
+    for _ in 0..take_index(mut b, data, 6) + 1 {
+        if take(mut b, data, 16) != 0 { fail .BadSetup }
+    }
+    let floors: Vec<Floor> = []
+    for _ in 0..take_index(mut b, data, 6) + 1 { floors.push(read_floor(mut b, data, books, halves)?) }
+    let residues: Vec<Residue> = []
+    for _ in 0..take_index(mut b, data, 6) + 1 { residues.push(read_residue(mut b, data, books)?) }
+    let mappings: Vec<Mapping> = []
+    for _ in 0..take_index(mut b, data, 6) + 1 {
+        mappings.push(read_mapping(mut b, data, channels, floors.len(), residues.len())?)
+    }
+    let modes: Vec<Mode> = []
+    for _ in 0..take_index(mut b, data, 6) + 1 {
+        let long = take_index(mut b, data, 1)
+        let kinds = take(mut b, data, 32)
+        let mapping = take_index(mut b, data, 8)
+        if kinds != 0 || mapping >= mappings.len() { fail .BadSetup }
+        modes.push(Mode { long, mapping })
+    }
+    if !take_flag(mut b, data) || is_over(b) { fail .BadSetup }
+    let mode_bits = ilog(modes.len() - 1)
+    let windows: [Vec<f32>; 2] = [window(halves[0]), window(halves[1])]
+    let turns: [Mdct; 2] = [new_mdct(halves[0]), new_mdct(halves[1])]
+    Setup { channels, halves, books, floors, residues, mappings, modes, mode_bits, windows, turns }
+}
+
+priv fn read_mapping(mut b: Bits, data: [u8], channels: u64, floors: u64, residues: u64) -> Mapping
+    fails { Error } {
+    if take(mut b, data, 16) != 0 { fail .BadSetup }
+    let groups: u64 = 1
+    if take_flag(mut b, data) { groups = take_index(mut b, data, 4) + 1 }
+    let coupling: Vec<Couple> = []
+    if take_flag(mut b, data) {
+        let width = ilog(channels - 1)
+        for _ in 0..take_index(mut b, data, 8) + 1 {
+            let louder = take_index(mut b, data, width)
+            let angle = take_index(mut b, data, width)
+            if louder == angle || louder >= channels || angle >= channels { fail .BadSetup }
+            coupling.push(Couple { louder, angle })
+        }
+    }
+    if take(mut b, data, 2) != 0 { fail .BadSetup }
+    let of: Vec<u64> = []
+    let members: Vec<Vec<u64>> = []
+    for _ in 0..groups { members.push([]) }
+    for c in 0..channels {
+        let group: u64 = 0
+        if groups > 1 { group = take_index(mut b, data, 4) }
+        if group >= groups { fail .BadSetup }
+        of.push(group)
+        members[group].push(c)
+    }
+    let floor_of: Vec<u64> = []
+    let residue_of: Vec<u64> = []
+    for _ in 0..groups {
+        take(mut b, data, 8)
+        let floor = take_index(mut b, data, 8)
+        let residue = take_index(mut b, data, 8)
+        if floor >= floors || residue >= residues { fail .BadSetup }
+        floor_of.push(floor)
+        residue_of.push(residue)
+    }
+    if is_over(b) { fail .BadSetup }
+    Mapping { coupling, groups: of, members, floors: floor_of, residues: residue_of }
+}
+
+/// The rising half of the window two blocks of `half` lines share.
+priv fn window(half: u64) -> Vec<f32> {
+    let out: Vec<f32> = Vec.with_capacity(half)
+    for i in 0..half {
+        let s = std.f64.sin((i.to_f64() + 0.5) / half.to_f64() * std.f64.PI * 0.5)
+        out.push(std.f64.sin(std.f64.PI * 0.5 * s * s).to_f32())
+    }
+    out
+}

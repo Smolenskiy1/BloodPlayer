@@ -302,12 +302,14 @@ pub fn play_on(
                             turn += 1
                             ring.with { mut r => r.end = 0; r.turn = turn }
 
-                            if !uri.starts_with("file:") {
-                                let _ = told.try_send(.Failed { ticket, why: "Поддерживаются только локальные аудиофайлы.", passing: false, refused: .No })
+                            let is_local = uri.starts_with("file:")
+                            let is_http = uri.starts_with("http://") || uri.starts_with("https://")
+                            if !is_local && !is_http {
+                                let _ = told.try_send(.Failed { ticket, why: "Поддерживаются локальные файлы и прямые аудиопотоки.", passing: false, refused: .No })
                                 wake()
                                 playing = false
                             } else {
-                                let path = uri.replace("file:", "")
+                                let path = if is_local { uri.replace("file:", "") } else { uri.clone() }
                                 match try { Source.open(path)? } {
                                     .Ok(src) => {
                                         let from_frame = (from_ms / 1000) * RATE + (from_ms % 1000) * RATE / 1000

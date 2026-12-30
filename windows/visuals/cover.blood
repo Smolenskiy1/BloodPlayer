@@ -1,0 +1,71 @@
+namespace visuals
+
+// Colours from an album cover, for visuals that ask for them: `@color default(var(--cover-1, #ff8800))`.
+
+@derive(Copy)
+priv struct Pool { priv n: f32 = 0.0, priv r: f32 = 0.0, priv g: f32 = 0.0, priv b: f32 = 0.0 }
+
+priv fn hex(r: f32, g: f32, b: f32) -> str {
+    let digits: str = "0123456789abcdef"
+    let out: str = "#"
+    for v in [r, g, b] {
+        let x = std.f32.round(std.f32.clamp(v, 0.0, 1.0) * 255.0).to_u64()
+        out.push(digits[x / 16..x / 16 + 1])
+        out.push(digits[x % 16..x % 16 + 1])
+    }
+    out
+}
+
+/// `--cover-1`, `-2` and `-3`: its strongest colours, bright enough to glow; `--cover-dark`: the shade behind them.
+/// `pixels` are rows of red, green, blue, alpha.
+pub fn cover_tokens(pixels: [u8]) -> Vec<shader.Setting> {
+    let pools: Vec<Pool> = Vec.filled(512, Pool {})
+    let n = pixels.len() / 4
+    if n == 0 { return [] }
+    let step = std.num.max(n / 20000, 1)
+    let i: u64 = 0
+    while i < n {
+        let (r, g, b) = (pixels[i * 4], pixels[i * 4 + 1], pixels[i * 4 + 2])
+        let k = (r / 32).to_u64() * 64 + (g / 32).to_u64() * 8 + (b / 32).to_u64()
+        pools[k].n += 1.0
+        pools[k].r += r.to_f32() / 255.0
+        pools[k].g += g.to_f32() / 255.0
+        pools[k].b += b.to_f32() / 255.0
+        i += step
+    }
+    let total: f32 = 0.0
+    let dark = Pool {}
+    let most: f32 = 0.0
+    for p in pools {
+        total += p.n
+        if p.n > 0.0 && (p.r + p.g + p.b) / p.n < 1.1 && p.n > most {
+            most = p.n
+            dark = p
+        }
+    }
+    let out: Vec<shader.Setting> = []
+    let picked: Vec<Pool> = []
+    for at in 1u64..=3 {
+        let best: f32 = -1.0
+        let win = Pool {}
+        for p in pools {
+            if p.n < total * 0.002 { continue }
+            let (r, g, b) = (p.r / p.n, p.g / p.n, p.b / p.n)
+            let top = std.f32.max(r, std.f32.max(g, b))
+            let low = std.f32.min(r, std.f32.min(g, b))
+            let score = std.f32.pow(p.n / total, 0.35) * (0.08 + (top - low)) * std.f32.min(top + 0.2, 1.0)
+            for q in picked { score *= std.f32.min(((q.r - r).abs() + (q.g - g).abs() + (q.b - b).abs()) * 1.6, 1.0) }
+            if score > best {
+                best = score
+                win = Pool { n: 1.0, r, g, b }
+            }
+        }
+        picked.push(win)
+        let lift = 0.92 / std.f32.max(std.f32.max(win.r, std.f32.max(win.g, win.b)), 0.25)
+        let k = std.f32.max(lift, 1.0)
+        out.push(shader.Setting { name: "--cover-$at", value: hex(win.r * k, win.g * k, win.b * k) })
+    }
+    let m = std.f32.max(dark.n, 1.0)
+    out.push(shader.Setting { name: "--cover-dark", value: hex(dark.r / m * 0.4, dark.g / m * 0.4, dark.b / m * 0.4) })
+    out
+}

@@ -74,6 +74,11 @@ pub fn pic_of(move img: image.Image, w: Want) -> Pic fails { NoPicture } {
 pub fn picture_bytes(_dir: str, url: str) -> Vec<u8> needs { std.sys.Fs } fails { NoPicture } {
     if url.starts_with("file:") {
         let path = url.replace("file:", "")
+        let lower = path.lower()
+        if lower.ends_with(".jpg") || lower.ends_with(".jpeg") || lower.ends_with(".png") || lower.ends_with(".webp") {
+            if (try std.sys.Fs.read(path)).ok() is .Some(bs) && !bs.is_empty() { return bs }
+            fail NoPicture {}
+        }
         let t = try { sound.read_tags(path)? } catch { _ => fail NoPicture {} }
         if t.cover is .Some(c) { return c.bytes.clone() }
         // Fallback: check folder cover art (cover.jpg / cover.png / folder.jpg)

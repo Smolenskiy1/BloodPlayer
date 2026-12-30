@@ -17,7 +17,7 @@ pub fn draw(mut v: ui.View<Msg>, look: Look, s: State) {
                         v.end_memo(move g)
                     }
                     // While it rolls the page is replayed row by row, inside.
-                    if s.right_alone() {} else if !again || s.rolling || s.open_list() is .None && (s.place is .List(_)) { draw_main(mut v, look, s) } else if v.begin_memo("main", stamp([all, 2, bits(s.off())])) is .Some(g) {
+                    if s.right_alone() {} else if !again || s.rolling || s.open_list() is .None && (s.place is .List(_)) { draw_main(mut v, look, s) } else if v.begin_memo("main", stamp([all, 2, bits(s.off()), s.shelf_rev])) is .Some(g) {
                         draw_main(mut v, look, s)
                         v.end_memo(move g)
                     }
@@ -82,8 +82,10 @@ fn keys(mut v: ui.View<Msg>, s: State) {
     if !(s.palette is .Some(_)) && !(s.adder is .Some(_)) && (s.dialog is .None | .Some(.Keys)) {
         v.key(ch('?'), ui.Mods { shift: true }, .AllKeys)
         v.key(ch('/'), ui.Mods { shift: true }, .AllKeys)
+        v.key(ukey(0x002C), ui.Mods { shift: true }, .AllKeys) // Russian Shift+. = ,
         v.key(ch('?'), none, .AllKeys)
         v.key(ch('/'), cmd, .AllKeys)
+        v.key(ukey(0x002E), cmd, .AllKeys) // Russian '.' key at '/'
     }
     if s.palette is .Some(_) || s.dialog is .Some(_) || s.adder is .Some(_) { return }
     v.key(.Space, none, .Toggle)
@@ -109,7 +111,7 @@ fn keys(mut v: ui.View<Msg>, s: State) {
         return
     }
     bind_key(mut v, 'f', 0x0430, cmd, .FilterOpen)
-    v.key(ch('/'), none, .Go(.Search))
+    bind_key(mut v, '/', 0x002E, none, .Go(.Search))
     bind_key(mut v, 'l', 0x0434, cmd, .Go(.Search))
     bind_key(mut v, 'n', 0x0442, cmd, .NewList)
     v.key(ch(','), cmd, .Go(.Settings))

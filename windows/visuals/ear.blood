@@ -1,0 +1,470 @@
+namespace visuals
+
+// The ear: stereo samples at 44,100 Hz to signals for pictures. It gets used to how loud a song is, so quiet and loud
+// ones move the same, but silence stays still.
+
+/// Bands of the spectrum, low to high.
+pub const BANDS: u64 = 128
+/// Points of the waveform.
+pub const POINTS: u64 = 256
+/// Bands of one row of the past, and rows (`PAST_LOOKS` looks apart).
+pub const PAST_BANDS: u64 = 64
+pub const PAST_ROWS: u64 = 128
+pub const PAST_LOOKS: u64 = 2
+priv const WINDOW: u64 = 2048
+priv const RATE: f32 = 44100.0
+
+/// Everything the ear says about this moment. All go from 0 to 1 unless said otherwise.
+pub struct Signals {
+    /// Quick: up at once, down in a tenth of a second.
+    pub bass: f32 = 0.0
+    pub mid: f32 = 0.0
+    pub high: f32 = 0.0
+    /// The same, smoothed over about half a second.
+    pub bass_slow: f32 = 0.0
+    pub mid_slow: f32 = 0.0
+    pub high_slow: f32 = 0.0
+    /// Against the loudest of the last half minute.
+    pub loudness: f32 = 0.0
+    /// 1 when a sound starts, then falling.
+    pub onset: f32 = 0.0
+    /// 1 on the beat, then falling until the next. Without a clear beat it follows the onsets.
+    pub beat: f32 = 0.0
+    /// 0 on the beat, almost 1 before the next.
+    pub phase: f32 = 0.0
+    /// Beats so far, running smoothly: 12.5 is halfway from beat 12 to 13. Never goes back.
+    pub beats: f32 = 0.0
+    /// Beats per minute, 0 while unknown.
+    pub tempo: f32 = 0.0
+    /// How clear the beat is.
+    pub sure: f32 = 0.0
+    /// Grows while a song builds up.
+    pub build: f32 = 0.0
+    /// 1 when the bass comes back after a build-up, then falling for about three seconds.
+    pub drop: f32 = 0.0
+    /// 1 at a kick, a snare or clap, a hat; then falling to a third every half second, exactly: the seconds since are
+    /// `-0.5 * log(sound.kick)`.
+    pub kick: f32 = 0.0
+    pub snare: f32 = 0.0
+    pub hat: f32 = 0.0
+    /// How many there were.
+    pub kicks: f32 = 0.0
+    pub snares: f32 = 0.0
+    pub hats: f32 = 0.0
+    /// How much drums are playing: 0 none for some seconds, 1 a groove, up to 2 when four kicks and snares come in a second.
+    pub drums: f32 = 0.0
+    /// The parts of the song so far: verse, chorus, a riff, a solo, a drop.
+    pub part: f32 = 0.0
+    /// 1 when a new part begins, then falling for about five seconds.
+    pub turn: f32 = 0.0
+    /// How hard the last turn was: 0 one part flowed into the next, 1 a drop.
+    pub force: f32 = 0.0
+    /// How far left and right differ.
+    pub width: f32 = 0.0
+    /// Seconds that run faster when the music is louder: move things by this.
+    pub flow: f32 = 0.0
+    /// Fades to 0 in silence.
+    pub alive: f32 = 0.0
+    /// Seconds of sound heard, from 0 to 600 and round again: what `past` answers for a moment stays the same while this runs.
+    pub clock: f32 = 0.0
+    /// How long the last picture took to come, against a sixtieth of a second: whoever draws sets it. What changes a
+    /// little from the last picture multiplies its change by this, and runs the same at 60 and 120 pictures a second.
+    pub pace: f32 = 1.0
+}
+
+/// The names a visual reads as `sound.NAME`, in the order of `Signals.values`.
+pub const SIGNALS: [str; 30] = [
+    "bass", "mid", "high", "bass_slow", "mid_slow", "high_slow", "loudness", "onset", "beat", "phase", "beats", "tempo",
+    "sure", "build", "drop", "kick", "snare", "hat", "kicks", "snares", "hats", "drums", "part",
+    "turn", "force", "width", "flow", "alive", "clock", "pace",
+]
+
+pub fn Signals.values(s: Signals) -> [f32; 30] {
+    [
+        s.bass, s.mid, s.high, s.bass_slow, s.mid_slow, s.high_slow, s.loudness, s.onset, s.beat, s.phase, s.beats, s.tempo,
+        s.sure, s.build, s.drop, s.kick, s.snare, s.hat, s.kicks, s.snares, s.hats, s.drums, s.part, s.turn, s.force, s.width, s.flow, s.alive, s.clock, s.pace,
+    ]
+}
+
+/// One band of sound and how loud it has been.
+@derive(Copy)
+priv struct Band {
+    priv from: u64
+    priv to: u64
+    priv now: f32 = 0.0
+    priv top: f32 = 0.0
+    priv quick: f32 = 0.0
+    priv slow: f32 = 0.0
+}
+
+pub struct Ear {
+    priv fft: Fft
+    priv shape: Vec<f32>
+    priv left: Vec<f32>
+    priv right: Vec<f32>
+    /// Frames heard, and frames since the last look.
+    priv heard: u64
+    priv waiting: u64
+    priv re: Vec<f32>
+    priv im: Vec<f32>
+    priv power: Vec<f32>
+    priv bands: Vec<Band>
+    priv spectrum: Vec<f32>
+    priv spectrum_top: f32
+    priv wave: Vec<f32>
+    priv wave_top: f32
+    priv past: Vec<f32>
+    priv looks: u64
+    priv news: Vec<f32>
+    priv news_top: f32
+    priv news_mean: f32
+    priv news_was: f32
+    /// The whole sound and its low end in the last look.
+    priv amp: f32
+    priv deep: f32
+    priv beat: Beat
+    priv drums: Drums
+    /// The signals a look ago: what is smooth is read between the two.
+    priv before: Signals
+    priv drop: Drop
+    priv parts: Parts
+    priv loud_top: f32
+    priv now: Signals
+    priv flow: f64
+    priv flow_was: f64
+}
+
+/// Bands the newness is counted in.
+priv const NEWS: u64 = 36
+
+pub fn Ear.new() -> Ear {
+    // It leans to the newest samples, so what is seen is what was just heard.
+    let shape: Vec<f32> = []
+    let up = WINDOW * 3 / 4
+    for i in 0..WINDOW {
+        let x: f64 = if i < up { i.to_f64() / up.to_f64() * 0.5 } else { 0.5 + (i - up).to_f64() / (WINDOW - up).to_f64() * 0.5 }
+        shape.push((0.5 - 0.5 * std.f64.cos(6.283185307179586 * x)).to_f32())
+    }
+    Ear {
+        fft: Fft.new(WINDOW), shape, left: Vec.filled(WINDOW, 0.0), right: Vec.filled(WINDOW, 0.0), heard: 0, waiting: 0,
+        re: Vec.filled(WINDOW, 0.0), im: Vec.filled(WINDOW, 0.0), power: Vec.filled(WINDOW / 2, 0.0),
+        bands: [Band { from: bin(30.0), to: bin(150.0) }, Band { from: bin(250.0), to: bin(2400.0) }, Band { from: bin(2800.0), to: bin(14000.0) }],
+        spectrum: Vec.filled(BANDS, 0.0), spectrum_top: -200.0, wave: Vec.filled(POINTS * 2, 0.0), wave_top: 0.0,
+        past: Vec.filled(PAST_BANDS * PAST_ROWS, 0.0), looks: 0,
+        news: Vec.filled(NEWS, 0.0), news_top: 0.0, news_mean: 0.0, news_was: 0.0, amp: 0.0, deep: 0.0,
+        beat: Beat.new(), drums: Drums.new(), before: Signals {}, drop: Drop.new(), parts: Parts.new(), loud_top: 0.0, now: Signals {}, flow: 0.0, flow_was: 0.0,
+    }
+}
+
+priv fn bin(hz: f32) -> u64 { std.f32.round(hz * WINDOW.to_f32() / RATE).to_u64() }
+
+/// Takes interleaved stereo samples, any number of them; an odd last one is left out.
+pub fn Ear.hear(mut ear: Ear, samples: [f32]) {
+    for i in 0..samples.len() / 2 {
+        let at = ear.heard % WINDOW
+        let l = samples[i * 2]
+        let r = samples[i * 2 + 1]
+        ear.left[at] = if l.is_finite() { std.f32.clamp(l, -8.0, 8.0) } else { 0.0 }
+        ear.right[at] = if r.is_finite() { std.f32.clamp(r, -8.0, 8.0) } else { 0.0 }
+        ear.heard += 1
+        ear.waiting += 1
+        ear.drums.hear((ear.left[at] + ear.right[at]) * 0.5, ear.loud_top, ear.heard)
+        if ear.waiting == HOP {
+            ear.waiting = 0
+            ear.look()
+        }
+    }
+}
+
+/// Another song, or another place in it: forget the beat, keep nothing.
+pub fn Ear.forget(mut ear: Ear) {
+    let flow = ear.flow
+    ear = Ear.new()
+    ear.flow = flow
+    ear.flow_was = flow
+}
+
+/// How far a follower goes in one look to get there in about `seconds`.
+priv fn pace(seconds: f32) -> f32 { 1.0 - std.f32.exp(-1.0 / (seconds * LOOKS)) }
+
+priv fn Ear.look(mut ear: Ear) {
+    // Left and right share one transform.
+    let side: f32 = 0.0
+    let middle: f32 = 0.0
+    let peak: f32 = 0.0
+    for i in 0..WINDOW {
+        let at = (ear.heard + i) % WINDOW
+        let l = ear.left[at]
+        let r = ear.right[at]
+        ear.re[i] = l * ear.shape[i]
+        ear.im[i] = r * ear.shape[i]
+        if i >= WINDOW / 2 {
+            side += (l - r) * (l - r)
+            middle += (l + r) * (l + r)
+            peak = std.f32.max(peak, std.f32.max(l.abs(), r.abs()))
+        }
+    }
+    ear.fft.run(mut ear.re, mut ear.im)
+    let scale: f32 = 1.0 / (WINDOW.to_f32() * WINDOW.to_f32() * 0.0625 * 2.0)
+    for k in 1..WINDOW / 2 {
+        let a = ear.re[k]
+        let b = ear.im[k]
+        let c = ear.re[WINDOW - k]
+        let d = ear.im[WINDOW - k]
+        ear.power[k] = (a * a + b * b + c * c + d * d) * 0.5 * scale
+    }
+    ear.before = ear.now.clone()
+    let s = ear.now.clone()
+
+    // Loudness, against the loudest lately. Under -66 dB is silence.
+    let all: f32 = 0.0
+    for k in 1..WINDOW / 2 { all += ear.power[k] }
+    let amp = all.sqrt()
+    let faint: f32 = 0.0005
+    ear.loud_top = std.f32.max(std.f32.max(amp, ear.loud_top * (1.0 - pace(25.0))), 0.002)
+    let loud = std.f32.clamp(1.0 + std.f32.log10(std.f32.max(amp / ear.loud_top, 0.0001)) * 20.0 / 34.0, 0.0, 1.0)
+    let sounding = std.f32.smoothstep(faint, faint * 4.0, amp)
+    let goal = loud * sounding
+    s.loudness += (goal - s.loudness) * if goal > s.loudness { pace(0.06) } else { pace(0.35) }
+    s.alive += (sounding - s.alive) * if sounding > s.alive { pace(0.15) } else { pace(0.9) }
+
+    // Bass, mid, high.
+    let slow = pace(0.45)
+    for i in 0..3u64 {
+        let e: f32 = 0.0
+        for k in ear.bands[i].from..=ear.bands[i].to { e += ear.power[k] }
+        let a = e.sqrt()
+        ear.bands[i].now = a
+        // A band which is hardly there is not blown up to full.
+        let least = std.f32.max(ear.loud_top * if i == 0 { 0.16 } else if i == 1 { 0.1 } else { 0.025 }, faint * 0.5)
+        ear.bands[i].top = std.f32.max(std.f32.max(a, ear.bands[i].top * (1.0 - pace(18.0))), least)
+        let v = std.f32.pow(std.f32.clamp(a / ear.bands[i].top, 0.0, 1.0), 0.8) * sounding
+        let q = ear.bands[i].quick
+        ear.bands[i].quick = if v > q { q + (v - q) * 0.8 } else { q + (v - q) * pace(0.09) }
+        ear.bands[i].slow += (v - ear.bands[i].slow) * slow
+    }
+    s.bass = ear.bands[0].quick
+    s.mid = ear.bands[1].quick
+    s.high = ear.bands[2].quick
+    s.bass_slow = ear.bands[0].slow
+    s.mid_slow = ear.bands[1].slow
+    s.high_slow = ear.bands[2].slow
+
+    let total = side + middle
+    let wide = if total > 0.0000001 { std.f32.clamp(2.0 * side / total, 0.0, 1.0).sqrt() } else { 0.0 }
+    s.width += (wide - s.width) * pace(0.25)
+
+    ear.draw_spectrum(sounding)
+    ear.draw_wave(peak, sounding)
+    if ear.looks % PAST_LOOKS == 0 {
+        let row = (ear.looks / PAST_LOOKS) % PAST_ROWS
+        for i in 0..PAST_BANDS {
+            ear.past[row * PAST_BANDS + i] = (ear.spectrum[i * 2] + ear.spectrum[i * 2 + 1]) * 0.5
+        }
+    }
+    ear.looks += 1
+
+    let fresh = ear.newness() * sounding
+    ear.beat.step(fresh)
+    // A sound starts: more is new than before, than usual, and than a tenth of the most.
+    ear.news_mean += (fresh - ear.news_mean) * pace(0.35)
+    let starts = fresh > ear.news_was && fresh > ear.news_mean * 1.7 + 0.06
+    s.onset *= 1.0 - pace(0.13)
+    if starts { s.onset = std.f32.max(s.onset, std.f32.clamp(fresh * 1.3, 0.0, 1.0)) }
+    ear.news_was = fresh
+
+    // The drop listens lower than the bass: chords reach down to 100 Hz, but only a kick and a sub are under it.
+    let deep: f32 = 0.0
+    for k in 1..=bin(95.0) { deep += ear.power[k] }
+    ear.amp = amp
+    ear.deep = deep.sqrt()
+    ear.drop.step(deep.sqrt(), ear.bands[1].now + ear.bands[2].now * 2.5, amp, ear.news_mean, sounding, ear.beat.clear())
+    s.build = ear.drop.build
+    s.drop = ear.drop.shown
+
+    let shape: [f32; 16] = [0.0; 16]
+    for i in 0u64..16 { shape[i] = 10.0 * std.f32.log10(ear.sum_between(edge(i.to_f32(), 16), edge(i.to_f32() + 1.0, 16)) + 1.0e-9) }
+    ear.parts.step(shape, 20.0 * std.f32.log10(std.f32.max(amp, 0.0003)), ear.drop.landed, sounding)
+    s.part = ear.parts.part
+    s.turn = ear.parts.turn
+    s.force = ear.parts.force
+
+    ear.flow_was = ear.flow
+    ear.flow += ((0.2 + 1.3 * s.loudness * s.loudness * s.alive) / LOOKS).to_f64()
+    s.sure = ear.beat.clear()
+    let many = std.f32.smoothstep(0.5, 1.5, ear.drums.many)
+    s.drums += (many - s.drums) * pace(0.08)
+    ear.now = s
+}
+
+/// The edge of band `i` of `n`, in bins: 36 Hz to 15 kHz, each a little higher than the last.
+priv fn edge(i: f32, n: u64) -> f32 {
+    36.0 * std.f32.exp2(i / n.to_f32() * 8.7) * WINDOW.to_f32() / RATE
+}
+
+/// The power between two places in the bins; a band narrower than a bin reads between them.
+priv fn Ear.between(ear: Ear, a: f32, b: f32) -> f32 {
+    if b - a < 1.5 {
+        let m = (a + b) * 0.5
+        let i = m.to_u64()
+        let f = m - i.to_f32()
+        let t = f * f * (3.0 - 2.0 * f)
+        return ear.power[i] * (1.0 - t) + ear.power[i + 1] * t
+    }
+    let s: f32 = 0.0
+    let from = a.to_u64()
+    let to = std.num.min(b.to_u64(), WINDOW / 2 - 1)
+    for k in from..to { s = std.f32.max(s, ear.power[k]) }
+    s
+}
+
+/// All the power between two places in the bins.
+priv fn Ear.sum_between(ear: Ear, a: f32, b: f32) -> f32 {
+    let from = a.to_u64()
+    let s: f32 = 0.0
+    for k in from..std.num.max(std.num.min(b.to_u64(), WINDOW / 2 - 1), from + 1) { s += ear.power[k] }
+    s
+}
+
+priv fn Ear.draw_spectrum(mut ear: Ear, sounding: f32) {
+    let up: f32 = 0.75
+    let down = pace(0.14)
+    let top: f32 = -200.0
+    for i in 0..BANDS {
+        let p = ear.between(edge(i.to_f32(), BANDS), edge(i.to_f32() + 1.0, BANDS))
+        // Music falls towards the highs; the tilt makes them as lively as the lows.
+        let db = 10.0 * std.f32.log10(p + 1.0e-12) + i.to_f32() / BANDS.to_f32() * 30.0
+        top = std.f32.max(top, db)
+        let v = std.f32.clamp((db - ear.spectrum_top + 42.0) / 42.0, 0.0, 1.0) * sounding
+        let was = ear.spectrum[i]
+        ear.spectrum[i] = was + (v - was) * if v > was { up } else { down }
+    }
+    ear.spectrum_top = std.f32.max(std.f32.max(top, ear.spectrum_top - 2.0 / LOOKS), -66.0)
+}
+
+priv fn Ear.draw_wave(mut ear: Ear, peak: f32, sounding: f32) {
+    ear.wave_top = std.f32.max(std.f32.max(peak, ear.wave_top * (1.0 - pace(6.0))), 0.004)
+    // Start where a slow version of it crosses zero upwards, so that a steady tone stands still.
+    let span = POINTS * 4
+    let start: u64 = WINDOW - span
+    let low: f32 = 0.0
+    let was: f32 = 0.0
+    let from = WINDOW - span - 700
+    let best: f32 = 0.0
+    for i in from..WINDOW - span {
+        let at = (ear.heard + i) % WINDOW
+        was = low
+        low += (ear.left[at] + ear.right[at] - low) * 0.06
+        if i > from + 40 && was <= 0.0 && low > 0.0 && low - was > best {
+            best = low - was
+            start = i
+        }
+    }
+    for i in 0..POINTS {
+        let l: f32 = 0.0
+        let r: f32 = 0.0
+        for j in 0u64..4 {
+            let at = (ear.heard + start + i * 4 + j) % WINDOW
+            l += ear.left[at]
+            r += ear.right[at]
+        }
+        let k = 0.25 / ear.wave_top * sounding
+        ear.wave[i * 2] = l * k
+        ear.wave[i * 2 + 1] = r * k
+    }
+}
+
+/// How much of the sound was not there a moment ago, about 0 to 1.
+priv fn Ear.newness(mut ear: Ear) -> f32 {
+    let sum: f32 = 0.0
+    // Compressed against how loud the song is: a quiet hat counts beside a kick.
+    let k = 3000.0 / (ear.loud_top * ear.loud_top)
+    for i in 0..NEWS {
+        let a = edge(i.to_f32(), NEWS)
+        let b = edge(i.to_f32() + 1.0, NEWS)
+        let p: f32 = 0.0
+        let from = a.to_u64()
+        let to = std.num.max(b.to_u64(), from + 1)
+        for j in from..std.num.min(to, WINDOW / 2 - 1) { p += ear.power[j] }
+        let v = std.f32.ln(1.0 + p * k)
+        let more = v - ear.news[i]
+        // Low bands carry the kick: they count more.
+        if more > 0.0 { sum += more * if i < 8 { 2.0 } else { 1.0 } }
+        ear.news[i] = v
+    }
+    ear.news_top = std.f32.max(std.f32.max(sum, ear.news_top * (1.0 - pace(10.0))), 12.0)
+    let x = sum / ear.news_top
+    x
+}
+
+/// What the ear hears now. It looks 86 times a second and pictures come at another pace, so everything here is of this very
+/// sample: what rings out does so by the clock, and what is smooth is read between the last two looks. Nothing trembles.
+pub fn Ear.signals(ear: Ear) -> Signals {
+    let s = ear.now.clone()
+    let was = ear.before
+    let part = ear.waiting.to_f32() / HOP.to_f32()
+    let since = ear.waiting.to_f32() / RATE
+    s.bass_slow = std.f32.lerp(was.bass_slow, s.bass_slow, part)
+    s.mid_slow = std.f32.lerp(was.mid_slow, s.mid_slow, part)
+    s.high_slow = std.f32.lerp(was.high_slow, s.high_slow, part)
+    s.loudness = std.f32.lerp(was.loudness, s.loudness, part)
+    s.sure = std.f32.lerp(was.sure, s.sure, part)
+    s.build = std.f32.lerp(was.build, s.build, part)
+    s.drums = std.f32.lerp(was.drums, s.drums, part) + ear.drums.thick
+    s.width = std.f32.lerp(was.width, s.width, part)
+    s.alive = std.f32.lerp(was.alive, s.alive, part)
+    s.onset *= std.f32.exp(-since / 0.13)
+    s.drop *= std.f32.exp(-since / 1.1)
+    s.turn *= std.f32.exp(-since / 1.4)
+    s.kick = ear.drums.kick.rings(ear.heard)
+    s.snare = ear.drums.snare.rings(ear.heard)
+    s.hat = ear.drums.hat.rings(ear.heard)
+    s.kicks = (ear.drums.kick.count % 4096).to_f32()
+    s.snares = (ear.drums.snare.count % 4096).to_f32()
+    s.hats = (ear.drums.hat.count % 4096).to_f32()
+
+    let count = ear.beat.count + (part * ear.beat.speed).to_f64()
+    s.phase = std.f64.fract(count).to_f32()
+    // Kept small, so that an f32 in a shader stays exact.
+    s.beats = (count - std.f64.floor(count / 4096.0) * 4096.0).to_f32()
+    s.tempo = ear.beat.tempo()
+    s.sure *= s.alive
+    let left = 1.0 - s.phase
+    let clear = std.f32.smoothstep(0.1, 0.45, s.sure)
+    s.beat = (left * left * left * clear + s.onset * (1.0 - clear)) * s.alive
+    let flow = ear.flow + (ear.flow - ear.flow_was) * part.to_f64()
+    s.clock = (ear.heard % 26_460_000).to_f32() / RATE
+    s.flow = (flow - std.f64.floor(flow / 4096.0) * 4096.0).to_f32()
+    s
+}
+
+/// `BANDS` heights, low to high, 0 to 1.
+pub fn Ear.spectrum(ear: Ear) -> [f32] from { ear } { ear.spectrum.view_of() }
+
+/// `POINTS` pairs, left and right, -1 to 1.
+pub fn Ear.waveform(ear: Ear) -> [f32] from { ear } { ear.wave.view_of() }
+
+/// Frames heard so far.
+pub fn Ear.heard(ear: Ear) -> u64 { ear.heard }
+
+/// The floats a visual reads beside its uniforms, in the order the shaders expect: the spectrum, the waveform, then
+/// the spectrum of the last three seconds, newest row first.
+pub fn Ear.pack(ear: Ear, mut out: Vec<f32>) {
+    out.clear()
+    for v in ear.spectrum { out.push(v) }
+    for v in ear.wave { out.push(v) }
+    let newest = if ear.looks == 0 { 0u64 } else { (ear.looks - 1) / PAST_LOOKS }
+    for r in 0..PAST_ROWS {
+        let row = (newest + PAST_ROWS - r) % PAST_ROWS
+        for i in 0..PAST_BANDS { out.push(ear.past[row * PAST_BANDS + i]) }
+    }
+}
+
+/// How far the newest row of the past is on its way to the second, 0 to 1.
+pub fn Ear.past_part(ear: Ear) -> f32 {
+    if ear.looks == 0 { return 0.0 }
+    (((ear.looks - 1) % PAST_LOOKS * HOP + ear.waiting).to_f32()) / (PAST_LOOKS * HOP).to_f32()
+}
+
+/// For whoever works on the ear: how unlike the last seconds are and what is usual, the whole sound, its low end, what is new.
+pub fn Ear.inside(ear: Ear) -> [f32; 5] { [ear.parts.unlike, ear.parts.usual, ear.amp, ear.deep, ear.news_was] }

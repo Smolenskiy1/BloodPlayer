@@ -58,6 +58,18 @@ fn draw_stage_over(mut v: ui.View<Msg>, look: Look, s: State, shown: f32) {
             }
         }
     }
+    v.col("top_bar", ui.Box { h: px(46.0), style: v.style(ui.Style { opacity: shown, gradient: .Some(ui.Gradient { from: ink(0x000000, 0.42), to: ink(0x000000, 0.0), vertical: true }) }) }) { v =>
+        v.row("in", ui.Box { h: .Fill, gap: 6.0, align: .Center, pad: ui.Insets { left: 82.0, top: 0.0, right: 16.0, bottom: 0.0 } }) { v =>
+            v.text("brand", "bloodPlayer", v.style(type_of(13.5, MEDIUM, 0xd9cfd0)))
+            v.space()
+            icon(mut v, s.way(), "top_full", "arrow.up.left.and.arrow.down.right", "Полный экран", 32.0, 14.0, TEXT, .Fullscreen)
+            icon(mut v, s.way(), "top_out", "xmark", "К медиатеке", 32.0, 15.0, TEXT, .Stage(false))
+        }
+        v.on_input { move e => match e.kind {
+            .Down { button: .Left, clicks } => .Send(.Drag(clicks == 2))
+            _ => .Pass
+        } }
+    }
     if s.stage_settings { draw_look_panel(mut v, s) }
 }
 

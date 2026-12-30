@@ -1,0 +1,73 @@
+/// Direct3D 11 visualizer stage for Bloodify on Windows 11.
+namespace visuals.win
+
+pub struct NoStage { pub why: str }
+
+pub shareable extern service WinGpu {
+    priv fn open(w: u32, h: u32, look_id: i32) -> u64 = "vw_open"
+    priv fn close(s: u64) = "vw_close"
+    priv fn set_look(s: u64, look_id: i32) -> i32 = "vw_set_look"
+    priv fn resize(s: u64, w: u32, h: u32) -> i32 = "vw_resize"
+    priv fn last_ms(s: u64) -> f64 = "vw_last_ms"
+    priv fn draw(s: u64, uniforms: [f32], audio: [f32], mut out: [u8]) -> i32 = "vw_draw"
+}
+
+pub fn look_index(id: str) -> i32 {
+    match id {
+        "melt" => 0
+        "light-show" => 1
+        "blocks" => 2
+        "tunnel" => 3
+        "minimal" => 4
+        "synthwave" => 5
+        "aurora" => 6
+        "black-hole" => 7
+        "rain" => 8
+        "halo" => 9
+        "vortex" => 10
+        _ => 0
+    }
+}
+
+pub linear struct Stage {
+    priv handle: u64
+    pub width: u64
+    pub height: u64
+    pub pixels: Vec<u8>
+    pub gpu_ms: f64 = 0.0
+    pub limit: f64 = 0.05
+    priv look_id: i32
+}
+
+pub fn Stage.open(look_id: str, w: u64, h: u64) -> Stage needs { WinGpu } fails { NoStage } {
+    let lid = look_index(look_id)
+    let handle = WinGpu.open(w.to_u32(), h.to_u32(), lid)
+    if handle == 0 { fail NoStage { why: "Direct3D 11 could not start the visualizer." } }
+    Stage { handle, width: w, height: h, pixels: Vec.filled(w * h * 4, 0u8), look_id: lid }
+}
+
+pub fn Stage.change(mut s: Stage, look_id: str) needs { WinGpu } fails { NoStage } {
+    let lid = look_index(look_id)
+    if lid == s.look_id { return }
+    if WinGpu.set_look(s.handle, lid) != 0 { fail NoStage { why: "Could not compile HLSL visualizer shader." } }
+    s.look_id = lid
+}
+
+pub fn Stage.resize(mut s: Stage, w: u64, h: u64) needs { WinGpu } fails { NoStage } {
+    if s.width == w && s.height == h { return }
+    if WinGpu.resize(s.handle, w.to_u32(), h.to_u32()) != 0 { fail NoStage { why: "Could not resize visualizer target." } }
+    s.width = w
+    s.height = h
+    s.pixels = Vec.filled(w * h * 4, 0u8)
+}
+
+pub fn Stage.draw(mut s: Stage, uniforms: [f32], audio: [f32]) -> bool needs { WinGpu } {
+    let ok = WinGpu.draw(s.handle, uniforms, audio, mut s.pixels)
+    s.gpu_ms = WinGpu.last_ms(s.handle)
+    ok > 0
+}
+
+pub fn Stage.close(move s: Stage) needs { WinGpu } {
+    let Stage { handle, width: _, height: _, pixels: _, gpu_ms: _, limit: _, look_id: _ } = s
+    WinGpu.close(handle)
+}

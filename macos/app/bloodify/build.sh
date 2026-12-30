@@ -10,6 +10,7 @@ fi
 id=com.bloodplayer.macos; version=1.0.0; new=out/.bloodPlayer.app; app=out/bloodPlayer.app; tmp=$(mktemp -d); trap 'rm -rf "$tmp" "$new"' EXIT
 rm -rf "$new"; mkdir -p "$new/Contents/MacOS" "$new/Contents/Resources/fonts"
 blood build --release --opt z --lto full bloodify.main -o "$new/Contents/MacOS/bloodPlayer"
+chmod 755 "$new/Contents/MacOS/bloodPlayer"
 cp app/bloodify/fonts/*.ttf app/bloodify/fonts/*.txt "$new/Contents/Resources/fonts/"
 
 # Bundle licences of included components.
@@ -34,7 +35,7 @@ cat > "$new/Contents/Info.plist" <<P
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>$version</string>
   <key>CFBundleVersion</key><string>$version</string>
-  <key>LSMinimumSystemVersion</key><string>15.0</string>
+  <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>LSEnvironment</key><dict><key>MallocSpaceEfficient</key><string>1</string></dict>
   <key>LSApplicationCategoryType</key><string>public.app-category.music</string>
   <key>LSMultipleInstancesProhibited</key><true/>
@@ -43,12 +44,13 @@ cat > "$new/Contents/Info.plist" <<P
 </dict></plist>
 P
 
+xattr -cr "$new" 2>/dev/null || true
 sign() {
-  if security find-identity -p codesigning | grep -q '"bloodPlayer Local"'; then codesign --force --sign "bloodPlayer Local" --identifier "$1" "$2"
-  else codesign --force --sign - --identifier "$1" -r="designated => identifier \"$1\"" "$2"; fi
+  if security find-identity -p codesigning | grep -q '"bloodPlayer Local"'; then codesign --force --deep --sign "bloodPlayer Local" --identifier "$1" "$2"
+  else codesign --force --deep --sign - --identifier "$1" -r="designated => identifier \"$1\"" "$2"; fi
 }
 sign "$id" "$new"
-codesign --verify --strict "$new"
+codesign --verify --strict --deep "$new"
 if pgrep -x bloodPlayer > /dev/null; then
   rm -rf out/bloodPlayer-next.app; mv "$new" out/bloodPlayer-next.app
   echo "bloodPlayer is running: the new one is out/bloodPlayer-next.app. Close bloodPlayer and run: $0 swap"; exit

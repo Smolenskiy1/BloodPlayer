@@ -1,0 +1,14 @@
+/// `visuals.win`: renders Bloodify visuals on Windows using Direct3D 11 and HLSL shaders.
+Package {
+    name: "visuals.win"
+    deps: [Dep { name: "visuals" }]
+    caps: []
+    ffi: Ffi {
+        symbols: ["vw_*"]
+        windows: Link {
+            c_sources: ["d3d11_vis.c"]
+            c_flags: ["-std=c17", "-Os", "-Wall", "-Wextra"]
+            libs: ["d3d11", "d3dcompiler", "dxgi", "uuid"]
+        }
+    }
+}

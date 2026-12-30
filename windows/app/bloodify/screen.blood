@@ -1,0 +1,433 @@
+/// Visualizer thread for Windows 11: listens to audio ring buffer via `visuals.Ear`,
+/// renders frames using Direct3D 11 HLSL (`visuals.win.Stage`), and hands RGBA8 pixels
+/// to the UI thread for upload to Blood's D3D12 window.
+namespace bloodify
+
+pub enum ToScreen {
+    On { w: u64, h: u64, look: str }
+    Off
+    Pick(str)
+    Set(Vec<shader.Setting>)
+    Tokens(Vec<shader.Setting>)
+    Quit
+}
+
+pub struct Frame {
+    pub pixels: Vec<u8> = []
+    pub w: u64 = 0
+    pub h: u64 = 0
+    pub n: u64 = 0
+    pub gpu_ms: f64 = 0.0
+}
+
+priv fn cover_slider() -> Slider {
+    Slider {
+        name: FROM_COVER.clone(), label: "Colours", min: 0.0, max: 1.0, step: 1.0,
+        usual: 1.0,
+        options: ["Its own", "From the cover"],
+    }
+}
+
+priv fn built_in_looks() -> Vec<LookInfo> {
+    [
+        LookInfo {
+            id: "melt", name: "Melt",
+            about: "The bass pulls liquid colour out of a tunnel and the mids stir it.",
+            sliders: [
+                cover_slider(),
+                Slider { name: "speed", label: "Speed", min: 0.0, max: 2.0, step: 0.01, usual: 1.0 },
+            ],
+        },
+        LookInfo {
+            id: "light-show", name: "Light show",
+            about: "Lasers in a dark room reacting to kicks, snares, and hats.",
+            sliders: [
+                Slider { name: "colour", label: "Colours", min: 0.0, max: 7.0, step: 1.0, usual: 0.0, options: ["show", "violet", "cyan", "green", "magenta", "red", "blue", "white"] },
+                Slider { name: "beams", label: "Beams", min: 0.4, max: 1.6, step: 0.05, usual: 1.0 },
+                Slider { name: "haze", label: "Haze", min: 0.0, max: 2.0, step: 0.05, usual: 1.0 },
+                Slider { name: "room", label: "Room light", min: 0.0, max: 3.0, step: 0.05, usual: 1.0 },
+                Slider { name: "speed", label: "Speed", min: 0.25, max: 2.0, step: 0.05, usual: 1.0 },
+            ],
+        },
+        LookInfo {
+            id: "blocks", name: "Blocks",
+            about: "A poster of simple shapes laid anew with every beat and snare.",
+            sliders: [
+                cover_slider(),
+                Slider { name: "rows", label: "Rows", min: 2.0, max: 7.0, step: 1.0, usual: 4.0 },
+            ],
+        },
+        LookInfo {
+            id: "tunnel", name: "Tunnel",
+            about: "A flight through a tunnel of lamps driven by the beat.",
+            sliders: [
+                cover_slider(),
+                Slider { name: "speed", label: "Speed", min: 0.3, max: 2.0, step: 0.05, usual: 1.0 },
+                Slider { name: "curve", label: "Curves", min: 0.0, max: 2.0, step: 0.05, usual: 1.0 },
+                Slider { name: "bloom", label: "Glow", min: 0.0, max: 2.0, step: 0.05, usual: 1.0 },
+                Slider { name: "wall", label: "Concrete", min: 0.0, max: 1.0, step: 0.05, usual: 0.5 },
+                Slider { name: "soft", label: "Softness", min: 0.0, max: 1.0, step: 0.05, usual: 0.5 },
+                Slider { name: "film", label: "Grain", min: 0.0, max: 1.0, step: 0.05, usual: 0.6 },
+            ],
+        },
+        LookInfo {
+            id: "minimal", name: "Minimal",
+            about: "Spectrum lines riding a sphere of the last two seconds of sound.",
+            sliders: [
+                cover_slider(),
+                Slider { name: "lines", label: "Lines", min: 12.0, max: 64.0, step: 1.0, usual: 40.0 },
+                Slider { name: "thick", label: "Thickness", min: 0.5, max: 3.0, step: 0.05, usual: 1.0 },
+                Slider { name: "height", label: "Height", min: 0.0, max: 2.0, step: 0.01, usual: 1.0 },
+            ],
+        },
+        LookInfo {
+            id: "synthwave", name: "Synthwave",
+            about: "Neon perspective grid, striped retro sunset, and subtle CRT scanlines.",
+            sliders: [
+                cover_slider(),
+                Slider { name: "speed", label: "Speed", min: 0.2, max: 2.0, step: 0.05, usual: 1.0 },
+            ],
+        },
+        LookInfo {
+            id: "aurora", name: "Aurora",
+            about: "Silky flowing northern lights ribbons reacting to mids and vocals.",
+            sliders: [
+                cover_slider(),
+                Slider { name: "speed", label: "Speed", min: 0.2, max: 2.0, step: 0.05, usual: 1.0 },
+            ],
+        },
+        LookInfo {
+            id: "black-hole", name: "Black Hole",
+            about: "Gravitational lensing ring and fiery accretion disk pulsing on drops.",
+            sliders: [
+                cover_slider(),
+                Slider { name: "speed", label: "Speed", min: 0.2, max: 2.0, step: 0.05, usual: 1.0 },
+            ],
+        },
+        LookInfo {
+            id: "rain", name: "Rain",
+            about: "Raindrops on moody glass refracting blurred cover-colored bokeh.",
+            sliders: [
+                cover_slider(),
+                Slider { name: "speed", label: "Speed", min: 0.2, max: 2.0, step: 0.05, usual: 1.0 },
+            ],
+        },
+        LookInfo {
+            id: "halo", name: "Halo",
+            about: "Circular radial spectrum equalizer with a pulsing atmospheric aura.",
+            sliders: [
+                cover_slider(),
+                Slider { name: "speed", label: "Speed", min: 0.2, max: 2.0, step: 0.05, usual: 1.0 },
+            ],
+        },
+        LookInfo {
+            id: "vortex", name: "Vortex",
+            about: "Swirling fractal vortex with MilkDrop-style motion feedback trails.",
+            sliders: [
+                cover_slider(),
+                Slider { name: "speed", label: "Speed", min: 0.2, max: 2.0, step: 0.05, usual: 1.0 },
+            ],
+        },
+    ]
+}
+
+priv fn hex_rgb(s: str, def_r: f32, def_g: f32, def_b: f32) -> (f32, f32, f32) {
+    let at = s.find("#") ?? return (def_r, def_g, def_b)
+    if at + 7 > s.len() { return (def_r, def_g, def_b) }
+    let r = (std.num.parse_u64_radix(s[at + 1..at + 3], 16) ?? 0).to_f32() / 255.0
+    let g = (std.num.parse_u64_radix(s[at + 3..at + 5], 16) ?? 0).to_f32() / 255.0
+    let b = (std.num.parse_u64_radix(s[at + 5..at + 7], 16) ?? 0).to_f32() / 255.0
+    (r, g, b)
+}
+
+priv fn find_token(tokens: [shader.Setting], name: str, dr: f32, dg: f32, db: f32) -> (f32, f32, f32) {
+    for t in tokens {
+        if t.name == name { return hex_rgb(t.value, dr, dg, db) }
+    }
+    (dr, dg, db)
+}
+
+priv fn find_slider(set: [shader.Setting], name: str, def_v: f32) -> f32 {
+    for x in set {
+        if x.name == name {
+            return (std.num.parse_f64(x.value) ?? def_v.to_f64()).to_f32()
+        }
+    }
+    def_v
+}
+
+priv fn pack_uniforms(id: str, w: u64, h: u64, secs: f32, past_part: f32, sigs: visuals.Signals, set: [shader.Setting], tokens: [shader.Setting]) -> Vec<f32> {
+    let u: Vec<f32> = Vec.with_capacity(60)
+    u.push(w.to_f32()); u.push(h.to_f32()); u.push(secs); u.push(past_part)
+    let vs = sigs.values()
+    for i in 0..30u64 { u.push(vs[i]) }
+    u.push(0.0); u.push(0.0) // pad to 32
+
+    let use_cover = find_slider(set, FROM_COVER, 1.0) > 0.5
+    let (c0, c1, c2, c3): ((f32, f32, f32), (f32, f32, f32), (f32, f32, f32), (f32, f32, f32)) = match id {
+        "blocks" => (
+            if use_cover { find_token(tokens, "--cover-1", 0.91, 0.07, 0.17) } else { (0.91, 0.07, 0.17) },
+            if use_cover { find_token(tokens, "--cover-2", 0.95, 0.65, 0.11) } else { (0.95, 0.65, 0.11) },
+            (0.95, 0.92, 0.86),
+            (0.08, 0.07, 0.07),
+        )
+        "tunnel" => (
+            if use_cover { find_token(tokens, "--cover-1", 1.0, 0.16, 0.24) } else { (1.0, 0.16, 0.24) },
+            if use_cover { find_token(tokens, "--cover-2", 0.35, 0.49, 1.0) } else { (0.35, 0.49, 1.0) },
+            (0.02, 0.02, 0.03),
+            (1.0, 1.0, 1.0),
+        )
+        "minimal" => (
+            if use_cover { find_token(tokens, "--cover-dark", 0.95, 0.93, 0.89) } else { (0.95, 0.93, 0.89) },
+            if use_cover { find_token(tokens, "--cover-1", 0.09, 0.09, 0.11) } else { (0.09, 0.09, 0.11) },
+            if use_cover { find_token(tokens, "--cover-2", 1.0, 0.29, 0.15) } else { (1.0, 0.29, 0.15) },
+            (1.0, 1.0, 1.0),
+        )
+        "synthwave" => (
+            if use_cover { find_token(tokens, "--cover-dark", 0.05, 0.01, 0.08) } else { (0.05, 0.01, 0.08) },
+            if use_cover { find_token(tokens, "--cover-1", 0.96, 0.16, 0.52) } else { (0.96, 0.16, 0.52) },
+            if use_cover { find_token(tokens, "--cover-2", 1.0, 0.55, 0.20) } else { (1.0, 0.55, 0.20) },
+            if use_cover { find_token(tokens, "--cover-3", 0.16, 0.85, 1.0) } else { (0.16, 0.85, 1.0) },
+        )
+        "aurora" => (
+            if use_cover { find_token(tokens, "--cover-dark", 0.02, 0.03, 0.06) } else { (0.02, 0.03, 0.06) },
+            if use_cover { find_token(tokens, "--cover-1", 0.92, 0.16, 0.34) } else { (0.92, 0.16, 0.34) },
+            if use_cover { find_token(tokens, "--cover-2", 0.96, 0.72, 0.28) } else { (0.96, 0.72, 0.28) },
+            if use_cover { find_token(tokens, "--cover-3", 0.10, 0.86, 0.76) } else { (0.10, 0.86, 0.76) },
+        )
+        "black-hole" => (
+            (0.01, 0.008, 0.015),
+            if use_cover { find_token(tokens, "--cover-1", 0.98, 0.20, 0.24) } else { (0.98, 0.20, 0.24) },
+            if use_cover { find_token(tokens, "--cover-2", 1.0, 0.68, 0.24) } else { (1.0, 0.68, 0.24) },
+            (1.0, 0.95, 0.90),
+        )
+        "rain" => (
+            if use_cover { find_token(tokens, "--cover-dark", 0.03, 0.03, 0.05) } else { (0.03, 0.03, 0.05) },
+            if use_cover { find_token(tokens, "--cover-1", 0.95, 0.18, 0.28) } else { (0.95, 0.18, 0.28) },
+            if use_cover { find_token(tokens, "--cover-2", 1.0, 0.62, 0.22) } else { (1.0, 0.62, 0.22) },
+            if use_cover { find_token(tokens, "--cover-3", 0.18, 0.78, 1.0) } else { (0.18, 0.78, 1.0) },
+        )
+        "halo" => (
+            (0.02, 0.012, 0.018),
+            if use_cover { find_token(tokens, "--cover-1", 0.92, 0.09, 0.22) } else { (0.92, 0.09, 0.22) },
+            if use_cover { find_token(tokens, "--cover-2", 1.0, 0.26, 0.62) } else { (1.0, 0.26, 0.62) },
+            if use_cover { find_token(tokens, "--cover-3", 0.95, 0.85, 0.90) } else { (0.95, 0.85, 0.90) },
+        )
+        "vortex" => (
+            (0.02, 0.01, 0.04),
+            if use_cover { find_token(tokens, "--cover-1", 0.96, 0.16, 0.30) } else { (0.96, 0.16, 0.30) },
+            if use_cover { find_token(tokens, "--cover-2", 1.0, 0.44, 0.24) } else { (1.0, 0.44, 0.24) },
+            if use_cover { find_token(tokens, "--cover-3", 0.18, 0.86, 0.94) } else { (0.18, 0.86, 0.94) },
+        )
+        _ => ( // melt
+            if use_cover { find_token(tokens, "--cover-dark", 0.07, 0.02, 0.23) } else { (0.07, 0.02, 0.23) },
+            if use_cover { find_token(tokens, "--cover-1", 1.0, 0.18, 0.44) } else { (1.0, 0.18, 0.44) },
+            if use_cover { find_token(tokens, "--cover-2", 1.0, 0.70, 0.24) } else { (1.0, 0.70, 0.24) },
+            if use_cover { find_token(tokens, "--cover-3", 0.07, 0.83, 0.77) } else { (0.07, 0.83, 0.77) },
+        )
+    }
+    u.push(c0.0); u.push(c0.1); u.push(c0.2); u.push(1.0)
+    u.push(c1.0); u.push(c1.1); u.push(c1.2); u.push(1.0)
+    u.push(c2.0); u.push(c2.1); u.push(c2.2); u.push(1.0)
+    u.push(c3.0); u.push(c3.1); u.push(c3.2); u.push(1.0)
+
+    // 8 custom sliders
+    match id {
+        "light-show" => {
+            u.push(find_slider(set, "beams", 1.0))
+            u.push(find_slider(set, "haze", 1.0))
+            u.push(find_slider(set, "room", 1.0))
+            u.push(find_slider(set, "speed", 1.0))
+            u.push(find_slider(set, "colour", 0.0))
+            u.push(0.0); u.push(0.0); u.push(0.0)
+        }
+        "blocks" => {
+            u.push(find_slider(set, "rows", 4.0))
+            u.push(0.0); u.push(0.0); u.push(0.0); u.push(0.0); u.push(0.0); u.push(0.0); u.push(0.0)
+        }
+        "tunnel" => {
+            u.push(find_slider(set, "speed", 1.0))
+            u.push(find_slider(set, "curve", 1.0))
+            u.push(find_slider(set, "bloom", 1.0))
+            u.push(find_slider(set, "wall", 0.5))
+            u.push(find_slider(set, "soft", 0.5))
+            u.push(find_slider(set, "film", 0.6))
+            u.push(0.0); u.push(0.0)
+        }
+        "minimal" => {
+            u.push(find_slider(set, "lines", 40.0))
+            u.push(find_slider(set, "thick", 1.0))
+            u.push(find_slider(set, "height", 1.0))
+            u.push(0.0); u.push(0.0); u.push(0.0); u.push(0.0); u.push(0.0)
+        }
+        _ => {
+            u.push(find_slider(set, "speed", 1.0))
+            u.push(0.0); u.push(0.0); u.push(0.0); u.push(0.0); u.push(0.0); u.push(0.0); u.push(0.0)
+        }
+    }
+    u
+}
+
+priv struct Hand { ear: Vec<visuals.Ear>, turn: u64, heard: u64, at: f64 = 0.0, part: Vec<f32> }
+
+priv fn Hand.listen(mut h: Hand, was: Now, t: u64, ring: std.sync.Mutex<Ring>, step: f64) {
+    let is = (was.heard + was.since(t) * 441 / 10_000_000).to_f64()
+    if was.turn != h.turn {
+        h.at = is
+    } else if step == 0.0 {
+        if !was.playing { return }
+        h.at = is
+    } else {
+        let off = (is - h.at) / 44100.0
+        if off.abs() > 0.6 { h.at = is } else { h.at += step * 44100.0 * (1.0 + std.f64.clamp(off * 3.0, -0.7, 0.7)) }
+        h.at = std.f64.max(std.f64.min(h.at, is + 6600.0), h.heard.to_f64())
+    }
+    let now = Now { heard: std.num.min(h.at.to_u64(), std.num.max(ring.with { mut r => if r.turn == was.turn { r.end } else { 0 } }, h.heard)), ..was }
+    if now.turn != h.turn {
+        h.turn = now.turn
+        h.heard = now.heard
+        return
+    }
+    if now.heard <= h.heard { return }
+    let part = std.mem.replace(mut h.part, [])
+    let from = h.heard
+    let ok = ring.with { mut r => if r.turn == now.turn {
+        let _ = r.part(from, now.heard, mut part)
+        true
+    } else { false } }
+    if ok && !part.is_empty() && !h.ear.is_empty() { h.ear[0].hear(part) }
+    h.part = part
+    h.heard = now.heard
+}
+
+priv fn clear_stage(mut stage: Vec<visuals.win.Stage>) needs { visuals.win.WinGpu } {
+    let old = std.mem.replace(mut stage, [])
+    for s in move old { visuals.win.Stage.close(move s) }
+}
+
+priv fn drop_stage(move stage: Vec<visuals.win.Stage>) needs { visuals.win.WinGpu } {
+    for s in move stage { visuals.win.Stage.close(move s) }
+}
+
+pub fn screen_on(
+    inbox: std.sync.Channel<ToScreen>,
+    news: std.sync.Channel<News>,
+    now: std.sync.Mutex<Now>,
+    ring: std.sync.Mutex<Ring>,
+    frame: std.sync.Mutex<Frame>,
+    wake: () -> (),
+) needs { visuals.win.WinGpu, WinAny, std.sys.Clock } {
+    let read = false
+    let tell = false
+    let id = "melt"
+    let set: Vec<shader.Setting> = []
+    let tokens: Vec<shader.Setting> = []
+    let size: (u64, u64) = (0, 0)
+    let on = false
+    let hand = Hand { ear: [], turn: 0, heard: 0, part: [] }
+    let stage: Vec<visuals.win.Stage> = []
+    let audio_packed: Vec<f32> = []
+    let began = std.sys.Clock.now()
+    let last_t = began
+    let frame_n: u64 = 0
+
+    loop {
+        let wait_ns: u64 = if on { 16_000_000 } else { 250_000_000 }
+        let m = std.Result.ok(inbox.recv_timeout(wait_ns))
+        while m is .Some(msg) {
+            match move msg {
+                .Quit => {
+                    drop_stage(move stage)
+                    return
+                }
+                .Off => {
+                    on = false
+                    clear_stage(mut stage)
+                    frame.with { mut f => f = Frame { n: f.n + 1 } }
+                    size = (0, 0)
+                    hand = Hand { ear: [], turn: 0, heard: 0, part: [] }
+                }
+                .On { w, h, look } => {
+                    if !read {
+                        read = true
+                        tell = true
+                        if !look.is_empty() { id = look }
+                    }
+                    on = w > 0 && h > 0
+                    if hand.ear.is_empty() { hand.ear.push(visuals.Ear.new()) }
+                    size = (w, h)
+                }
+                .Pick(want) => {
+                    if want != id {
+                        id = want
+                        if !stage.is_empty() {
+                            let _ = try stage[0].change(id)
+                        }
+                    }
+                }
+                .Set(xs) => set = xs
+                .Tokens(xs) => tokens = xs
+            }
+            m = std.Result.ok(inbox.try_recv())
+        }
+
+        if tell {
+            tell = false
+            let _ = news.try_send(.Looks(built_in_looks()))
+            wake()
+        }
+
+        if !on || WinAny.visible() == 0 { continue }
+
+        let t = std.sys.Clock.now()
+        let dt = std.f64.clamp((t - last_t).to_f64() / 1_000_000_000.0, 0.0, 0.1)
+        last_t = t
+
+        let state = now.with { mut n => n }
+        hand.listen(state, t, ring, dt)
+        if hand.ear.is_empty() { continue }
+
+        // Cap internal visualizer resolution at 960x540 for silky 60 FPS + low memory
+        let max_w: u64 = 960
+        let rw = size.0
+        let rh = size.1
+        if rw > max_w {
+            rh = std.num.max(rh * max_w / rw, 64u64)
+            rw = max_w
+        }
+        rw = std.num.max(rw, 64u64)
+        rh = std.num.max(rh, 64u64)
+
+        if stage.is_empty() {
+            match try { visuals.win.Stage.open(id, rw, rh)? } {
+                .Ok(st) => {
+                    clear_stage(mut stage)
+                    stage.push(move st)
+                    let _ = news.try_send(.LookTrouble(""))
+                }
+                .Err(e) => {
+                    let _ = news.try_send(.LookTrouble(e.why))
+                    wake()
+                    continue
+                }
+            }
+        } else if stage[0].width != rw || stage[0].height != rh {
+            let _ = try stage[0].resize(rw, rh)
+        }
+
+        let secs = ((t - began).to_f64() / 1_000_000_000.0).to_f32()
+        let sigs = hand.ear[0].signals()
+        hand.ear[0].pack(mut audio_packed)
+        let u = pack_uniforms(id, rw, rh, secs, hand.ear[0].past_part(), sigs, set, tokens)
+
+        if stage[0].draw(u, audio_packed) {
+            frame_n += 1
+            let copy_px = stage[0].pixels.clone()
+            let gpu_ms = stage[0].gpu_ms
+            frame.with { mut f =>
+                f = Frame { pixels: copy_px, w: rw, h: rh, n: frame_n, gpu_ms }
+            }
+            wake()
+        }
+    }
+}

@@ -5,7 +5,7 @@ namespace bloodify
 /// pixels to a point that is at most 4 MB of the one and 11 MB of the other, on a plain one a quarter of it. What shows is
 /// never let go, and one that went is back from the disk in a few ms.
 const SMALL_MOST: u64 = 90
-const BIG_MOST: u64 = 16
+const BIG_MOST: u64 = 48
 const SMALL: f32 = 48.0
 const BIG: f32 = 208.0
 

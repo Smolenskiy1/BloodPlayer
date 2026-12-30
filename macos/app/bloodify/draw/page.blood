@@ -15,7 +15,7 @@ fn State.light(s: State, look: Look) -> ui.Color {
 }
 fn State.light_before(s: State, look: Look) -> ui.Color {
     let url: str = match s.place {
-        .List(u) => if u == LIKED { return ink(0x8a0a1e) } else { s.page_cover(look) }
+        .List(u) => if u == LIKED { return ink(0x8a0a1e) } else if u == WAVE { return if s.wave_mode == 1 { ink(0xd9480f) } else { ink(0x1e40af) } } else { s.page_cover(look) }
         .Search | .Settings | .Equalizer => return ink(0x1a1012)
         .Shelf { of, .. } => if s.lib.list(of) is .Some(l) { l.cover.clone() } else { "" }
         .Home => if s.song_now() is .Some(n) { n.cover.clone() } else { "" }
@@ -107,15 +107,35 @@ fn draw_main(mut v: ui.View<Msg>, look: Look, s: State) {
     }
 }
 
-/// Where in a long page this is; it shows while the pointer is over the page, or it rolls.
+/// Where in a long page this is; shows while the pointer is over the page or it rolls, and can be dragged or clicked.
 fn draw_scrollbar(mut v: ui.View<Msg>, rolling: bool, off: f32, all: f32, h: f32, top: f32) {
-    if all <= h * 1.05 || !(rolling || v.hover_within(v.scope_id())) { return }
-    let room = h - top
+    if all <= h * 1.05 { return }
+    let bar_id = v.scope_id().child("bar")
+    let hot = v.hover_within(bar_id)
+    if !(rolling || hot || v.hover_within(v.scope_id())) { return }
+    let room = std.f32.max(h - top, 1.0)
     let size = std.f32.max(h / all * room, 36.0)
-    let y = top + off / (all - h) * (room - size - 8.0) + 4.0
-    v.row("bar", ui.Box { h: .Fill, justify: .End, pad: ui.Insets { left: 0.0, top: y, right: 3.0, bottom: 0.0 } }) { v =>
-        v.decorative()
-        v.rect("b", ui.Box { w: px(5.0), h: px(size), style: v.style(ui.Style { corners: .Capsule, bg: .Some(white(0.22)) }) })
+    let travel = std.f32.max(room - size - 8.0, 1.0)
+    let y = off / std.f32.max(all - h, 1.0) * travel + 4.0
+    let thumb_w: f32 = if hot { 8.0 } else { 5.0 }
+    v.row("bar", ui.Box { h: .Fill, justify: .End, pad: ui.Insets { left: 0.0, top: top, right: 0.0, bottom: 0.0 } }) { v =>
+        v.col("rail", ui.Box { w: px(16.0), h: px(room), align: .End, pad: ui.Insets { left: 0.0, top: y, right: 3.0, bottom: 0.0 }, style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }) }) { v =>
+            v.on_drag { e => match e.kind {
+                .Cancel => .None
+                _ => {
+                    let denom = std.f32.max(e.rect.h - size, 1.0)
+                    .Some(.ScrollToRatio(std.f32.clamp((e.y - size * 0.5) / denom, 0.0, 1.0)))
+                }
+            } }
+            v.on_input { move e => match e.kind {
+                .Down { button: .Left, .. } => {
+                    let denom = std.f32.max(e.rect.h - size, 1.0)
+                    .Send(.ScrollToRatio(std.f32.clamp((e.y - size * 0.5) / denom, 0.0, 1.0)))
+                }
+                _ => .Pass
+            } }
+            v.rect("b", ui.Box { w: px(thumb_w), h: px(size), style: v.style(ui.Style { corners: .Capsule, bg: .Some(white(if hot { 0.52 } else { 0.24 })) }) })
+        }
     }
 }
 
@@ -217,7 +237,7 @@ fn draw_head(mut v: ui.View<Msg>, look: Look, s: State, w: f32, l: List, early: 
     v.col("hero", ui.Box { h: .Fill, pad: ui.Insets { left: 32.0, top: PAGE_TOP, right: 32.0, bottom: 0.0 } }) { v =>
         v.row("up", ui.Box { h: px(up - PAGE_TOP), gap: 28.0, align: .End }) { v =>
             if !wide { v.stack("art", ui.Box { w: px(art), h: px(art), style: v.style(ui.Style { radius: if round { art * 0.5 } else { 10.0 }, bg: .Some(ink(0x120d0e)), shadow_blur: 40.0, shadow_dy: 14.0, shadow_alpha: 0.5 }) }) { v =>
-                v.stack("fade", ui.Box { h: .Fill, style: v.style(ui.Style { opacity: look.fade }) }) { v => face(mut v, look, s, l.uri, if l.uri == LIKED { LIKED.clone() } else { s.page_cover(look) }, l.name, art, if round { art * 0.5 } else { 10.0 }) }
+                v.stack("fade", ui.Box { h: .Fill, style: v.style(ui.Style { opacity: look.fade }) }) { v => face(mut v, look, s, l.uri, if l.uri == LIKED { LIKED.clone() } else if l.uri == WAVE { if s.wave_mode == 1 { "bloodify:wave:ym" } else { WAVE.clone() } } else { s.page_cover(look) }, l.name, art, if round { art * 0.5 } else { 10.0 }) }
             } }
             v.col("words", ui.Box { gap: 0.0, justify: .End }) { v =>
                 line(mut v, "kind", kind, .Fill, type_of(14.5, MEDIUM, 0xd9cfd0))
@@ -245,6 +265,10 @@ fn draw_head(mut v: ui.View<Msg>, look: Look, s: State, w: f32, l: List, early: 
                 icon(mut v, s.way(), "follow", if have { "checkmark.circle.fill" } else { "plus.circle" }, if have { "В медиатеке" } else { "Добавить в медиатеку" }, 40.0, 20.0, if have { BLOOD } else { DIM }, .Act(.Follow))
             }
             if sort is .Local { pill(mut v, "folder", "Добавить папку", "folder.badge.plus", false, .AddFolder) }
+            if l.uri == WAVE && s.ym_enabled && !s.ym_user.is_empty() {
+                pill(mut v, "w_link", "По ссылке", "globe", s.wave_mode == 0, .WaveMode(0))
+                pill(mut v, "w_ym", "Яндекс Музыка", "waveform", s.wave_mode == 1, .WaveMode(1))
+            }
             icon(mut v, s.way(), "more", "ellipsis", "Ещё", 40.0, 18.0, DIM, .RightClick { on: .Card(l.uri.clone()), x: s.side_w() + 180.0, y: up + 56.0 - s.off() })
             v.space()
             if s.filtering {
@@ -360,7 +384,7 @@ fn draw_song(mut v: ui.View<Msg>, look: Look, s: State, i: u64, w: f32) {
                 if hot && !dead {
                     icon(mut v, s.way(), "p", if playing && s.play.on { "pause.fill" } else { "play.fill" }, if playing && s.play.on { "Pause" } else { "Play ${song.name}" }, 30.0, 13.0, TEXT, if playing { .Toggle } else { .Open(.Row(i)) })
                 } else if playing {
-                    symbol(mut v, s.way(), "on", if s.play.on { "waveform" } else { "pause.fill" }, 30.0, 14.0, 1, ink(BLOOD))
+                    if s.play.on { live_wave(mut v, "on", 30.0, 14.0, ink(BLOOD), s.play.at_ms) } else { symbol(mut v, s.way(), "on", "pause.fill", 30.0, 14.0, 1, ink(BLOOD)) }
                 } else {
                     v.col("c", ui.Box { h: .Fill, justify: .Center }) { v => v.text_box("t", "${i + 1}", .Fill, px(21.0), v.style(ui.Style { color: .Some(ink(FAINT)), font: ui.Font.aligned(14.5, DIGITS, .Center) })) }
                 }
@@ -437,7 +461,7 @@ fn draw_banner(mut v: ui.View<Msg>, look: Look, s: State, w: f32, h: f32, url: s
 fn draw_cards(mut v: ui.View<Msg>, look: Look, s: State, x: Shelf, i: u64) {
     let (k, size) = cards(s.inner_w())
     v.row_ix(i, ui.Box { h: px(size + 74.0), gap: 20.0 }) { v =>
-        for j in i..std.num.min(i + k, x.cards.len()) { draw_card(mut v, look, s, j, x.cards[j], size) }
+        for j in i..std.num.min(i + k, x.cards.len()) { draw_card(mut v, look, s, j, x.cards[j], size, .Scroll(0.0), "", 0.0, 0.0) }
     }
 }
 
@@ -450,48 +474,57 @@ fn draw_shelf_head(mut v: ui.View<Msg>, look: Look, s: State, of: str, name: str
     }
 }
 
-/// A shelf's row of covers with smooth horizontal scrolling and arrow buttons.
+/// A shelf's horizontally scrollable line of covers; with `more`, a way to all of them if there are any more.
 fn draw_shelf(mut v: ui.View<Msg>, look: Look, s: State, x: Shelf, more: bool) {
-    let view_w = s.inner_w()
-    let (k, size) = cards(view_w)
-    let gap: f32 = 20.0
-    let step = size + gap
-    let total_w: f32 = if x.cards.is_empty() { 0.0 } else { x.cards.len().to_f32() * step - gap }
+    let (k, size) = cards(s.inner_w())
+    let n = x.cards.len()
+    let gap_w: f32 = 20.0
+    let view_w = std.f32.max(s.inner_w(), 1.0)
+    let total_w = if n == 0 { 0.0 } else { n.to_f32() * size + (n - 1).to_f32() * gap_w }
     let max_scroll = std.f32.max(total_w - view_w, 0.0)
-    let key = "${s.place.key()}|${x.name}"
-    let scroll = std.f32.clamp(s.shelf_scroll.get_cloned(key) ?? 0.0, 0.0, max_scroll)
-    let page_step = std.f32.max(k.to_f32() * step, step)
-    v.row("title", ui.Box { h: px(62.0), gap: 8.0, align: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 14.0 } }) { v =>
+    let skey = "${s.place.key()}|${x.name}"
+    let scroll = std.f32.clamp(s.shelf_scroll.get_cloned(skey) ?? 0.0, 0.0, max_scroll)
+    let step = (size + gap_w) * std.num.max(k - 1, 1).to_f32()
+    v.row("title", ui.Box { h: px(62.0), gap: 10.0, align: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 14.0 } }) { v =>
         line(mut v, "t", x.name, .Fill, type_of(23.0, HALF, TEXT))
         if max_scroll > 0.0 {
-            icon(mut v, s.way(), "prev", "chevron.left", "Назад", 30.0, 14.0, if scroll > 0.5 { TEXT } else { FAINT }, .ShelfScroll { key: key.clone(), delta: -page_step, max: max_scroll })
-            icon(mut v, s.way(), "next", "chevron.right", "Вперёд", 30.0, 14.0, if scroll < max_scroll - 0.5 { TEXT } else { FAINT }, .ShelfScroll { key: key.clone(), delta: page_step, max: max_scroll })
+            icon(mut v, s.way(), "prev", "chevron.left", "Назад", 30.0, 14.0, if scroll <= 0.5 { 0x4a4143 } else { DIM }, .ShelfScroll { key: skey.clone(), delta: -step, max: max_scroll })
+            icon(mut v, s.way(), "next", "chevron.right", "Вперёд", 30.0, 14.0, if scroll >= max_scroll - 0.5 { 0x4a4143 } else { DIM }, .ShelfScroll { key: skey.clone(), delta: step, max: max_scroll })
         }
-        if more && x.cards.len() > k && s.place is .List(u) { words_button(mut v, "all", "Показать все", type_of(14.5, HALF, DIM), .Go(.Shelf { of: u.clone(), name: x.name.clone() })) }
+        if more && n > k && s.place is .List(u) { words_button(mut v, "all", "Показать все", type_of(14.5, HALF, DIM), .Go(.Shelf { of: u.clone(), name: x.name.clone() })) }
     }
-    let first = std.num.min((scroll / step).to_u64(), x.cards.len())
-    let offset = scroll - first.to_f32() * step
-    let end = std.num.min(first + k + 2, x.cards.len())
-    v.row("clip", ui.Box { h: px(size + 74.0), justify: .End, style: v.style(ui.Style { clip_children: true }) }) { v =>
-        v.row("track", ui.Box { w: px(view_w + offset), h: .Fill, gap }) { v =>
-            for j in first..end { draw_card_scrolled(mut v, look, s, j, x.cards[j], size, key.clone(), max_scroll) }
+    if max_scroll <= 0.0 {
+        draw_cards(mut v, look, s, x, 0)
+        return
+    }
+    let stride = size + gap_w
+    let first = std.num.min((scroll / stride).to_u64(), n)
+    let end = std.num.min(first + (view_w / stride).to_u64() + 2, n)
+    let lead = scroll - first.to_f32() * stride
+    v.row("hscroll", ui.Box { w: px(view_w), h: px(size + 74.0), justify: .End, style: v.style(ui.Style { clip_children: true }) }) { v =>
+        v.row("track", ui.Box { w: px(view_w + lead), h: .Fill, gap: gap_w }) { v =>
+            for j in first..end { draw_card(mut v, look, s, j, x.cards[j], size, .Scroll(0.0), skey.clone(), scroll, max_scroll) }
         }
-        v.on_input { move e => match e.kind {
-            .Wheel { dx, dy, .. } => {
-                if dx.abs() > dy.abs() && max_scroll > 0.0 { .Send(.ShelfScroll { key: key.clone(), delta: dx, max: max_scroll }) }
-                else if dy != 0.0 { .Send(.Scroll(dy)) }
-                else { .Pass }
+        v.on_input { move e => shelf_wheel_reply(e, skey, scroll, max_scroll) }
+    }
+}
+
+priv fn shelf_wheel_reply(e: ui.InputEvent, skey: str, _scroll: f32, max_scroll: f32) -> ui.Reply<Msg> {
+    if e.kind is .Wheel { dx, dy, .. } {
+        if max_scroll > 0.0 {
+            if dx.abs() > dy.abs() && dx != 0.0 {
+                return .Send(.ShelfScroll { key: skey.clone(), delta: dx, max: max_scroll })
             }
-            _ => .Pass
-        } }
+            if e.mods.shift && dy != 0.0 {
+                return .Send(.ShelfScroll { key: skey.clone(), delta: dy, max: max_scroll })
+            }
+        }
+        return .Send(.Scroll(dy))
     }
+    .Pass
 }
 
-fn draw_card(mut v: ui.View<Msg>, look: Look, s: State, j: u64, c: Card, size: f32) {
-    draw_card_scrolled(mut v, look, s, j, c, size, "", 0.0)
-}
-
-fn draw_card_scrolled(mut v: ui.View<Msg>, look: Look, s: State, j: u64, c: Card, size: f32, shelf_key: str, max_scroll: f32) {
+fn draw_card(mut v: ui.View<Msg>, look: Look, s: State, j: u64, c: Card, size: f32, _fallback: Msg, skey: str, scroll: f32, max_scroll: f32) {
     let round = c.uri.starts_with("spotify:artist:") || c.uri.starts_with("local:artist:")
     let hot = (!s.rolling && v.hover_within(v.scope_id().index(j)))
     v.col_ix(j, ui.Box { w: px(size), h: .Fill, gap: 0.0 }) { v =>
@@ -509,15 +542,11 @@ fn draw_card_scrolled(mut v: ui.View<Msg>, look: Look, s: State, j: u64, c: Card
         let under = if round { "Автор" } else if c.by.is_empty() { c.note } else if c.note.is_empty() { c.by } else { "${c.note}, ${c.by}" }
         v.text_box("b", under, .Fill, px(21.0), v.style(ui.Style { text_align: .Some(if round { .Center } else { .Left }), ..type_of(14.0, REGULAR, DIM) }))
     }
-    let held = s.drag is .Some(_)
-    v.on_input { move e => match e.kind {
-        .Wheel { dx, dy, .. } => {
-            if dx.abs() > dy.abs() && max_scroll > 0.0 && !shelf_key.is_empty() {
-                .Send(.ShelfScroll { key: shelf_key.clone(), delta: dx, max: max_scroll })
-            } else {
-                .Send(.Scroll(dy))
-            }
+    v.on_input { move e =>
+        if e.kind is .Wheel { .. } {
+            shelf_wheel_reply(e, skey, scroll, max_scroll)
+        } else {
+            spot_input(e, .Card(c.uri.clone()), .Scroll(wheel_of(e)), s.drag is .Some(_))
         }
-        _ => spot_input(e, .Card(c.uri.clone()), .Scroll(0.0), held)
-    } }
+    }
 }

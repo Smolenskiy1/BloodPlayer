@@ -1,0 +1,121 @@
+namespace vorbis
+
+// CRC-32 with polynomial 0x04c11db7, highest bit first, from zero: eight tables, so eight bytes go in one step.
+priv fn build_crc() -> [u32; 2048] {
+    let t: [u32; 2048] = [0; 2048]
+    for i in 0..256 {
+        let r = i.to_u32() << 24
+        for _ in 0..8 {
+            r = if (r >> 31) != 0 { (r << 1) ^ 0x04c1_1db7 } else { r << 1 }
+        }
+        t[i] = r
+    }
+    for i in 256..2048 {
+        let r = t[i - 256]
+        t[i] = (r << 8) ^ t[(r >> 24).to_u64()]
+    }
+    t
+}
+
+priv const CRC: [u32; 2048] = build_crc()
+
+priv fn crc(start: u32, data: [u8]) -> u32 {
+    let r = start
+    let n = data.len()
+    let i: u64 = 0
+    while i + 8 <= n {
+        let a = std.bytes.load_u32_be(data, i) ^ r
+        let b = std.bytes.load_u32_be(data, i + 4)
+        r = CRC[1792 + (a >> 24).to_u64()] ^ CRC[1536 + ((a >> 16) & 255).to_u64()]
+            ^ CRC[1280 + ((a >> 8) & 255).to_u64()] ^ CRC[1024 + (a & 255).to_u64()]
+            ^ CRC[768 + (b >> 24).to_u64()] ^ CRC[512 + ((b >> 16) & 255).to_u64()]
+            ^ CRC[256 + ((b >> 8) & 255).to_u64()] ^ CRC[(b & 255).to_u64()]
+        i += 8
+    }
+    while i < n {
+        r = (r << 8) ^ CRC[((r >> 24) ^ data[i].to_u32()).to_u64()]
+        i += 1
+    }
+    r
+}
+
+priv const NO_CRC: [u8; 4] = [0; 4]
+
+/// The checksum of a whole page, whose own four checksum bytes count as zero.
+priv fn page_crc(page: [u8]) -> u32 {
+    crc(crc(crc(0, page[0..22]), NO_CRC), page[26..page.len()])
+}
+
+/// An Ogg page inside some bytes.
+@derive(Copy, Eq, Show)
+pub struct Page {
+    /// Where the page starts in the bytes, and how long it is.
+    pub at: u64
+    pub len: u64
+    /// The frame at which the page's last finished packet ends; -1 when no packet ends on this page.
+    pub granule: i64
+    pub serial: u32
+    pub sequence: u32
+    /// The page starts in the middle of a packet; begins its stream; ends its stream.
+    pub continued: bool
+    pub first: bool
+    pub last: bool
+}
+
+@derive(Copy)
+priv enum Found {
+    Whole(Page),
+    /// More bytes are needed; nothing before `from` is part of a page.
+    Short { from: u64 },
+}
+
+/// The next whole page with a right checksum at or after `from`. `bad` counts pages passed over for a wrong one.
+priv fn next_page(data: [u8], from: u64, mut bad: u64) -> Found {
+    let n = data.len()
+    let at = from
+    while at + 4 <= n {
+        at = data.find_byte(at, n, 'O')
+        if at + 4 > n { break }
+        if std.bytes.load_u32_be(data, at) != 0x4f67_6753 {
+            at += 1
+            continue
+        }
+        if at + 27 > n { return .Short { from: at } }
+        if data[at + 4] != 0 {
+            at += 1
+            continue
+        }
+        let head = 27 + data[at + 26].to_u64()
+        if at + head > n { return .Short { from: at } }
+        let len = head
+        for i in at + 27..at + head { len += data[i].to_u64() }
+        if at + len > n { return .Short { from: at } }
+        if page_crc(data[at..at + len]) != std.bytes.load_u32_le(data, at + 22) {
+            bad += 1
+            at += 1
+            continue
+        }
+        let flags = data[at + 5]
+        return .Whole(Page {
+            at,
+            len,
+            granule: std.bytes.load_i64_le(data, at + 6),
+            serial: std.bytes.load_u32_le(data, at + 14),
+            sequence: std.bytes.load_u32_le(data, at + 18),
+            continued: (flags & 1) != 0,
+            first: (flags & 2) != 0,
+            last: (flags & 4) != 0,
+        })
+    }
+    .Short { from: std.num.min(at, n) }
+}
+
+/// Finds the next whole, intact Ogg page at or after `from`: for guessing where to seek, and for a song's length (the
+/// `granule` of the last page of its last 64 KiB).
+pub fn find_page(bytes: [u8], from: u64) -> Option<Page> {
+    let bad: u64 = 0
+    match next_page(bytes, from, mut bad) {
+        .Whole(page) => .Some(page),
+        .Short { .. } => .None,
+    }
+}

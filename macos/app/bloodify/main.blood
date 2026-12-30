@@ -29,7 +29,7 @@ struct Dirs { state: str, cache: str, visuals: str, covers: str, fonts: str }
 
 priv fn dirs(m: Mode) -> Dirs needs { std.sys.Env, std.sys.Fs, MacWindow } {
     let home = std.sys.Env.var("HOME") ?? "/tmp"
-    let (state, cache) = if m.home.is_empty() { ("$home/Library/Application Support/bloodPlayer", "$home/Library/Caches/bloodPlayer") } else { (m.home.clone(), "${m.home}/cache") }
+    let (state, cache) = if m.home.is_empty() { ("$home/Library/Application Support/Bloodify", "$home/Library/Caches/Bloodify") } else { (m.home.clone(), "${m.home}/cache") }
     let b: [u8; 1024] = [0; 1024]
     let n = MacWindow.resources(mut b)
     let res = std.text.from_utf8_lossy(b[0..n])
@@ -140,7 +140,7 @@ pub fn run_app(move mode: Mode, each: (u64, State) -> bool) -> u8 needs { MacAny
 priv fn window_loop(
     mode: Mode, d: Dirs, mut s: State, began: u64, news: std.sync.Channel<News>, told: std.sync.Channel<Told>, deck: std.sync.Channel<ToPlayer>, late: std.sync.Channel<ToPlayer>, library: std.sync.Channel<ToLibrary>, chores: std.sync.Channel<Chore>,
     painted: std.sync.Channel<Painted>, screen: std.sync.Channel<ToScreen>, now: std.sync.Mutex<Now>, frame: std.sync.Mutex<Frame>, each: (u64, State) -> bool,
-) -> u8 needs { MacAny, MacWindow, ui.WindowHost, ui.MacUnsafeHost, std.sys.Clock, std.sys.Stdio } {
+) -> u8 needs { MacAny, MacWindow, ui.WindowHost, ui.MacUnsafeHost, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
     let bare = mode.quiet && !mode.window
     MacWindow.before()
     let r = if bare { ui.app.Runner.open_headless<ui.app.Main, Msg>() } else { ui.app.Runner.open<ui.app.Main, Msg>() }
@@ -160,6 +160,19 @@ priv fn window_loop(
     let zoomed: f32 = 1.0
     let followed = false
     let base: (u64, f64, u64) = (0, 0.0, 0)
+    let yt_pending_url: str = ""
+    let yt_pending_dir: str = ""
+    let yt_pending_save: bool = false
+    let yt_prefetched: Set<str> = Set.new()
+    let yt_last_now: u32 = 0
+    let ym_wave_busy: bool = false
+    let lrc_tried_for: u32 = 0
+    if s.place is .List(u) && u == WAVE && s.lib.list(WAVE) is .None {
+        s.place = .Home
+    }
+    if s.ym_enabled && MacWindow.ym_has_token() != 0 {
+        MacWindow.ym_sync()
+    }
     loop {
         // What is drawn in one round is shown at the start of the next: AppKit goes on after both.
         followed = !followed && MacWindow.follow() != 0
@@ -201,8 +214,8 @@ priv fn window_loop(
             look.apart = line
             r.invalidate(ui.app.MAIN)
         }
-        // Without a window nobody else asks for a look at the song.
-        let ticking = bare && s.play.on && !s.play.loading && !s.stage && !mode.hidden && MacAny.visible() != 0
+        // UI renders the progress bar and clock directly — tick smoothly while playing.
+        let ticking = s.play.on && !s.play.loading && !s.stage && !mode.hidden && MacAny.visible() != 0
         if look.wide_since > 0 {
             look.wide = std.f32.min(((t - look.wide_since) / 1_000_000).to_f32() / 220.0, 1.0)
             if look.wide >= 1.0 { look.wide_since = 0 }
@@ -220,7 +233,7 @@ priv fn window_loop(
                 if scripted { sh.every("script", std.time.millis(mode.beat.to_i64()), .Nothing) }
                 if fading { sh.every("fade", std.time.millis(8), .Nothing) }
                 if s.play.loading { sh.every("load", std.time.seconds(1), .Waited) }
-                if ticking { sh.every("clock", std.time.millis(if bare { 250 } else { 125 }), .Tick) }
+                if ticking { sh.every("clock", std.time.millis(100), .Tick) }
             },
             { _id, s, mut v => draw(mut v, look, s) },
             { mut s, move m, mut c => on(mut s, move m, mut c) },
@@ -248,6 +261,7 @@ priv fn window_loop(
 
         // What came from outside, in the order in which it matters.
         let changed = false
+        let cmds = ui.Cmds.new<Msg>()
         let q: Vec<Msg> = []
         let menu: Vec<Msg> = []
         let value: f64 = 0.0
@@ -265,6 +279,439 @@ priv fn window_loop(
                     s.go(.List(LOCAL))
                     changed = true
                 }
+            } else if what == 51 {
+                if value == 0.0 {
+                    let b: [u8; 4096] = [0; 4096]
+                    let k = MacWindow.path(mut b)
+                    let dir = std.text.from_utf8_lossy(b[0..k])
+                    if k > 0 && !s.folders.contains(dir) {
+                        s.folders.push(dir)
+                    }
+                    s.asks.push(.Folders(s.folders.clone()))
+                    s.stirs += 1
+                    s.say("Аудио сохранено в медиатеку", .Plain, mut cmds)
+                } else if value == 2.0 {
+                    s.dialog = .Some(.YtDlpMissing { url: yt_pending_url.clone(), save: yt_pending_save })
+                } else {
+                    s.say("Не удалось скачать (проверьте ссылку)", .Grave, mut cmds)
+                }
+                changed = true
+            } else if what == 52 {
+                if value == 0.0 {
+                    let b: [u8; 4096] = [0; 4096]
+                    let k = MacWindow.path(mut b)
+                    let payload = std.text.from_utf8_lossy(b[0..k])
+                    let parts = payload.split("\n")
+                    if parts.len() >= 4 {
+                        let title = parts[0].clone()
+                        let by = parts[1].clone()
+                        let dur_s = std.num.parse_f64(parts[2]) ?? 0.0
+                        let stream_url = parts[3].clone()
+                        let cover = if parts.len() >= 5 && !parts[4].is_empty() { parts[4].clone() } else { stream_url.clone() }
+                        let in_pl = if s.queue.now is .Some(cur) { s.lib.songs.get(cur.song).uri.starts_with("yt:") } else { false }
+                        let idx: u32 = if in_pl {
+                            let cur_song = if s.queue.now is .Some(cur) { cur.song } else { 0 }
+                            s.lib.songs.resolve(cur_song, stream_url.clone(), cover.clone())
+                            cur_song
+                        } else {
+                            s.wave_mode = 0
+                            let n = s.lib.songs.put(Song { uri: stream_url.clone(), name: title, by, cover: cover.clone(), ms: (dur_s * 1000.0).to_u64() })
+                            s.queue.start(WAVE, "Волна", [n], .Some(0))
+                            set_wave(mut s, [n])
+                            n
+                        }
+                        s.ticket += 1
+                        s.playing = s.ticket
+                        s.ready = .None
+                        s.play = Play { song: .Some(idx), on: true, loading: true }
+                        s.orders.push(.Play { ticket: s.playing, uri: stream_url, from_ms: 0, paused: false })
+                        s.stirs += 1
+                        s.say(if in_pl { "Трек загружен" } else { "Поток запущен" }, .Plain, mut cmds)
+                    } else {
+                        s.say("Не удалось получить аудиопоток", .Grave, mut cmds)
+                    }
+                } else if value == 2.0 {
+                    s.dialog = .Some(.YtDlpMissing { url: yt_pending_url.clone(), save: yt_pending_save })
+                } else {
+                    if s.queue.from == WAVE && s.queue.peek(false) is .Some(_) {
+                        s.say("Трек недоступен — пропускаю…", .Grave, mut cmds)
+                        s.skip(false, mut cmds)
+                    } else {
+                        s.say("Не удалось получить аудиопоток", .Grave, mut cmds)
+                    }
+                }
+                changed = true
+            } else if what == 54 {
+                if value == 0.0 {
+                    let b: [u8; 4096] = [0; 4096]
+                    let k = MacWindow.path(mut b)
+                    let tsv_path = std.text.from_utf8_lossy(b[0..k])
+                    let raw = (try std.sys.Fs.read_text(tsv_path)).ok() ?? ""
+                    let idxs: Vec<u32> = []
+                    let first_url: str = ""
+                    for line in raw.split("\n") {
+                        let ln = line.trim()
+                        if ln.is_empty() { continue }
+                        let cols = ln.split("\t")
+                        if cols.len() < 4 { continue }
+                        let url = cols[3].trim()
+                        if url.is_empty() || url == "NA" { continue }
+                        let title = if cols[0].trim().is_empty() || cols[0].trim() == "NA" { "Трек" } else { cols[0].trim() }
+                        let by = if cols[1].trim() == "NA" { "" } else { cols[1].trim() }
+                        let dur_s = std.num.parse_f64(cols[2].trim()) ?? 0.0
+                        let idx = s.lib.songs.put(Song { uri: "yt:$url", name: title, by, ms: (dur_s * 1000.0).to_u64() })
+                        if idxs.is_empty() { first_url = url.clone() }
+                        idxs.push(idx)
+                    }
+                    if !idxs.is_empty() && !first_url.is_empty() {
+                        s.wave_mode = 0
+                        s.queue.start(WAVE, "Волна", idxs.clone(), .Some(0))
+                        set_wave(mut s, idxs.clone())
+                        s.ticket += 1
+                        s.playing = s.ticket
+                        s.ready = .None
+                        s.play = Play { song: .Some(idxs[0]), on: true, loading: true }
+                        s.orders.push(.Stop)
+                        yt_pending_url = first_url.clone()
+                        yt_pending_dir = ""
+                        yt_pending_save = false
+                        yt_prefetched.clear()
+                        yt_last_now = idxs[0]
+                        MacWindow.yt_fetch(first_url, "", 0)
+                        prefetch_ahead(s, mut yt_prefetched)
+                        s.stirs += 1
+                        s.say("Плейлист загружен (${idxs.len()} треков)", .Plain, mut cmds)
+                    } else {
+                        s.say("Плейлист пуст или недоступен", .Grave, mut cmds)
+                    }
+                } else if value == 2.0 {
+                    s.dialog = .Some(.YtDlpMissing { url: yt_pending_url.clone(), save: yt_pending_save })
+                } else {
+                    s.say("Не удалось загрузить плейлист", .Grave, mut cmds)
+                }
+                changed = true
+            } else if what == 55 {
+                let b: [u8; 1024] = [0; 1024]
+                loop {
+                    let k = MacWindow.thumb(mut b)
+                    if k == 0 { break }
+                    let payload = std.text.from_utf8_lossy(b[0..k])
+                    let parts = payload.split("\n")
+                    if parts.len() >= 2 {
+                        let key = if parts[0].starts_with("ym:") { parts[0].clone() } else { "yt:${parts[0]}" }
+                        let cover = parts[1].clone()
+                        if s.lib.songs.find(key) is .Some(idx) {
+                            let old = s.lib.songs.get(idx).to_owned()
+                            let _ = s.lib.songs.put(Song { cover: cover.clone(), ..old })
+                            s.stirs += 1
+                            changed = true
+                        }
+                        if key.starts_with("ym:") {
+                            let touched = false
+                            for sh in mut s.home {
+                                for c in mut sh.cards {
+                                    if c.cover == key {
+                                        c.cover = cover.clone()
+                                        touched = true
+                                    }
+                                }
+                            }
+                            if touched {
+                                s.shelf_rev += 1
+                                s.stirs += 1
+                                changed = true
+                            }
+                        }
+                    }
+                }
+            } else if what == 56 {
+                let b: [u8; 1536] = [0; 1536]
+                loop {
+                    let k = MacWindow.prefetched(mut b)
+                    if k == 0 { break }
+                    let payload = std.text.from_utf8_lossy(b[0..k])
+                    let parts = payload.split("\n")
+                    if parts.len() >= 2 {
+                        let key = "yt:${parts[0]}"
+                        let local_uri = parts[1].clone()
+                        if s.lib.songs.find(key) is .Some(idx) {
+                            s.lib.songs.resolve(idx, local_uri, "")
+                            s.stirs += 1
+                            changed = true
+                        }
+                    }
+                }
+            } else if what == 61 {
+                if value == 0.0 {
+                    let b: [u8; 8192] = [0; 8192]
+                    let k = MacWindow.ym_result(mut b)
+                    let payload = std.text.from_utf8_lossy(b[0..k])
+                    let parts = payload.split("\n")
+                    if parts.len() >= 2 {
+                        s.ym_user = parts[0].clone()
+                        let cdir = parts[1].clone()
+                        let liked_raw = (try std.sys.Fs.read_text("$cdir/ym_liked.tsv")).ok() ?? ""
+                        let lrows: Vec<Row> = []
+                        for ln in liked_raw.split("\n") {
+                            let t = ln.trim()
+                            if t.is_empty() { continue }
+                            let c = t.split("\t")
+                            if c.len() < 4 { continue }
+                            let id = c[0].trim()
+                            let title = c[1].trim()
+                            let by = c[2].trim()
+                            let ms = std.num.parse_u64(c[3].trim()) ?? 0
+                            let idx = s.lib.songs.put(Song { uri: "ym:$id", name: title, by, ms })
+                            lrows.push(Row { mark: "yml:$id", song: idx })
+                        }
+                        s.lib.fresh(List { uri: YM_LIKED, name: "Мне нравится (Яндекс)", about: "Яндекс Музыка", cover: YM_LIKED, rows: lrows.clone(), total: lrows.len(), can_edit: false })
+                        let side: Vec<Side> = []
+                        let prev_pins: Map<str, u64> = Map.new()
+                        for x in s.lib.side {
+                            if x.uri.starts_with("ym:") {
+                                prev_pins.insert(x.uri.clone(), x.pinned)
+                            } else {
+                                side.push(x.clone())
+                            }
+                        }
+                        let next_pin: u64 = 100
+                        if !s.ym_hidden.contains(YM_LIKED) {
+                            let lp = if s.ym_unpinned.contains(YM_LIKED) { 0u64 } else { prev_pins.get_cloned(YM_LIKED) ?? next_pin }
+                            next_pin += 1
+                            side.insert(0, Side { uri: YM_LIKED, name: "Мне нравится (Яндекс)", by: "Яндекс Музыка", cover: YM_LIKED, mine: true, pinned: lp }) ?? {}
+                        }
+                        let pls_raw = (try std.sys.Fs.read_text("$cdir/ym_playlists.tsv")).ok() ?? ""
+                        for ln in pls_raw.split("\n") {
+                            let t = ln.trim()
+                            if t.is_empty() { continue }
+                            let c = t.split("\t")
+                            if c.len() < 2 { continue }
+                            let kind = c[0].trim()
+                            let pname = c[1].trim()
+                            let u = "$YM_PL$kind"
+                            if s.ym_hidden.contains(u) { continue }
+                            let pp = if s.ym_unpinned.contains(u) { 0u64 } else { prev_pins.get_cloned(u) ?? next_pin }
+                            next_pin += 1
+                            side.push(Side { uri: u.clone(), name: pname, by: "Яндекс Музыка", cover: u, mine: true, pinned: pp })
+                        }
+                        s.lib.side = side
+                        let home: Vec<Shelf> = []
+                        for sh in s.home { if !sh.name.starts_with("Яндекс Музыка") { home.push(sh.clone()) } }
+                        let ym_pl_cards: Vec<Card> = []
+                        for x in s.lib.side {
+                            if x.uri.starts_with("ym:") {
+                                ym_pl_cards.push(Card { uri: x.uri.clone(), name: x.name.clone(), by: "Яндекс Музыка", cover: x.cover.clone() })
+                            }
+                        }
+                        if !ym_pl_cards.is_empty() {
+                            home.push(Shelf { name: "Яндекс Музыка · Плейлисты", cards: ym_pl_cards })
+                        }
+                        let new_raw = (try std.sys.Fs.read_text("$cdir/ym_new.tsv")).ok() ?? ""
+                        let new_rows: Vec<Row> = []
+                        let new_cards: Vec<Card> = []
+                        let seen_ar: Set<str> = Set.new()
+                        let ar_cards: Vec<Card> = []
+                        for ln in new_raw.split("\n") {
+                            let t = ln.trim()
+                            if t.is_empty() { continue }
+                            let c = t.split("\t")
+                            if c.len() < 4 { continue }
+                            let id = c[0].trim()
+                            let title = c[1].trim()
+                            let by = c[2].trim()
+                            let ms = std.num.parse_u64(c[3].trim()) ?? 0
+                            let idx = s.lib.songs.put(Song { uri: "ym:$id", name: title.clone(), by: by.clone(), ms })
+                            new_rows.push(Row { mark: "ymc:$id", song: idx })
+                            if new_cards.len() < 24 {
+                                new_cards.push(Card { uri: "ym:chart", name: title, by: by.clone(), cover: "ym:$id" })
+                            }
+                            if !by.is_empty() && !seen_ar.contains(by) && ar_cards.len() < 24 {
+                                seen_ar.insert(by.clone())
+                                ar_cards.push(Card { uri: "ym:chart", name: by, by: "Автор", cover: "ym:$id" })
+                            }
+                        }
+                        if !new_rows.is_empty() {
+                            s.lib.fresh(List { uri: "ym:chart", name: "Чарт Яндекс Музыки", about: "Популярные и новые треки", cover: YM_LIKED, rows: new_rows.clone(), total: new_rows.len(), can_edit: false })
+                            home.push(Shelf { name: "Яндекс Музыка · Новое и популярное", cards: new_cards })
+                        }
+                        if !ar_cards.is_empty() {
+                            home.push(Shelf { name: "Яндекс Музыка · Авторы", cards: ar_cards })
+                        }
+                        s.home = home
+                        s.lib.rev += 1
+                        s.stirs += 1
+                        s.say("Яндекс Музыка подключена (${s.ym_user})", .Plain, mut cmds)
+                    }
+                } else {
+                    s.say("Не удалось подключиться к Яндекс Музыке (проверьте токен)", .Grave, mut cmds)
+                }
+                changed = true
+            } else if what == 62 {
+                if value == 0.0 {
+                    let b: [u8; 8192] = [0; 8192]
+                    let k = MacWindow.ym_result(mut b)
+                    let payload = std.text.from_utf8_lossy(b[0..k])
+                    let parts = payload.split("\n")
+                    if parts.len() >= 3 {
+                        let kind = parts[0].trim()
+                        let pname = parts[1].trim()
+                        let tsv = parts[2].trim()
+                        let raw = (try std.sys.Fs.read_text(tsv)).ok() ?? ""
+                        let rows: Vec<Row> = []
+                        for ln in raw.split("\n") {
+                            let t = ln.trim()
+                            if t.is_empty() { continue }
+                            let c = t.split("\t")
+                            if c.len() < 4 { continue }
+                            let id = c[0].trim()
+                            let title = c[1].trim()
+                            let by = c[2].trim()
+                            let ms = std.num.parse_u64(c[3].trim()) ?? 0
+                            let idx = s.lib.songs.put(Song { uri: "ym:$id", name: title, by, ms })
+                            rows.push(Row { mark: "ymp:$kind:$id", song: idx })
+                        }
+                        let u = "$YM_PL$kind"
+                        s.lib.fresh(List { uri: u.clone(), name: pname.clone(), about: "Яндекс Музыка", cover: u.clone(), rows: rows.clone(), total: rows.len(), can_edit: false })
+                        s.lib.rev += 1
+                        s.stirs += 1
+                        if s.when_here is .Some((want_u, mixed)) && want_u == u && !rows.is_empty() {
+                            s.when_here = .None
+                            let first_idx = rows[0].song
+                            let first_uri = s.lib.songs.get(first_idx).uri.clone()
+                            let idxs = [r.song for r in rows]
+                            s.queue.shuffle = mixed
+                            s.queue.start(u, pname, idxs, .Some(0))
+                            s.ticket += 1
+                            s.playing = s.ticket
+                            s.ready = .None
+                            s.play = Play { song: .Some(first_idx), on: true, loading: true }
+                            if first_uri.starts_with("ym:") {
+                                s.orders.push(.Stop)
+                                MacWindow.ym_fetch(first_uri.replace("ym:", ""))
+                            } else {
+                                s.orders.push(.Play { ticket: s.playing, uri: first_uri, from_ms: 0, paused: false })
+                            }
+                        }
+                    }
+                } else {
+                    s.say("Не удалось загрузить плейлист Яндекс Музыки", .Grave, mut cmds)
+                }
+                changed = true
+            } else if what == 63 {
+                if value == 0.0 {
+                    let b: [u8; 8192] = [0; 8192]
+                    let k = MacWindow.ym_result(mut b)
+                    let payload = std.text.from_utf8_lossy(b[0..k])
+                    let parts = payload.split("\n")
+                    if parts.len() >= 2 {
+                        let tid = parts[0].trim()
+                        let file_uri = parts[1].trim()
+                        if s.queue.now is .Some(cur) && s.lib.songs.get(cur.song).uri == "ym:$tid" {
+                            s.lib.songs.resolve(cur.song, file_uri.clone(), "")
+                            s.ticket += 1
+                            s.playing = s.ticket
+                            s.ready = .None
+                            s.play = Play { song: .Some(cur.song), on: true, loading: true }
+                            s.orders.push(.Play { ticket: s.playing, uri: file_uri, from_ms: 0, paused: false })
+                            s.stirs += 1
+                        } else if s.lib.songs.find("ym:$tid") is .Some(idx) {
+                            s.lib.songs.resolve(idx, file_uri, "")
+                        }
+                    }
+                } else {
+                    s.say("Не удалось загрузить трек из Яндекс Музыки", .Grave, mut cmds)
+                }
+                changed = true
+            } else if what == 64 {
+                ym_wave_busy = false
+                if value == 0.0 || value == 2.0 {
+                    let append = value == 2.0
+                    let b: [u8; 8192] = [0; 8192]
+                    let k = MacWindow.ym_result(mut b)
+                    let tsv = std.text.from_utf8_lossy(b[0..k]).trim()
+                    let raw = (try std.sys.Fs.read_text(tsv)).ok() ?? ""
+                    let idxs: Vec<u32> = []
+                    let first_id: str = ""
+                    for ln in raw.split("\n") {
+                        let t = ln.trim()
+                        if t.is_empty() { continue }
+                        let c = t.split("\t")
+                        if c.len() < 4 { continue }
+                        let id = c[0].trim()
+                        let title = c[1].trim()
+                        let by = c[2].trim()
+                        let ms = std.num.parse_u64(c[3].trim()) ?? 0
+                        let idx = s.lib.songs.put(Song { uri: "ym:$id", name: title, by, ms })
+                        if idxs.is_empty() { first_id = id }
+                        idxs.push(idx)
+                    }
+                    if !idxs.is_empty() {
+                        if append {
+                            for idx in idxs {
+                                if !s.queue.context.contains(idx) {
+                                    s.queue.context.push(idx)
+                                    let p = s.queue.context.len() - 1
+                                    s.ticket += 1
+                                    s.queue.rest.push(Entry { key: s.ticket, song: idx, place: p })
+                                }
+                            }
+                            set_wave(mut s, s.queue.context.clone())
+                            s.stirs += 1
+                        } else if !first_id.is_empty() {
+                            s.wave_mode = 1
+                            s.queue.start(WAVE, "Волна", idxs.clone(), .Some(0))
+                            set_wave(mut s, idxs.clone())
+                            s.ticket += 1
+                            s.playing = s.ticket
+                            s.ready = .None
+                            s.play = Play { song: .Some(idxs[0]), on: true, loading: true }
+                            s.orders.push(.Stop)
+                            MacWindow.ym_fetch(first_id)
+                            s.stirs += 1
+                            s.say("Моя волна запущена (${idxs.len()} треков)", .Plain, mut cmds)
+                        }
+                    } else if !append {
+                        s.say("Моя волна пуста", .Grave, mut cmds)
+                    }
+                } else {
+                    s.say("Не удалось загрузить Мою волну", .Grave, mut cmds)
+                }
+                changed = true
+            } else if what == 65 {
+                if value == 0.0 {
+                    let b: [u8; 8192] = [0; 8192]
+                    let k = MacWindow.ym_result(mut b)
+                    let path = std.text.from_utf8_lossy(b[0..k]).trim()
+                    let raw = (try std.sys.Fs.read_text(path)).ok() ?? ""
+                    if !raw.is_empty() {
+                        let ls = sound.parse_lrc(raw)
+                        if !ls.is_empty() {
+                            s.words = .Timed([Verse { ms: l.ms, words: l.text.clone() } for l in ls])
+                        } else {
+                            s.words = .Plain(raw.lines())
+                        }
+                        s.stirs += 1
+                        changed = true
+                    } else {
+                        s.words = .Missing
+                        s.stirs += 1
+                        changed = true
+                    }
+                } else {
+                    s.words = .Missing
+                    s.stirs += 1
+                    changed = true
+                }
+            } else if what == 53 {
+                if value == 0.0 {
+                    s.say("yt-dlp установлен", .Plain, mut cmds)
+                    if !yt_pending_url.is_empty() {
+                        MacWindow.yt_fetch(yt_pending_url, yt_pending_dir, if yt_pending_save { 1 } else { 0 })
+                    }
+                } else {
+                    s.say("Не удалось установить yt-dlp", .Grave, mut cmds)
+                }
+                changed = true
             } else if what >= 20 { menu.push(said(what, value, s)) } else { q.push(said(what, value, s)) }
         }
         while script < mode.script.len() && (std.sys.Clock.now() - began) / 1_000_000 >= mode.script[script].0 {
@@ -277,7 +724,6 @@ priv fn window_loop(
         }
         // The menus' go round once more, as keys do: a field that opens gets the keyboard only once it is drawn.
         for m in menu { let _ = r.send(mut s, ui.app.MAIN, .Nothing, { mut _s, move _m, mut c => c.after(std.time.nanos(0), m.clone()) }) }
-        let cmds = ui.Cmds.new<Msg>()
         let ts: Vec<Told> = []
         let _ = told.drain(mut ts)
         for x in ts {
@@ -294,6 +740,14 @@ priv fn window_loop(
         for x in move ns {
             if x is .SignedIn { .. } && s.went[0] == 0 { s.went[0] = (t - began) / 1_000_000 }
             s.news(move x, mut cmds)
+            if (s.words is .Missing) && s.play.song is .Some(n) && n != lrc_tried_for {
+                lrc_tried_for = n
+                let song = s.lib.songs.get(n)
+                if !song.name.is_empty() {
+                    s.words = .Loading
+                    MacWindow.fetch_lyrics(song.by, song.name)
+                }
+            }
             changed = true
         }
         // Messages that these want later go the usual way.
@@ -361,9 +815,32 @@ priv fn window_loop(
                 .Say(_) => {}
                 .Browse(url) => MacAny.browse(url)
                 .Details => MacWindow.details("")
+                .YouTube { url, dir, save } => {
+                    yt_pending_url = url.clone()
+                    yt_pending_dir = dir.clone()
+                    yt_pending_save = save
+                    MacWindow.yt_fetch(url, dir, if save { 1 } else { 0 })
+                }
+                .YtDlpInstall => MacWindow.yt_install()
+                .YmSetToken(tok) => { let _ = MacWindow.ym_set_token(tok) }
+                .YmLogout => MacWindow.ym_logout()
+                .YmSync => MacWindow.ym_sync()
+                .YmPlaylist(kind) => MacWindow.ym_playlist(kind)
+                .YmFetch(id) => MacWindow.ym_fetch(id)
+                .YmWave => { ym_wave_busy = true; MacWindow.ym_wave(0) }
+                .YmLike { id, add } => MacWindow.ym_like(id, if add { 1 } else { 0 })
             }
         }
         l.follow(mut s, look, screen, mode.quiet)
+        let cur_song = s.play.song ?? 0
+        if cur_song != yt_last_now {
+            yt_last_now = cur_song
+            prefetch_ahead(s, mut yt_prefetched)
+        }
+        if s.wave_mode == 1 && s.queue.from == WAVE && !ym_wave_busy && s.queue.rest.len() <= 2 && s.ym_enabled && !s.ym_user.is_empty() {
+            ym_wave_busy = true
+            MacWindow.ym_wave(1)
+        }
 
         // The visual's newest picture
         if s.stage {
@@ -403,7 +880,7 @@ priv fn window_loop(
         }
         // Nothing is drawn for a window that nobody sees; it is drawn once when it is seen again.
         // The clock's wish is only heard when the window is drawn.
-        let wants_ticks = bare && s.play.on && !s.play.loading && !s.stage && !mode.hidden && MacAny.visible() != 0
+        let wants_ticks = s.play.on && !s.play.loading && !s.stage && !mode.hidden && MacAny.visible() != 0
         if wants_ticks != ticked {
             ticked = wants_ticks
             r.invalidate(ui.app.MAIN)
@@ -457,13 +934,53 @@ priv fn Lines.tell_line(mut l: Lines, s: State, d: Dirs, what: i32, anew: bool, 
 }
 
 /// What of the song's place the layers show. Not under anything that lies over the bar, and not where the pointer is.
-priv fn State.line_of_mac(s: State, bare: bool) -> i32 needs { MacWindow } {
-    if bare || !s.play.on || s.play.loading || s.stage || s.total() == 0 || (s.who is .Out | .Waiting) { return 0 }
-    if s.menu is .Some(_) || s.side_menu || s.adder is .Some(_) || s.palette is .Some(_) || s.dialog is .Some(_) || s.tip.shown || s.drag is .Some(d) && d.live { return 0 }
-    let y = MacWindow.pointer_up() / s.zoom.to_f64()
-    (if s.play.held is .Some(_) || y > 74.0 && y < 98.0 { 0 } else { 1 }) + (if s.w >= 1200.0 { 2 } else { 0 })
-}
+priv fn State.line_of_mac(_s: State, _bare: bool) -> i32 needs { MacWindow } { 0 }
 priv fn State.total(s: State) -> u64 { if s.song_now() is .Some(x) { x.ms } else { 0 } }
+
+/// Prefetches up to 3 upcoming `yt:` tracks in the queue into local temp files so switching is instant.
+priv fn prefetch_ahead(s: State, mut sent: Set<str>) needs { MacWindow } {
+    let queued: u64 = 0
+    for e in s.queue.mine {
+        if queued >= 3 { return }
+        let u = s.lib.songs.get(e.song).uri.clone()
+        if u.starts_with("yt:") {
+            let url = u.replace("yt:", "")
+            if !sent.contains(url) {
+                sent.insert(url.clone())
+                MacWindow.yt_prefetch(url)
+            }
+            queued += 1
+        }
+    }
+    for e in s.queue.rest {
+        if queued >= 3 { return }
+        let u = s.lib.songs.get(e.song).uri.clone()
+        if u.starts_with("yt:") {
+            let url = u.replace("yt:", "")
+            if !sent.contains(url) {
+                sent.insert(url.clone())
+                MacWindow.yt_prefetch(url)
+            }
+            queued += 1
+        }
+    }
+}
+
+/// Creates or updates the temporary "Волна" playlist pinned above "Любимые треки".
+priv fn set_wave(mut s: State, idxs: Vec<u32>) {
+    let rows: Vec<Row> = []
+    for i in 0..idxs.len() { rows.push(Row { mark: "wave:$i", song: idxs[i] }) }
+    let total = rows.len()
+    s.lib.fresh(List { uri: WAVE, name: "Волна", about: "Временный плейлист по ссылке", cover: WAVE, rows, total, can_edit: false })
+    let had = s.lib.side.any({ x => x.uri == WAVE })
+    if !had {
+        for x in mut s.lib.side {
+            if x.pinned > 0 { x.pinned += 1 }
+        }
+        s.lib.side.insert(0, Side { uri: WAVE, name: "Волна", by: "По ссылке", cover: WAVE, mine: true, pinned: 1 }) ?? {}
+    }
+    s.lib.rev += 1
+}
 
 /// Tells the visuals' thread what it needs to know when it changes.
 priv fn Lines.follow(mut l: Lines, mut s: State, look: Look, screen: std.sync.Channel<ToScreen>, quiet: bool) needs { MacWindow } {

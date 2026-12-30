@@ -215,11 +215,11 @@ test "a playlist dragged in the library moves in the person's own order, and und
     let h = r.s.side_cells().h
     r.turn(look, .Down { x: 100.0, y: line_of(r.s, "spotify:playlist:p2") })
     r.turn(look, .Move { x: 104.0, y: line_of(r.s, "spotify:playlist:p2") + 20.0 })
-    let to = line_of(r.s, "spotify:playlist:p6") + h * 0.35
+    let to = line_of(r.s, "spotify:playlist:p4") + h * 0.35
     r.turn(look, .Move { x: 110.0, y: to })
     r.turn(look, .Up { x: 110.0, y: to })
     let now = [x.uri.clone() for x in r.s.lib.side]
-    let at = now.find_index({ u => u == "spotify:playlist:p6" }) ?? 0
+    let at = now.find_index({ u => u == "spotify:playlist:p4" }) ?? 0
     assert now[at + 1] == "spotify:playlist:p2"
     assert r.s.asks.any({ a => a is .Change { .. } })
     on(mut r.s, .Undo, mut cmds)
@@ -449,13 +449,15 @@ test "the strip around the search field moves the window, the field doesn't" {
     defer look.close()
     let r = rig(look)
     let x = r.s.side_w()
-    r.turn(look, .Down { x: x + 250.0, y: 28.0 })
-    r.turn(look, .Up { x: x + 250.0, y: 28.0 })
+    let mid = x + r.s.main_w() * 0.5
+    r.turn(look, .Down { x: mid, y: 28.0 })
+    r.turn(look, .Up { x: mid, y: 28.0 })
     assert r.s.asking && r.s.wishes.is_empty()
     on(mut r.s, .Close, mut ui.Cmds.new<Msg>())
     r.w.invalidate()
-    r.turn(look, .Move { x: x + 120.0 + r.s.ask_w(), y: 28.0 })
-    r.turn(look, .Down { x: x + 120.0 + r.s.ask_w(), y: 28.0 })
+    let strip_x = x + 100.0
+    r.turn(look, .Move { x: strip_x, y: 28.0 })
+    r.turn(look, .Down { x: strip_x, y: 28.0 })
     assert r.s.wishes.any({ w => w is .DragWindow })
 }
 

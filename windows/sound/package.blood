@@ -1,0 +1,16 @@
+/// `sound`: the equalizer (`eq/`), local files (`files/`), and the speaker (`speaker/`).
+/// On Windows, `win/` implements audio output via WASAPI and local decoding via Media Foundation.
+Package {
+    name: "sound"
+    caps: []
+    test_caps: [.Clock, .Env, .Fs, .Process, .Scheduler, .Stdio]
+    ffi: Ffi {
+        symbols: ["sm_*"]
+        windows: Link {
+            c_sources: ["win/files.c", "win/speaker.c"]
+            include_dirs: ["win"]
+            c_flags: ["-std=c17", "-Os", "-Wall", "-Wextra"]
+            libs: ["ole32", "mmdevapi", "avrt", "mfplat", "mfreadwrite", "mfuuid", "propsys", "uuid"]
+        }
+    }
+}

@@ -181,12 +181,28 @@ priv fn arrange(mut side: Vec<Side>, what: str, put: Put) {
             (n, 0, "")
         }
     }
+    let target_pinned: bool = match put {
+        .Before(u) | .After(u) => if stretch(rest, u) is .Some((a, _)) { rest[a].pinned > 0 } else { false }
+        _ => false
+    }
     let was = part[0].depth
     part[0].inside = inside
-    for x in mut part { x.depth = x.depth - was + depth }
+    for x in mut part {
+        x.depth = x.depth - was + depth
+        if depth == 0 && (x.pinned > 0 || target_pinned) {
+            x.pinned = if target_pinned { 1 } else { 0 }
+        }
+    }
     side = [x.clone() for x in rest.slice(0, at)]
     for x in part { side.push(x.clone()) }
     for x in rest.slice(at, rest.len()) { side.push(x.clone()) }
+    let pnum: u64 = 1
+    for x in mut side {
+        if x.pinned > 0 && x.depth == 0 {
+            x.pinned = pnum
+            pnum += 1
+        }
+    }
 }
 
 /// What takes `e` back, from how things are before it.

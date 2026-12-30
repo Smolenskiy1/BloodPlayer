@@ -94,7 +94,7 @@ priv fn draw_tick(mut v: ui.View<Msg>, look: Look, s: State, a: Adder, i: u64) {
     v.row_ix(i, ui.Box { h: px(58.0), gap: 12.0, align: .Center, pad: ui.Insets.xy(6.0, 0.0), style: v.style(ui.Style { radius: 8.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(white(0.07)) }) }) { v =>
         // One that wasn't looked at yet could already have it.
         if known { v.on_click(.AdderTick(q.uri.clone())) }
-        draw_face(mut v, look, q, 46.0, 5.0)
+        draw_face(mut v, look, q, 46.0, 5.0, false)
         v.col("w", ui.Box { gap: 0.0 }) { v =>
             line(mut v, "n", q.name, .Fill, type_of(16.0, REGULAR, if known { TEXT } else { DIM }))
             line(mut v, "b", if n > 0 && !all { "$n of ${a.songs.len()} in it" } else { songs(long) }, .Fill, type_of(14.0, REGULAR, DIM))
@@ -155,19 +155,45 @@ fn draw_dialog(mut v: ui.View<Msg>, s: State, d: Dialog) {
     }
     draw_behind(mut v, 0.72)
     let w: f32 = 420.0
-    let h: f32 = match d { .Make { .. } => 190.0, .Words { .. } => 244.0, .Delete { .. } => 180.0, .Keys | .Credits => 0.0 }
+    let h: f32 = match d { .Make { .. } => 190.0, .Words { .. } => 244.0, .Delete { .. } => 180.0, .YouTube { .. } => 248.0, .YtDlpMissing { .. } => 206.0, .YmToken { .. } => 226.0, .Keys | .Credits => 0.0 }
     float(mut v, "dialog", (s.w - w) * 0.5, (s.h - h) * 0.4, w, h) { v =>
         v.col("in", ui.Box { h: .Fill, gap: 12.0, pad: ui.Insets.all(24.0) }) { v =>
-            let (title, ok): (str, str) = match d { .Make { .. } => ("Новый плейлист", "Создать"), .Words { .. } => ("Изменить", "Сохранить"), .Delete { name, .. } => ("Удалить «$name»?", "Удалить"), .Keys | .Credits => ("", "") }
+            let (title, ok): (str, str) = match d {
+                .Make { .. } => ("Новый плейлист", "Создать")
+                .Words { .. } => ("Изменить", "Сохранить")
+                .Delete { name, .. } => ("Удалить «$name»?", "Удалить")
+                .YouTube { save, .. } => ("Добавить по ссылке", if save { "Скачать" } else { "Воспроизвести" })
+                .YtDlpMissing { .. } => ("Не найден yt-dlp", "Установить")
+                .YmToken { .. } => ("Вход в Яндекс Музыку", "Подключить")
+                .Keys | .Credits => ("", "")
+            }
             line(mut v, "t", title, .Fill, type_of(21.0, BOLD, TEXT))
             v.describe_heading()
             match d {
-                .Make { name, .. } => big_field(mut v, "name", "Name", name) { move t => .DialogText(t) }
+                .Make { name, .. } => big_field(mut v, "name", "Название", name) { move t => .DialogText(t) }
                 .Words { name, about, .. } => {
-                    big_field(mut v, "name", "Name", name) { move t => .DialogText(t) }
-                    big_field(mut v, "about", "A few words about it", about) { move t => .DialogAbout(t) }
+                    big_field(mut v, "name", "Название", name) { move t => .DialogText(t) }
+                    big_field(mut v, "about", "Описание", about) { move t => .DialogAbout(t) }
                 }
-                .Delete { .. } => v.text("a", "It leaves your library. Undo brings it back.", v.style(type_of(14.5, REGULAR, DIM)))
+                .Delete { .. } => v.text("a", "Плейлист будет удалён. Отмена вернёт его назад.", v.style(type_of(14.5, REGULAR, DIM)))
+                .YtDlpMissing { .. } => v.text("a", "Для воспроизведения и скачивания по ссылке нужен yt-dlp. Он установится в ~/Library/Application Support/Bloodify/bin.", v.style(type_of(14.5, REGULAR, DIM)))
+                .YmToken { text } => {
+                    v.text("a", "Войдите в открывшемся браузере и вставьте токен (или полную ссылку с access_token=...).", v.style(type_of(13.5, REGULAR, DIM)))
+                    big_field(mut v, "name", "Токен или ссылка...", text) { move t => .DialogText(t) }
+                }
+                .YouTube { url, save } => {
+                    big_field(mut v, "name", "https://...", url) { move t => .DialogText(t) }
+                    v.row("mode", ui.Box { h: px(36.0), gap: 12.0, align: .Center }) { v =>
+                        v.col("w", ui.Box { gap: 1.0 }) { v =>
+                            line(mut v, "l", "Скачать и сохранить", .Fill, type_of(14.5, MEDIUM, TEXT))
+                            line(mut v, "s", if save { "Сохранится в папку медиатеки" } else { "Поток без скачивания" }, .Fill, type_of(12.5, REGULAR, DIM))
+                        }
+                        v.row("sw", ui.Box { w: px(44.0), h: px(24.0), pad: ui.Insets.all(2.0), align: .Center, justify: if save { .End } else { .Start }, style: v.style(ui.Style { corners: .Capsule, bg: .Some(if save { ink(BLOOD) } else { white(0.18) }) }) }) { v =>
+                            v.on_click(.YouTubeToggle)
+                            v.rect("k", ui.Box { w: px(20.0), h: px(20.0), style: v.style(ui.Style { corners: .Circle, bg: .Some(ink(0xffffff)) }) })
+                        }
+                    }
+                }
                 .Keys | .Credits => {}
             }
             v.row("deeds", ui.Box { h: .Fill, gap: 10.0, align: .End, justify: .End }) { v =>

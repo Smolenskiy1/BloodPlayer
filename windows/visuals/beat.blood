@@ -1,0 +1,322 @@
+namespace visuals
+
+// Where the beat is. Every hop brings one number: how much of the sound is new. From the last nine seconds of
+// them comes the tempo (what repeats), then the phase (where a comb of beats fits best). What is found may change its mind;
+// the beat that is shown only ever follows it, by running a little faster or slower for a beat or two. It never leaps.
+
+/// Frames between two looks at the sound.
+pub const HOP: u64 = 512
+/// Looks per second.
+pub const LOOKS: f32 = 86.1328125
+priv const HISTORY: u64 = 768
+priv const SLOWEST: u64 = 88
+priv const FASTEST: u64 = 27
+/// Beats per hop before a tempo is known: a hundred a minute, so that nothing stands still.
+priv const START: f32 = 0.019350
+
+pub struct Beat {
+    /// Newness per hop; the same, oldest first and only what stands out; that in pairs; and how alike it is at each distance.
+    priv ring: Vec<f32>
+    priv flat: Vec<f32>
+    priv pairs: Vec<f32>
+    priv same: Vec<f32>
+    /// What a search has found so far: a sixteenth of it is done in each hop.
+    priv hears: bool
+    priv filled: u64
+    priv sum: f32
+    priv best: f32
+    priv best_every: f32
+    priv now: f32
+    priv fresh: bool
+    priv seen: u64
+    /// Hops per beat, 0 while unknown.
+    priv every: f32
+    priv rival: f32
+    priv rival_for: u64
+    /// How often the last looks found this same tempo.
+    priv agree: f32
+    /// Looks the tempo has held.
+    priv held: u64
+    priv sure: f32
+    /// The beat as found: its phase now, whether it is found again and again, and one elsewhere that may take its place.
+    priv line: f32
+    priv firm: u64
+    priv other: f32
+    priv other_for: u64
+    /// Whether there was a clear beat already.
+    priv known: bool
+    /// The beat as shown: beats so far, beats per hop, the same without corrections, and how far it is behind the found one.
+    priv count: f64
+    priv speed: f32
+    priv even: f32
+    priv wrong: f32
+}
+
+pub fn Beat.new() -> Beat {
+    Beat {
+        ring: Vec.filled(HISTORY, 0.0), flat: Vec.filled(HISTORY, 0.0), pairs: Vec.filled(HISTORY / 2, 0.0), same: Vec.filled(SLOWEST * 8 + 8, 0.0),
+        hears: false, filled: 0, sum: 0.0, best: 0.0, best_every: 0.0, now: 0.0, fresh: false,
+        seen: 0, every: 0.0, rival: 0.0, rival_for: 0, agree: 0.0, held: 0, sure: 0.0,
+        line: 0.0, firm: 0, other: 0.0, other_for: 0, known: false, count: 0.0, speed: START, even: START, wrong: 0.0,
+    }
+}
+
+priv fn at(v: Vec<f32>, x: f32) -> f32 {
+    if x < 0.0 { return 0.0 }
+    let i = x.to_u64()
+    if i + 1 >= v.len() { return 0.0 }
+    let f = x - i.to_f32()
+    v[i] * (1.0 - f) + v[i + 1] * f
+}
+
+/// One hop with `fresh` new in it.
+pub fn Beat.step(mut b: Beat, fresh: f32) {
+    b.ring[b.seen % HISTORY] = fresh
+    b.seen += 1
+    b.count += b.speed.to_f64()
+    let off: f32 = 0.0
+    if b.every > 0.0 {
+        b.line = std.f32.fract(b.line + 1.0 / b.every)
+        b.other = std.f32.fract(b.other + 1.0 / b.every)
+        // Once a beat was clear, twice and half as fast are the same one: it goes on as it was.
+        if b.sure > 0.5 { b.known = true }
+        let octave = std.f32.log2(1.0 / b.every / b.even)
+        let times: f32 = if !b.known { 1.0 } else if (octave - 1.0).abs() < 0.1 { 2.0 } else if (octave + 1.0).abs() < 0.1 { 0.5 } else { 1.0 }
+        // A found tempo counts once it held for a second and is sure enough; until then it runs on evenly.
+        let enough = b.sure > if b.known { 0.3 } else { 0.08 }
+        if b.held >= 5 && enough { b.even += (1.0 / (b.every * times) - b.even) * pace(0.5) }
+        if b.firm >= 3 && enough {
+            let here = std.f64.fract(b.count).to_f32()
+            off = if times == 2.0 { apart(b.line, std.f32.fract(here * 2.0)) * 0.5 } else { apart(std.f32.fract(b.line / times), here) }
+            // Half a beat off is as far one way as the other: go on the way it was going.
+            if off < -0.4 && b.wrong > 0.0 { off += 1.0 } else if off > 0.4 && b.wrong < 0.0 { off -= 1.0 }
+        }
+    }
+    b.wrong = off
+    let goal = b.even * (1.0 + std.f32.clamp(off * 0.9, -0.45, 0.6))
+    b.speed += (goal - b.speed) * pace(0.14)
+    if b.seen >= 172 { b.look() }
+}
+
+/// A piece of the search in each hop, so that none takes long; sixteen make a whole one.
+priv fn Beat.look(mut b: Beat) {
+    let k = b.seen % 16
+    if k == 0 {
+        b.gather()
+        return
+    }
+    if !b.hears { return }
+    let zero = std.f32.max(b.same[0], 0.000001)
+    if k < 8 {
+        let many = b.same.len() / 7 + 1
+        for lag in (k - 1) * many..std.num.min(k * many, b.same.len()) { b.same[lag] = b.alike(lag) }
+        b.best = 0.0
+        b.now = 0.0
+    } else if k < 13 {
+        for i in (k - 8) * 49..(k - 7) * 49 {
+            let e = FASTEST.to_f32() + i.to_f32() * 0.25
+            if e > SLOWEST.to_f32() { break }
+            let near = b.every > 0.0 && (e / b.every - 1.0).abs() < 0.03
+            let s = b.score(e, zero, if near { 0.0 } else { b.best })
+            if s > b.best {
+                b.best = s
+                b.best_every = e
+            }
+            if near { b.now = std.f32.max(b.now, s) }
+        }
+    } else if k == 13 {
+        if b.best > 0.0 { b.choose() } else {
+            b.sure *= 0.8
+            b.hears = false
+        }
+    } else if k == 14 { b.fit(14.0) }
+}
+
+/// Only what stands out of its surroundings counts, and newer counts more.
+priv fn Beat.gather(mut b: Beat) {
+    let n = std.num.min(b.seen, HISTORY)
+    let start = HISTORY - n
+    let wide: u64 = 20
+    let at = b.seen + start
+    b.filled = n
+    b.sum = 0.0
+    let around: f32 = 0.0
+    let total: f32 = 0.0
+    for i in 0..std.num.min(wide, n) { around += b.ring[(at + i) % HISTORY] }
+    for i in 0..start { b.flat[i] = 0.0 }
+    for i in 0..n {
+        if i > 0 && i + wide <= n { around += b.ring[(at + i + wide - 1) % HISTORY] }
+        if i > wide { around -= b.ring[(at + i - wide - 1) % HISTORY] }
+        let many = std.num.min(i + wide, n) - if i > wide { i - wide } else { 0 }
+        let v = b.ring[(at + i) % HISTORY]
+        total += v
+        let age = (n - i).to_f32() / HISTORY.to_f32()
+        let kept = std.f32.max(v - around / many.to_f32(), 0.0) * (1.0 - age * 0.4)
+        b.flat[start + i] = kept
+        b.sum += kept
+    }
+    for i in 0..HISTORY / 2 { b.pairs[i] = b.flat[i * 2] + b.flat[i * 2 + 1] }
+    b.hears = total >= 0.5 && b.sum >= 0.01
+    if !b.hears { b.sure *= 0.8 }
+}
+
+/// How alike the sound is to itself `lag` hops before.
+priv fn Beat.alike(b: Beat, lag: u64) -> f32 {
+    let s: f32 = 0.0
+    let start = HISTORY - b.filled
+    if lag > 0 && lag < FASTEST / 2 || lag >= b.filled { return 0.0 }
+    for i in start + lag..HISTORY { s += b.flat[i] * b.flat[i - lag] }
+    // Fewer pairs far away: put them on one scale.
+    let n = b.filled.to_f32()
+    s * n / std.f32.max(n - lag.to_f32(), n * 0.25)
+}
+
+/// A new tempo must win for a while before the old one goes.
+priv fn Beat.choose(mut b: Beat) {
+    let (best, best_every, now) = (b.best, b.best_every, b.now)
+    let take = if b.every == 0.0 { true } else if (best_every / b.every - 1.0).abs() < 0.03 {
+        b.rival_for = 0
+        false
+    } else if best > now * if b.sure > 0.5 { 1.12 + 0.3 * std.f32.min(b.held.to_f32() / 60.0, 1.0) } else { 1.12 } {
+        let same_rival = b.rival > 0.0 && (best_every / b.rival - 1.0).abs() < 0.04
+        b.rival_for = if same_rival { b.rival_for + 1 } else { 1 }
+        b.rival = best_every
+        b.rival_for >= if b.sure < 0.3 { 3u64 } else { 9 + std.num.min(b.held / 6, 24) }
+    } else {
+        b.rival_for = 0
+        false
+    }
+    b.held += 1
+    // Twice and half as fast are the same beat; anything else is a doubt. Speech finds a new one each time.
+    let r = if b.every > 0.0 { std.f32.log2(best_every / b.every) } else { 0.5 }
+    let same = (r - std.f32.round(r)).abs() < 0.04
+    b.agree += ((if same { 1.0 } else { 0.0 }) - b.agree) * 0.12
+    b.fresh = take
+    if take {
+        b.every = best_every
+        b.rival_for = 0
+        b.held = 0
+    }
+}
+
+/// How well a beat every `e` hops explains what is new. Two answers are multiplied, as each has its own mistakes: how alike
+/// the sound is one, two, four and eight beats ago (music is built by doubling, so a beat and a half, however strong by
+/// itself, loses here), and how much of it swings at that very rate.
+/// 0 when it cannot reach `beat`.
+priv fn Beat.score(b: Beat, e: f32, zero: f32, beat: f32) -> f32 {
+    let s: f32 = 0.0
+    let w: f32 = 0.0
+    for m in [1u64, 2, 4, 8] {
+        let lag = e * m.to_f32()
+        if lag.to_u64() + 1 < b.same.len() && lag < b.filled.to_f32() * 0.8 {
+            // The top of the neighbourhood: a beat rarely falls on a whole hop.
+            let k: f32 = if m == 1 || m == 8 { 0.8 } else { 1.0 }
+            s += b.around(lag) * k
+            w += k
+        }
+    }
+    if w == 0.0 { return 0.0 }
+    // A beat which only shows every second time is half of a slower one.
+    let mean = s / w
+    let shows = std.f32.clamp(b.around(e) / std.f32.max(mean, 0.000001) * 2.0, 0.3, 1.0)
+    let octaves = std.f32.log2(LOOKS * 60.0 / e / 120.0)
+    let likely = std.f32.exp(-octaves * octaves)
+    let most = (mean / zero) * shows * likely * (1.0 - 0.2 * std.f32.clamp(b.around(e * 0.5) / zero, 0.0, 1.0))
+    // Whatever swings, this one is not the best.
+    if most <= beat { return 0.0 }
+    let (turn_s, turn_c) = std.f32.sin_cos(6.2831853 * 2.0 / e)
+    let c: f32 = 1.0
+    let d: f32 = 0.0
+    let re: f32 = 0.0
+    let im: f32 = 0.0
+    for v in b.pairs {
+        re += v * c
+        im += v * d
+        let next = c * turn_c - d * turn_s
+        d = c * turn_s + d * turn_c
+        c = next
+    }
+    let swing = (re * re + im * im).sqrt() / b.sum
+    most * swing.sqrt()
+}
+
+priv fn Beat.around(b: Beat, lag: f32) -> f32 {
+    std.f32.max(at(b.same, lag), std.f32.max(at(b.same, lag - 0.5), at(b.same, lag + 0.5)))
+}
+
+/// Finer tempo and the phase: the comb of beats which meets the most. `late` is how many hops ago it was gathered.
+priv fn Beat.fit(mut b: Beat, late: f32) {
+    let best: f32 = -1.0
+    let best_e = b.every
+    let best_p: f32 = 0.0
+    let fresh = b.fresh
+    let teeth = (b.filled.to_f32() / b.every).to_u64()
+    if teeth < 3 { return }
+    for i in 0u64..17 {
+        let e = b.every * (1.0 + (i.to_f32() - 8.0) * 0.002)
+        let k = 1.0 - (i.to_f32() - 8.0).abs() * 0.002
+        let p: f32 = 0.0
+        while p < e {
+            let s = b.comb(p, e, teeth) * k
+            if s > best {
+                best = s
+                best_e = e
+                best_p = p
+            }
+            p += 1.0
+        }
+    }
+    let middle = best_p
+    for off in [-0.75f32, -0.5, -0.25, 0.25, 0.5, 0.75] {
+        let p = middle + off
+        let s = if p >= 0.0 { b.comb(p, best_e, teeth) } else { 0.0 }
+        if s > best {
+            best = s
+            best_p = p
+        }
+    }
+    b.every += (best_e - b.every) * if fresh { 1.0 } else { 0.3 }
+    // How much of all that is new sits on the beat, against what chance would put there.
+    let share = best * b.every / b.sum
+    let sure = std.f32.clamp((share - 1.6) / 3.0, 0.0, 1.0) * std.f32.smoothstep(0.25, 0.65, b.agree)
+    b.sure += (sure - b.sure) * if sure > b.sure { 0.35 } else { 0.12 }
+    // A phase counts when it is found where the last ones said it would be; one elsewhere must be found several times running.
+    let want = std.f32.fract((best_p + late) / b.every)
+    let off = apart(want, b.line)
+    if fresh {
+        b.line = want
+        b.firm = 0
+        b.other_for = 0
+    } else if off.abs() < 0.09 {
+        b.line = std.f32.fract(b.line + off * 0.5 + 1.0)
+        b.firm += 1
+        b.other_for = 0
+    } else {
+        b.other_for = if b.other_for > 0 && apart(want, b.other).abs() < 0.09 { b.other_for + 1 } else { 1 }
+        b.other = want
+        if b.other_for >= if b.sure > 0.3 && b.firm > 8 { 9u64 } else { 3 } {
+            b.line = want
+            b.firm = b.other_for
+            b.other_for = 0
+        }
+    }
+}
+
+priv fn Beat.comb(b: Beat, p: f32, e: f32, teeth: u64) -> f32 {
+    let s: f32 = 0.0
+    let x = (HISTORY - 1).to_f32() - p
+    for _ in 0..teeth {
+        s += at(b.flat, x)
+        x -= e
+    }
+    s
+}
+
+/// From phase `b` to phase `a`, the short way.
+priv fn apart(a: f32, b: f32) -> f32 { std.f32.fract(a - b + 0.5 + 1.0) - 0.5 }
+
+/// How sure the beat that is shown is: not while it is still on its way to the found one.
+pub fn Beat.clear(b: Beat) -> f32 { b.sure * std.f32.smoothstep(0.3, 0.12, b.wrong.abs()) }
+
+/// Beats per hop, without corrections.
+pub fn Beat.tempo(b: Beat) -> f32 { if b.every > 0.0 { b.even * LOOKS * 60.0 } else { 0.0 } }

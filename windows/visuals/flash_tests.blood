@@ -1,0 +1,44 @@
+namespace visuals
+
+priv fn blinking(every: u64, frames: u64, dark: u8, bright: u8, part: u64) -> f32 {
+    let f = Flashes.new(60.0)
+    for i in 0..frames {
+        let v: u8 = if i / every % 2 == 0 { dark } else { bright }
+        let p: Vec<u8> = Vec.filled(96 * 54 * 4, 0u8)
+        for y in 0u64..54 {
+            for x in 0..96 / part {
+                for c in 0u64..3 { p[(y * 96 + x) * 4 + c] = v }
+            }
+        }
+        f.see(p, 96, 54)
+    }
+    f.worst
+}
+
+test "flashes are counted" {
+    // 60 pictures a second, a change every 10: three flashes a second. Every 5: six.
+    assert blinking(10, 180, 0, 255, 1) == 3.0
+    assert blinking(5, 180, 0, 255, 1) == 6.0
+    assert blinking(60, 240, 0, 255, 1) <= 1.0
+    // Steps too small to matter, and a flash in a corner too small to matter.
+    assert blinking(5, 180, 60, 70, 1) == 0.0
+    assert blinking(5, 180, 0, 255, 24) == 0.0
+    // Two brights: the darker is over 80%.
+    assert blinking(5, 180, 240, 255, 1) == 0.0
+}
+
+test "a pattern that only moves does not flash" {
+    let f = Flashes.new(60.0)
+    for i in 0u64..180 {
+        let p: Vec<u8> = Vec.filled(96 * 54 * 4, 0u8)
+        for y in 0u64..54 {
+            for x in 0u64..96 {
+                if (x + i) / 4 % 2 == 0 {
+                    for c in 0u64..3 { p[(y * 96 + x) * 4 + c] = 255 }
+                }
+            }
+        }
+        f.see(p, 96, 54)
+    }
+    assert f.worst <= 1.0
+}

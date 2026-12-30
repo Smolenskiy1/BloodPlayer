@@ -1,0 +1,241 @@
+namespace vorbis
+
+/// A codebook: a prefix code, and a vector of numbers for each entry when it has a lookup.
+priv struct Book {
+    dims: u64 = 0
+    entries: u64 = 0
+    /// Decoding tables. A slot holds `value << 8 | length`. With LINK set, `value` is where a further table starts and
+    /// the low bits say how many bits index it.
+    table: Vec<u32> = []
+    root: u64 = 0
+    /// `entries * dims` numbers, or none.
+    vectors: Vec<f32> = []
+}
+
+priv const LINK: u32 = 0x80
+priv const DEAD: u32 = 0x40
+priv const ROOT_BITS: u64 = 10
+priv const SUB_BITS: u64 = 8
+priv const NONE: u64 = 0xffff_ffff
+
+// A header of a few bytes can ask for huge tables. Real songs stay a hundred times below these.
+priv const MAX_ENTRIES: u64 = 1u64 << 20
+priv const MAX_NUMBERS: u64 = 1u64 << 22
+
+/// What the setup header may still use.
+@derive(Copy)
+priv struct Budget {
+    entries: u64 = MAX_ENTRIES
+    numbers: u64 = MAX_NUMBERS
+}
+
+/// Vorbis's own 32-bit float: 21 bits of mantissa, 10 of exponent, a sign.
+priv fn unpack_float(x: u32) -> f64 {
+    let mantissa = (x & 0x1f_ffff).to_f64()
+    let exponent = ((x >> 21) & 0x3ff).to_i64() - 788
+    let scale = std.f64.from_bits(((exponent + 1023) << 52).to_u64())
+    if (x >> 31) != 0 { -(mantissa * scale) } else { mantissa * scale }
+}
+
+/// The greatest `v` with `v ^ dims <= entries`.
+priv fn lattice_side(entries: u64, dims: u64) -> u64 {
+    let v: u64 = 0
+    while power_fits(v + 1, dims, entries) { v += 1 }
+    v
+}
+
+/// Whether `base ^ exponent <= limit`.
+priv fn power_fits(base: u64, exponent: u64, limit: u64) -> bool {
+    if base <= 1 { return base <= limit }
+    let x: u64 = 1
+    for _ in 0..exponent {
+        x *= base
+        if x > limit { return false }
+    }
+    true
+}
+
+priv fn read_book(mut b: Bits, data: [u8], mut budget: Budget) -> Book fails { Error } {
+    if take(mut b, data, 24) != 0x56_4342 { fail .BadSetup }
+    let dims = take_index(mut b, data, 16)
+    let entries = take_index(mut b, data, 24)
+    if is_over(b) { fail .BadSetup }
+    if ilog(dims) + ilog(entries) > 24 || entries > budget.entries { fail .TooBig }
+    budget.entries -= entries
+    let lengths: Vec<u8> = Vec.with_capacity(entries)
+    if take_flag(mut b, data) {
+        let length: u64 = take_index(mut b, data, 5) + 1
+        while lengths.len() < entries {
+            let left = entries - lengths.len()
+            let run = take_index(mut b, data, ilog(left))
+            if is_over(b) || run > left || (length > 32 && run > 0) { fail .BadSetup }
+            if length > 32 { fail .BadSetup }
+            for _ in 0..run { lengths.push(length.to_u8()) }
+            length += 1
+        }
+    } else {
+        let sparse = take_flag(mut b, data)
+        for _ in 0..entries {
+            let used = !sparse || take_flag(mut b, data)
+            lengths.push(if used { (take(mut b, data, 5) + 1).to_u8() } else { 0 })
+        }
+    }
+    if is_over(b) { fail .BadSetup }
+    let (table, root) = build_table(lengths)?
+    let vectors = read_vectors(mut b, data, entries, dims, mut budget)?
+    if is_over(b) { fail .BadSetup }
+    Book { dims, entries, table, root, vectors }
+}
+
+priv fn read_vectors(mut b: Bits, data: [u8], entries: u64, dims: u64, mut budget: Budget) -> Vec<f32>
+    fails { Error } {
+    let kind = take(mut b, data, 4)
+    if kind == 0 { return [] }
+    if kind > 2 { fail .BadSetup }
+    // Rounded as libvorbis does it, so that the numbers are the same: once here, once per sum.
+    let low = unpack_float(take(mut b, data, 32)).to_f32().to_f64()
+    let step = unpack_float(take(mut b, data, 32)).to_f32().to_f64()
+    let width = take_index(mut b, data, 4) + 1
+    let running = take_flag(mut b, data)
+    if is_over(b) { fail .BadSetup }
+    if dims == 0 || entries == 0 { return [] }
+    let count = entries * dims
+    if count > budget.numbers { fail .TooBig }
+    budget.numbers -= count
+    let side = if kind == 1 { lattice_side(entries, dims) } else { count }
+    let steps: Vec<f32> = Vec.with_capacity(side)
+    for _ in 0..side { steps.push(take(mut b, data, width).to_f32()) }
+    if is_over(b) { fail .BadSetup }
+    let out: Vec<f32> = Vec.with_capacity(count)
+    for entry in 0..entries {
+        let last: f32 = 0.0
+        let rest = entry
+        for i in 0..dims {
+            let pick = if kind == 1 { rest % side } else { entry * dims + i }
+            if kind == 1 { rest /= side }
+            let x = (steps[pick].to_f64() * step + low + last.to_f64()).to_f32()
+            if running { last = x }
+            out.push(x)
+        }
+    }
+    out
+}
+
+@derive(Copy)
+priv struct Branch {
+    from: u64
+    to: u64
+    depth: u64
+    bits: u64
+    at: u64
+}
+
+/// Gives each entry the lowest free code of its length, and refuses codes that don't fill the tree exactly. The one
+/// exception is a single entry of length 1, which either bit then reads.
+priv fn build_table(lengths: Vec<u8>) -> (Vec<u32>, u64) fails { Error } {
+    let codes: Vec<u64> = []
+    // The free node at each depth, as a code pushed to the top of 32 bits. There is never more than one per depth.
+    let free: [u64; 33] = [0; 33]
+    let has: [bool; 33] = [false; 33]
+    has[0] = true
+    let longest: u64 = 0
+    for entry in 0..lengths.len() {
+        let len = lengths[entry].to_u64()
+        if len == 0 { continue }
+        longest = std.num.max(longest, len)
+        let z = len
+        while z > 0 && !has[z] { z -= 1 }
+        if !has[z] { fail .BadSetup }
+        let code = free[z]
+        has[z] = false
+        for depth in z + 1..=len {
+            has[depth] = true
+            free[depth] = code + (1u64 << (32 - depth))
+        }
+        codes.push((code << 32) | entry)
+    }
+    if codes.len() == 0 { return ([DEAD], 0) }
+    if codes.len() == 1 {
+        if longest != 1 { fail .BadSetup }
+        let slot = ((codes[0] & 0xffff_ffff).to_u32() << 8) | 1
+        return ([slot, slot], 1)
+    }
+    for left in has {
+        if left { fail .BadSetup }
+    }
+    codes.sort_u64()
+    let root = std.num.min(longest, ROOT_BITS)
+    let table: Vec<u32> = Vec.filled(1u64 << root, DEAD)
+    let todo: Vec<Branch> = [Branch { from: 0, to: codes.len(), depth: 0, bits: root, at: 0 }]
+    while todo.try_pop() is .Some(t) {
+        let i = t.from
+        while i < t.to {
+            let entry = codes[i] & 0xffff_ffff
+            let code = codes[i] >> 32
+            let len = lengths[entry].to_u64()
+            // The code's next bits, the first one lowest, as they come from the packet.
+            let here = ((code << t.depth) & 0xffff_ffff).to_u32().reverse_bits().to_u64() & ((1u64 << t.bits) - 1)
+            if len <= t.depth + t.bits {
+                let slot = (entry.to_u32() << 8) | len.to_u32()
+                let k = here
+                while k < 1u64 << t.bits {
+                    table[t.at + k] = slot
+                    k += 1u64 << (len - t.depth)
+                }
+                i += 1
+                continue
+            }
+            // Longer codes that start alike lie side by side: they share a further table.
+            let depth = t.depth + t.bits
+            let same = code >> (32 - depth)
+            let end = i
+            let most: u64 = 0
+            while end < t.to && codes[end] >> (64 - depth) == same {
+                most = std.num.max(most, lengths[codes[end] & 0xffff_ffff].to_u64())
+                end += 1
+            }
+            let bits = std.num.min(most - depth, SUB_BITS)
+            let at = table.len()
+            if at >= 1u64 << 24 { fail .TooBig }
+            for _ in 0..1u64 << bits { table.push(DEAD) }
+            table[t.at + here] = (at.to_u32() << 8) | LINK | bits.to_u32()
+            todo.push(Branch { from: i, to: end, depth, bits, at })
+            i = end
+        }
+    }
+    (table, root)
+}
+
+/// The slot for the code at the bottom of `word`, following links. Its low byte is the code's whole length, or DEAD.
+@inline(always)
+priv fn book_slot(book: Book, word: u64) -> u32 {
+    let slot = book.table[word & ((1u64 << book.root) - 1)]
+    if (slot & LINK) != 0 { slot = book_slot_far(book, word, slot) }
+    slot
+}
+
+@inline(never)
+priv fn book_slot_far(book: Book, word: u64, first: u32) -> u32 {
+    let slot = first
+    let rest = word >> book.root
+    while (slot & LINK) != 0 {
+        let bits = (slot & 63).to_u64()
+        slot = book.table[(slot >> 8).to_u64() + (rest & ((1u64 << bits) - 1))]
+        rest = rest >> bits
+    }
+    slot
+}
+
+/// The next entry, or NONE when the packet ends first.
+@inline(always)
+priv fn book_entry(book: Book, data: [u8], mut b: Bits) -> u64 {
+    if b.pos > b.end { return NONE }
+    let slot = book_slot(book, std.bytes.load_u64_le(data, b.pos >> 3) >> (b.pos & 7))
+    let len = (slot & 63).to_u64()
+    if (slot & DEAD) != 0 || b.pos + len > b.end {
+        b.pos = b.end + 1
+        return NONE
+    }
+    b.pos += len
+    (slot >> 8).to_u64()
+}

@@ -1,0 +1,8 @@
+Bloodify is not made by Spotify and has nothing to do with it.
+
+It comes with two typefaces, both under the SIL Open Font License 1.1; the licences lie beside them in `fonts/`:
+
+- Instrument Serif, (c) 2022 The Instrument Serif Project Authors, https://github.com/Instrument/instrument-serif
+- Geist, (c) 2024 The Geist Project Authors, https://github.com/vercel/geist-font
+
+`fonts/make.py` made the files here from theirs. What the packages it uses are made from is in their own NOTICE.

@@ -39,6 +39,7 @@ pub enum Msg {
     Back
     Ahead
     Scroll(f32)
+    ScrollToRatio(f32)
     SideScroll(f32)
     ChipsScroll { delta: f32, max: f32 }
     ShelfScroll { key: str, delta: f32, max: f32 }
@@ -146,6 +147,15 @@ pub enum Msg {
     DialogOk
     NewList
     NewListOf(Vec<u32>)
+    YouTubeOpen
+    YouTubeToggle
+    YtDlpInstall
+    YmToggle
+    YmLogin
+    YmLogout
+    YmSync
+    ToggleLocalTree
+    WaveMode(u64)
     AddSongs { list: str, songs: Vec<u32> }
     PlaySong(u32)
     SearchFor(str)
@@ -212,6 +222,9 @@ pub enum Dialog {
     Make { name: str, songs: Vec<u32> }
     Words { list: str, name: str, about: str }
     Delete { list: str, name: str }
+    YouTube { url: str, save: bool }
+    YtDlpMissing { url: str, save: bool }
+    YmToken { text: str }
     /// Every key.
     Keys
     /// Who made a song; what is known of it is in `credits`.
@@ -347,6 +360,7 @@ pub struct State {
     pub side_scroll: f32 = 0.0
     pub chips_scroll: f32 = 0.0
     pub shelf_scroll: Map<str, f32> = Map.new()
+    pub shelf_rev: u64 = 0
     pub browse: Browse = Browse {}
     /// What of the library shows, and of which state of it that is true.
     pub shelf: Vec<Shown> = []
@@ -431,6 +445,14 @@ pub struct State {
     pub undos: Vec<Done> = []
     pub redos: Vec<Done> = []
     pub folders: Vec<str> = []
+    /// Optional Yandex Music integration module (off by default).
+    pub ym_enabled: bool = false
+    pub ym_user: str = ""
+    /// Remembered state for API playlists so deleted/unpinned items don't reset on sync.
+    pub ym_hidden: Vec<str> = []
+    pub ym_unpinned: Vec<str> = []
+    /// Active source mode for the "Волна" playlist: 0 = link parser (yt-dlp), 1 = Yandex Music My Wave.
+    pub wave_mode: u64 = 0
     pub ticket: u64 = 1
     /// The playing whose song is in the player, and the one that is loaded to follow it.
     pub playing: u64 = 0
@@ -566,4 +588,4 @@ pub enum Order {
 
 /// For macOS.
 @derive(Eq)
-pub enum Wish { Fullscreen, Copy(str), Folder, DragWindow, ZoomWindow, Reveal(str), Say(str), Browse(str), Details }
+pub enum Wish { Fullscreen, Copy(str), Folder, DragWindow, ZoomWindow, Reveal(str), Say(str), Browse(str), Details, YouTube { url: str, dir: str, save: bool }, YtDlpInstall, YmSetToken(str), YmLogout, YmSync, YmPlaylist(str), YmFetch(str), YmWave, YmLike { id: str, add: bool } }

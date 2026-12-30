@@ -12,6 +12,13 @@ dir=out/release; name=bloodPlayer-$version-arm64.zip; mkdir -p $dir; rm -f "$dir
 # Without this Mac's marks on the files; under the name it is meant to have.
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 ditto --norsrc --noextattr --noqtn "$app" "$tmp/bloodPlayer.app"
+chmod 755 "$tmp/bloodPlayer.app/Contents/MacOS/bloodPlayer"
+xattr -cr "$tmp/bloodPlayer.app" 2>/dev/null || true
+# Standalone .app ready to drag straight into /Applications.
+rm -rf "$dir/bloodPlayer.app"
+ditto --norsrc --noextattr --noqtn "$tmp/bloodPlayer.app" "$dir/bloodPlayer.app"
+codesign --verify --strict --deep "$dir/bloodPlayer.app"
+echo "$dir/bloodPlayer.app  $(du -sh "$dir/bloodPlayer.app" | cut -f1)"
 ditto -c -k --norsrc --keepParent "$tmp/bloodPlayer.app" "$dir/$name"
 (cd $dir && shasum -a 256 "$name" > "$name.sha256")
 # As it will be unpacked elsewhere.

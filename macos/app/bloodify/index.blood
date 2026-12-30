@@ -148,6 +148,8 @@ pub fn State.index_local(mut s: State) {
             cover: album_covers[i].clone(),
             note: "Альбом",
             length: n,
+            depth: 1,
+            inside: LOCAL,
         })
         album_cards.push(Card {
             uri,
@@ -190,6 +192,8 @@ pub fn State.index_local(mut s: State) {
             name: artist_names[i].clone(),
             cover: artist_covers[i].clone(),
             length: n,
+            depth: 1,
+            inside: LOCAL,
         })
         artist_cards.push(Card {
             uri,

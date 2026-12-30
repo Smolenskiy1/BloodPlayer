@@ -1,0 +1,140 @@
+/// The few signs we draw ourselves: the heart, play and pause. Each is made for exactly the pixels it takes on the screen, with
+/// edges that look smooth: the window blends as light does, where half covered is not half as bright to the eye.
+namespace bloodify
+
+/// The heart's outline, once around, within -1 to 1, y upwards.
+priv fn heart_line() -> Vec<(f32, f32)> {
+    [{
+        let t = k.to_f32() / 90.0 * 6.2831853
+        let s = t.sin()
+        ((16.0 * s * s * s) / 18.4, (13.0 * t.cos() - 5.0 * (2.0 * t).cos() - 2.0 * (3.0 * t).cos() - (4.0 * t).cos() + 2.2) / 17.6)
+    } for k in 0u64..90]
+}
+
+/// The distance to the outline; below 0 is inside.
+priv fn heart_at(line: Vec<(f32, f32)>, x: f32, y: f32, close: Vec<u64>, beside: Vec<u64>) -> f32 {
+    let near: f32 = 99.0
+    let inside = false
+    for k in close {
+        let (ax, ay) = line[k]
+        let (bx, by) = line[if k + 1 < line.len() { k + 1 } else { 0 }]
+        let (dx, dy) = (bx - ax, by - ay)
+        let t = std.f32.clamp(((x - ax) * dx + (y - ay) * dy) / std.f32.max(dx * dx + dy * dy, 0.000001), 0.0, 1.0)
+        let (ex, ey) = (x - ax - dx * t, y - ay - dy * t)
+        near = std.f32.min(near, ex * ex + ey * ey)
+    }
+    for k in beside {
+        let (ax, ay) = line[k]
+        let (bx, by) = line[if k + 1 < line.len() { k + 1 } else { 0 }]
+        if (ay > y) != (by > y) && x < (bx - ax) * (y - ay) / (by - ay) + ax { inside = !inside }
+    }
+    std.f32.sqrt(near) * (if inside { 0.0 - 1.0 } else { 1.0 })
+}
+
+priv fn play_at(x0: f32, y: f32) -> f32 {
+    // Its middle of mass is the middle: a third from the straight side, two thirds to the point.
+    let x = x0 + 0.02
+    let round: f32 = 0.10
+    let left = 0.0 - x - 0.50 + round
+    let slant = x * 0.5 + y.abs() * 0.8660254 - 0.50 + round
+    if left > 0.0 && slant > 0.0 {
+        // Beyond a corner on the left.
+        let cy = (0.50 - round - (0.0 - 0.50 + round) * 0.5) / 0.8660254
+        let (a, b) = (x + 0.50 - round, y.abs() - cy)
+        if b > 0.0 { return std.f32.sqrt(a * a + b * b) - round }
+    }
+    let tip = 2.0 * (0.50 - round)
+    if x > tip && y.abs() < (x - tip) * 1.7320508 { return std.f32.sqrt((x - tip) * (x - tip) + y * y) - round }
+    std.f32.max(left, slant) - round
+}
+
+priv fn pause_at(x: f32, y: f32) -> f32 {
+    let (a, b) = ((x.abs() - 0.36).abs() - 0.11, y.abs() - 0.62)
+    let (p, q) = (std.f32.max(a, 0.0), std.f32.max(b, 0.0))
+    std.f32.sqrt(p * p + q * q) + std.f32.min(std.f32.max(a, b), 0.0) - 0.09
+}
+
+/// The pieces of the outline that one pixel has to do with: `near` may be the nearest to a point in it, `beside` lie at its height.
+priv fn near_pieces(line: Vec<(f32, f32)>, x: f32, y: f32, r: f32, mut near: Vec<u64>, mut beside: Vec<u64>) {
+    near.clear()
+    beside.clear()
+    let ds: [f32; 90] = [0.0; 90]
+    let least: f32 = 99.0
+    for k in 0..line.len() {
+        let (ax, ay) = line[k]
+        let (bx, by) = line[if k + 1 < line.len() { k + 1 } else { 0 }]
+        let (dx, dy) = (bx - ax, by - ay)
+        let u = ((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy + 0.000001)
+        let t: f32 = if u < 0.0 { 0.0 } else if u > 1.0 { 1.0 } else { u }
+        let (ex, ey) = (x - ax - dx * t, y - ay - dy * t)
+        ds[k] = std.f32.sqrt(ex * ex + ey * ey)
+        if ds[k] < least { least = ds[k] }
+        if !(ay > y + r && by > y + r) && !(ay < y - r && by < y - r) { beside.push(k) }
+    }
+    for k in 0..line.len() { if ds[k] <= least + 2.0 * r + 0.002 { near.push(k) } }
+}
+
+priv fn sample(name: str, line: Vec<(f32, f32)>, thick: f32, x: f32, y: f32, near: Vec<u64>, beside: Vec<u64>) -> f32 {
+    match name {
+        "play" => play_at(x, y), "pause" => pause_at(x, y),
+        "hollow" => {
+            // A little fatter than the outline and round at its point.
+            let h = heart_at(line, x, y, near, beside) - 0.03
+            std.f32.max(h, 0.0 - h - thick)
+        }
+        _ => heart_at(line, x, y, near, beside) - 0.03,
+    }
+}
+
+/// `sign:NAME:COLOUR:1` on something dark, `:0` on something light; `side` pixels wide and high.
+/// A pixel that lies further from the edge than its own corners is all in or all out: only the others are looked at 64 times.
+pub fn draw_sign(url: str, side: u32) -> Vec<u8> {
+    let p = url.split(":")
+    let rgb = (std.num.parse_u64(p[2]) ?? 0xffffff).to_u32()
+    let dark = p[3] == "1"
+    let n = side.to_u64()
+    let out: Vec<u8> = Vec.with_capacity(n * n * 4)
+    let one = 2.0 / n.to_f32()
+    let heart = p[1] != "play" && p[1] != "pause"
+    let line = if heart { heart_line() } else { [] }
+    // A line of a pixel and a half at least.
+    let thick = std.f32.max(0.17, 1.5 * one)
+    let r = one * 0.7072
+    let all = [k for k in 0..line.len()]
+    let near: Vec<u64> = []
+    let beside: Vec<u64> = []
+    for j in 0..n {
+        // So many pixels more are like the last one that was looked at.
+        let same: u64 = 0
+        let last: f32 = 0.0
+        for i in 0..n {
+            let cover: f32 = 0.0
+            if same > 0 {
+                same -= 1
+                cover = last
+            } else {
+                let d = sample(p[1], line, thick, (i.to_f32() + 0.5) * one - 1.0, 1.0 - (j.to_f32() + 0.5) * one, all, all)
+                let room = d.abs() - r - 0.001
+                if room > 0.0 {
+                    cover = if d < 0.0 { 1.0 } else { 0.0 }
+                    last = cover
+                    same = (room / one).to_u64()
+                } else {
+                    if heart { near_pieces(line, (i.to_f32() + 0.5) * one - 1.0, 1.0 - (j.to_f32() + 0.5) * one, r, mut near, mut beside) }
+                    for k in 0u64..64 {
+                        let x = (i.to_f32() + ((k % 8).to_f32() + 0.5) / 8.0) * one - 1.0
+                        let y = 1.0 - (j.to_f32() + ((k / 8).to_f32() + 0.5) / 8.0) * one
+                        if sample(p[1], line, thick, x, y, near, beside) < 0.0 { cover += 1.0 / 64.0 }
+                    }
+                }
+            }
+            // As much light as the eye takes for that part of the way between the two colours.
+            let a = if dark { std.f32.pow(cover, 1.9) } else { 1.0 - std.f32.pow(1.0 - cover, 1.9) }
+            out.push(((rgb >> 16) & 255).to_u8())
+            out.push(((rgb >> 8) & 255).to_u8())
+            out.push((rgb & 255).to_u8())
+            out.push(std.f32.round(std.f32.clamp(a, 0.0, 1.0) * 255.0).to_u8())
+        }
+    }
+    out
+}

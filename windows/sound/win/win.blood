@@ -1,0 +1,46 @@
+/// `sound`'s Windows backend (WASAPI + Media Foundation).
+namespace sound
+
+/// The part of this package that talks to Windows audio. Provide it once, near `main`.
+pub shareable extern service Win {
+    priv fn file_open(path: [u8], mut info: FileInfo, mut out: u64) -> i32 = "sm_file_open"
+    priv fn file_close(file: u64) = "sm_file_close"
+    priv fn file_read(file: u64, mut out: [f32]) -> i64 = "sm_file_read"
+    priv fn file_seek(file: u64, frame: u64) -> i32 = "sm_file_seek"
+
+    priv fn speaker_new(room: u64) -> u64 = "sm_speaker_new"
+    priv fn speaker_connect(s: u64) -> i32 = "sm_speaker_connect"
+    priv fn speaker_free(s: u64) = "sm_speaker_free"
+    priv fn speaker_write(s: u64, samples: [f32]) -> u64 = "sm_speaker_write"
+    priv fn speaker_play(s: u64, on: u8) = "sm_speaker_play"
+    priv fn speaker_flush(s: u64) = "sm_speaker_flush"
+    priv fn speaker_finish(s: u64) = "sm_speaker_finish"
+    priv fn speaker_volume(s: u64, volume: f32) = "sm_speaker_volume"
+    priv fn speaker_state(s: u64, now_ns: u64, mut out: RawState) = "sm_speaker_state"
+    priv fn speaker_pull(s: u64, mut out: [f32], at_ns: u64) = "sm_speaker_pull"
+    priv fn speaker_unplug(s: u64) = "sm_speaker_unplug"
+}
+
+/// `SM_NO_ENTRY` in `sound_win.h`
+priv const NO_ENTRY: i32 = 1
+
+@derive(Copy, std.Eq)
+pub enum Error {
+    Missing
+    NotSound
+    Damaged { code: i32 }
+    NoSpeaker { code: i32 }
+}
+
+pub fn Error.message(e: Error) -> str {
+    match e {
+        .Missing => "no such file, or it can't be read"
+        .NotSound => "not a sound file Windows can read"
+        .Damaged { code } => "the file is damaged (Windows error $code)"
+        .NoSpeaker { code } => "no speaker to play on (Windows error $code)"
+    }
+}
+
+impl std.Show for Error {
+    fn show(e: Self, mut s: str) { s.push(e.message()) }
+}

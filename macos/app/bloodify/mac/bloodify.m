@@ -41,23 +41,78 @@ int32_t bl_visible(void) { return atomic_load(&g_visible) || (bl_testing == 1); 
 // ---- what the menus, the media keys and the folder panel say, for the window to fetch
 
 typedef struct { int32_t what; double value; } Said;
-static Said g_said[64];
+#define EV_CAP 128
+static Said g_said[EV_CAP];
 static uint32_t g_head, g_tail;
 static NSMutableArray<NSString *> *g_paths;
 
+static NSMutableArray<NSString *> *g_thumb_q;
+static NSMutableArray<NSString *> *g_pre_q;
+static _Atomic uint64_t g_fetch_gen = 0;
+static _Atomic uint64_t g_pre_seq = 0;
+
+static void ensure_queues(void) {
+    if (!g_thumb_q) g_thumb_q = [NSMutableArray array];
+    if (!g_pre_q) g_pre_q = [NSMutableArray array];
+}
+
 static void say(int32_t what, double value) {
-    if (g_tail - g_head < 64) g_said[g_tail++ % 64] = (Said){ what, value };
+    if (g_tail - g_head < EV_CAP) g_said[g_tail++ % EV_CAP] = (Said){ what, value };
     bl_wake();
+}
+void bl_push_event_ext(int32_t what, double value) {
+    dispatch_async(dispatch_get_main_queue(), ^{ say(what, value); });
+}
+void bl_push_thumb_ext(const char *msg, size_t len) {
+    if (!msg || len == 0) return;
+    NSString *s = [[NSString alloc] initWithBytes:msg length:len encoding:NSUTF8StringEncoding];
+    if (!s) return;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        ensure_queues();
+        if (g_thumb_q.count < 256) [g_thumb_q addObject:s];
+        say(55, 0.0);
+    });
+}
+static void push_prefetch(NSString *msg) {
+    if (!msg) return;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        ensure_queues();
+        if (g_pre_q.count < 32) [g_pre_q addObject:msg];
+        say(56, 0.0);
+    });
+}
+uint64_t bl_thumb(uint8_t *out, uint64_t room) {
+    ensure_queues();
+    if (g_thumb_q.count == 0) return 0;
+    const char *p = g_thumb_q[0].UTF8String;
+    if (!p) { [g_thumb_q removeObjectAtIndex:0]; return 0; }
+    uint64_t n = strlen(p);
+    if (n > room) n = 0;
+    if (n > 0) memcpy(out, p, n);
+    [g_thumb_q removeObjectAtIndex:0];
+    return n;
+}
+uint64_t bl_prefetched(uint8_t *out, uint64_t room) {
+    ensure_queues();
+    if (g_pre_q.count == 0) return 0;
+    const char *p = g_pre_q[0].UTF8String;
+    if (!p) { [g_pre_q removeObjectAtIndex:0]; return 0; }
+    uint64_t n = strlen(p);
+    if (n > room) n = 0;
+    if (n > 0) memcpy(out, p, n);
+    [g_pre_q removeObjectAtIndex:0];
+    return n;
 }
 int32_t bl_next(double *value) {
     if (g_head == g_tail) return 0;
-    Said s = g_said[g_head++ % 64];
+    Said s = g_said[g_head++ % EV_CAP];
     *value = s.value;
     return s.what;
 }
 uint64_t bl_path(uint8_t *out, uint64_t room) {
     if (g_paths.count == 0) return 0;
-    const char *p = g_paths[0].fileSystemRepresentation;
+    const char *p = g_paths[0].UTF8String;
+    if (!p) { [g_paths removeObjectAtIndex:0]; return 0; }
     uint64_t n = strlen(p);
     if (n > room) n = 0;
     memcpy(out, p, n);
@@ -620,6 +675,480 @@ void bl_folder(void) {
     [p beginSheetModalForWindow:g_window completionHandler:^(NSModalResponse r) {
         if (r == NSModalResponseOK) for (NSURL *u in p.URLs) { [g_paths addObject:u.path]; say(40, 0); }
     }];
+}
+
+// ---- yt-dlp streaming, downloading, and installation (native macOS NSTask + GCD)
+
+static NSString *bl_app_support_dir(void) {
+    NSString *home = NSHomeDirectory() ?: @"/tmp";
+    return [home stringByAppendingPathComponent:@"Library/Application Support/Bloodify"];
+}
+
+static NSString *bl_app_cache_dir(void) {
+    NSString *home = NSHomeDirectory() ?: @"/tmp";
+    NSString *dir = [home stringByAppendingPathComponent:@"Library/Caches/Bloodify/streams"];
+    [[NSFileManager defaultManager] createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+    return dir;
+}
+
+static NSString *bl_app_bin_dir(void) {
+    return [bl_app_support_dir() stringByAppendingPathComponent:@"bin"];
+}
+
+static BOOL bl_is_playlist_url(NSString *u) {
+    NSString *l = u.lowercaseString;
+    return [l containsString:@"list="] ||
+           [l containsString:@"/playlist"] ||
+           [l containsString:@"/playlists/"] ||
+           [l containsString:@"/sets/"] ||
+           [l containsString:@"/album/"];
+}
+
+static BOOL bl_needs_cookies(NSString *errText) {
+    if (!errText || errText.length == 0) return NO;
+    NSString *l = errText.lowercaseString;
+    return [l containsString:@"age-restricted"] ||
+           [l containsString:@"confirm your age"] ||
+           [l containsString:@"private video"] ||
+           [l containsString:@"sign in"] ||
+           [l containsString:@"--cookies"];
+}
+
+static BOOL bl_file_nonempty(NSString *path) {
+    NSDictionary *a = [[NSFileManager defaultManager] attributesOfItemAtPath:path error:nil];
+    return a && [a fileSize] > 0;
+}
+
+static BOOL bl_is_image_ext(NSString *fn) {
+    NSString *l = fn.lowercaseString;
+    return [l hasSuffix:@".jpg"] || [l hasSuffix:@".jpeg"] || [l hasSuffix:@".png"] || [l hasSuffix:@".webp"];
+}
+
+static NSString *bl_find_tool(NSString *name) {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *home = NSHomeDirectory() ?: @"";
+    NSArray<NSString *> *candidates = @[
+        [bl_app_bin_dir() stringByAppendingPathComponent:name],
+        [@"/opt/homebrew/bin" stringByAppendingPathComponent:name],
+        [@"/usr/local/bin" stringByAppendingPathComponent:name],
+        [home stringByAppendingPathComponent:[@".local/bin" stringByAppendingPathComponent:name]],
+        [@"/usr/bin" stringByAppendingPathComponent:name],
+    ];
+    for (NSString *p in candidates) {
+        if ([fm isExecutableFileAtPath:p]) return p;
+    }
+    const char *env_path = getenv("PATH");
+    if (env_path) {
+        NSString *ps = [NSString stringWithUTF8String:env_path];
+        for (NSString *dir in [ps componentsSeparatedByString:@":"]) {
+            if (dir.length == 0) continue;
+            NSString *full = [dir stringByAppendingPathComponent:name];
+            if ([fm isExecutableFileAtPath:full]) return full;
+        }
+    }
+    return nil;
+}
+
+static void bl_yt_log(NSString *filename, NSString *text) {
+    if (!text || text.length == 0) return;
+    NSString *support = bl_app_support_dir();
+    [[NSFileManager defaultManager] createDirectoryAtPath:support withIntermediateDirectories:YES attributes:nil error:nil];
+    NSString *path = [support stringByAppendingPathComponent:filename];
+    NSData *data = [text dataUsingEncoding:NSUTF8StringEncoding];
+    if (data) [data writeToFile:path atomically:YES];
+}
+
+static void bl_yt_log_append(NSString *filename, NSString *text) {
+    if (!text || text.length == 0) return;
+    NSString *support = bl_app_support_dir();
+    [[NSFileManager defaultManager] createDirectoryAtPath:support withIntermediateDirectories:YES attributes:nil error:nil];
+    NSString *path = [support stringByAppendingPathComponent:filename];
+    NSData *data = [[text stringByAppendingString:@"\n"] dataUsingEncoding:NSUTF8StringEncoding];
+    if (!data) return;
+    NSFileHandle *fh = [NSFileHandle fileHandleForWritingAtPath:path];
+    if (fh) {
+        [fh seekToEndOfFile];
+        [fh writeData:data];
+        [fh closeFile];
+    } else {
+        [data writeToFile:path atomically:YES];
+    }
+}
+
+static int bl_run_task(NSString *launchPath, NSArray<NSString *> *args, NSData **outStdout, NSData **outStderr) {
+    @try {
+        NSTask *task = [[NSTask alloc] init];
+        task.executableURL = [NSURL fileURLWithPath:launchPath];
+        task.arguments = args;
+
+        NSPipe *outPipe = outStdout ? [NSPipe pipe] : nil;
+        NSPipe *errPipe = outStderr ? [NSPipe pipe] : nil;
+        if (outPipe) task.standardOutput = outPipe;
+        else task.standardOutput = [NSFileHandle fileHandleWithNullDevice];
+        if (errPipe) task.standardError = errPipe;
+        else task.standardError = [NSFileHandle fileHandleWithNullDevice];
+
+        NSError *err = nil;
+        if (![task launchAndReturnError:&err]) return -1;
+
+        NSData *stdoutData = outPipe ? [[outPipe fileHandleForReading] readDataToEndOfFile] : nil;
+        NSData *stderrData = errPipe ? [[errPipe fileHandleForReading] readDataToEndOfFile] : nil;
+        [task waitUntilExit];
+        if (outStdout) *outStdout = stdoutData;
+        if (outStderr) *outStderr = stderrData;
+        return task.terminationStatus;
+    } @catch (NSException *ex) {
+        (void)ex;
+        return -1;
+    }
+}
+
+static int bl_run_task_with_cookies(NSString *ytdlp, NSArray<NSString *> *baseArgs, NSData **outStdout, NSData **outStderr) {
+    NSData *outData = nil, *errData = nil;
+    int rc = bl_run_task(ytdlp, baseArgs, &outData, &errData);
+    NSString *errStr = errData ? ([[NSString alloc] initWithData:errData encoding:NSUTF8StringEncoding] ?: @"") : @"";
+    if (rc != 0 && bl_needs_cookies(errStr)) {
+        NSString *cookieFile = [bl_app_support_dir() stringByAppendingPathComponent:@"cookies.txt"];
+        if ([[NSFileManager defaultManager] fileExistsAtPath:cookieFile]) {
+            NSMutableArray<NSString *> *a = [NSMutableArray arrayWithObjects:@"--cookies", cookieFile, nil];
+            [a addObjectsFromArray:baseArgs];
+            rc = bl_run_task(ytdlp, a, &outData, &errData);
+        } else {
+            for (NSString *browser in @[@"safari", @"firefox", @"chrome"]) {
+                NSMutableArray<NSString *> *a = [NSMutableArray arrayWithObjects:@"--cookies-from-browser", browser, nil];
+                [a addObjectsFromArray:baseArgs];
+                rc = bl_run_task(ytdlp, a, &outData, &errData);
+                if (rc == 0) break;
+            }
+        }
+    }
+    if (outStdout) *outStdout = outData;
+    if (outStderr) *outStderr = errData;
+    return rc;
+}
+
+static void bl_spawn_pl_thumbs(NSString *tsvPath, NSString *cacheDir, uint64_t gen) {
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        @autoreleasepool {
+            NSString *raw = [NSString stringWithContentsOfFile:tsvPath encoding:NSUTF8StringEncoding error:nil];
+            if (!raw || raw.length == 0) return;
+            NSMutableArray<NSArray<NSString *> *> *items = [NSMutableArray array];
+            for (NSString *line in [raw componentsSeparatedByString:@"\n"]) {
+                if (items.count >= 200) break;
+                NSString *t = [line stringByTrimmingCharactersInSet:[NSCharacterSet newlineCharacterSet]];
+                if (t.length == 0) continue;
+                NSArray<NSString *> *cols = [t componentsSeparatedByString:@"\t"];
+                if (cols.count >= 5 && cols[3].length > 0 && [cols[4] hasPrefix:@"https://"]) {
+                    [items addObject:@[cols[3], cols[4]]];
+                }
+            }
+            if (items.count == 0) return;
+            dispatch_semaphore_t sem = dispatch_semaphore_create(6);
+            NSUInteger idx = 0;
+            for (NSArray<NSString *> *pair in items) {
+                NSUInteger i = idx++;
+                if (atomic_load(&g_fetch_gen) != gen) break;
+                dispatch_semaphore_wait(sem, DISPATCH_TIME_FOREVER);
+                dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+                    @autoreleasepool {
+                        if (atomic_load(&g_fetch_gen) == gen) {
+                            NSString *dst = [cacheDir stringByAppendingPathComponent:[NSString stringWithFormat:@"pl_%llu_%lu.jpg", (unsigned long long)gen, (unsigned long)i]];
+                            NSData *errData = nil;
+                            int rc = bl_run_task(@"/usr/bin/curl", @[@"-fsSL", @"--connect-timeout", @"8", @"--max-time", @"20", @"-o", dst, pair[1]], nil, &errData);
+                            (void)errData;
+                            if (rc == 0 && bl_file_nonempty(dst) && atomic_load(&g_fetch_gen) == gen) {
+                                NSString *msg = [NSString stringWithFormat:@"%@\nfile:%@", pair[0], dst];
+                                const char *u = msg.UTF8String;
+                                if (u) bl_push_thumb_ext(u, strlen(u));
+                            } else {
+                                [[NSFileManager defaultManager] removeItemAtPath:dst error:nil];
+                            }
+                        }
+                    }
+                    dispatch_semaphore_signal(sem);
+                });
+            }
+        }
+    });
+}
+
+void bl_yt_prefetch(const uint8_t *url, uint64_t un) {
+    if (!url || un == 0) return;
+    NSString *link = str(url, un);
+    uint64_t gen = atomic_load(&g_fetch_gen);
+    uint64_t seq = atomic_fetch_add(&g_pre_seq, 1) + 1;
+
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        @autoreleasepool {
+            if (atomic_load(&g_fetch_gen) != gen) return;
+            NSString *ytdlp = bl_find_tool(@"yt-dlp");
+            if (!ytdlp) return;
+            NSString *cacheDir = bl_app_cache_dir();
+            NSString *tpl = [NSString stringWithFormat:@"pre_%llu_%llu.%%(ext)s", (unsigned long long)gen, (unsigned long long)seq];
+            NSArray<NSString *> *args = @[
+                @"--no-playlist", @"--no-warnings", @"--no-part", @"--concurrent-fragments", @"4",
+                @"--encoding", @"utf-8",
+                @"-f", @"bestaudio[ext=m4a]/bestaudio[ext=mp3]/bestaudio",
+                @"-o", tpl,
+                @"-P", cacheDir,
+                @"--print", @"after_move:filepath",
+                @"--no-simulate",
+                @"--", link
+            ];
+            NSData *outData = nil, *errData = nil;
+            int rc = bl_run_task_with_cookies(ytdlp, args, &outData, &errData);
+            if (atomic_load(&g_fetch_gen) != gen) return;
+            NSString *outStr = outData ? ([[NSString alloc] initWithData:outData encoding:NSUTF8StringEncoding] ?: @"") : @"";
+            NSString *errStr = errData ? ([[NSString alloc] initWithData:errData encoding:NSUTF8StringEncoding] ?: @"") : @"";
+            if (rc != 0) {
+                bl_yt_log_append(@"yt_fetch.log", [NSString stringWithFormat:@"[prefetch] rc=%d url=%@\n%@", rc, link, errStr]);
+                return;
+            }
+            NSString *path = [[outStr stringByReplacingOccurrencesOfString:@"\r" withString:@""]
+                stringByTrimmingCharactersInSet:[NSCharacterSet newlineCharacterSet]];
+            NSArray<NSString *> *lines = [path componentsSeparatedByString:@"\n"];
+            NSString *last = lines.lastObject;
+            if (last && bl_file_nonempty(last)) {
+                push_prefetch([NSString stringWithFormat:@"%@\nfile:%@", link, last]);
+            }
+        }
+    });
+}
+
+void bl_yt_fetch(const uint8_t *url, uint64_t un, const uint8_t *dir, uint64_t dn, int32_t save) {
+    if (!url || un == 0) return;
+    NSString *link = str(url, un);
+    NSString *wantDir = (dir && dn > 0) ? str(dir, dn) : @"";
+    BOOL doSave = (save != 0);
+    BOOL isPlaylist = bl_is_playlist_url(link);
+    uint64_t myGen = doSave ? 0 : (atomic_fetch_add(&g_fetch_gen, 1) + 1);
+
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        @autoreleasepool {
+            NSString *ytdlp = bl_find_tool(@"yt-dlp");
+            if (!ytdlp) {
+                int ev = doSave ? 51 : (isPlaylist ? 54 : 52);
+                dispatch_async(dispatch_get_main_queue(), ^{ say(ev, 2.0); });
+                return;
+            }
+            NSFileManager *fm = [NSFileManager defaultManager];
+
+            if (!doSave && isPlaylist) {
+                NSString *cacheDir = bl_app_cache_dir();
+                NSString *tmpTsv = [cacheDir stringByAppendingPathComponent:@"playlist.tmp"];
+                NSString *dstTsv = [cacheDir stringByAppendingPathComponent:@"playlist.tsv"];
+                [fm removeItemAtPath:tmpTsv error:nil];
+
+                NSArray<NSString *> *args = @[
+                    @"--flat-playlist", @"--no-warnings", @"--encoding", @"utf-8",
+                    @"--print", @"%(title)s\t%(uploader,channel)s\t%(duration)s\t%(url,webpage_url)s\t%(thumbnails.0.url,thumbnail)s",
+                    @"--", link
+                ];
+                NSData *outData = nil, *errData = nil;
+                int rc = bl_run_task_with_cookies(ytdlp, args, &outData, &errData);
+                if (atomic_load(&g_fetch_gen) != myGen) return;
+
+                if (rc == 0 && outData && outData.length > 0) {
+                    [outData writeToFile:tmpTsv atomically:YES];
+                    [fm removeItemAtPath:dstTsv error:nil];
+                    if ([fm moveItemAtPath:tmpTsv toPath:dstTsv error:nil] && bl_file_nonempty(dstTsv)) {
+                        // Clean old pl_* and pre_* only AFTER the new playlist loaded successfully.
+                        for (NSString *fn in ([fm contentsOfDirectoryAtPath:cacheDir error:nil] ?: @[])) {
+                            if (([fn hasPrefix:@"pl_"] || [fn hasPrefix:@"pre_"]) &&
+                                ![fn hasPrefix:[NSString stringWithFormat:@"pl_%llu_", (unsigned long long)myGen]]) {
+                                [fm removeItemAtPath:[cacheDir stringByAppendingPathComponent:fn] error:nil];
+                            }
+                        }
+                        dispatch_async(dispatch_get_main_queue(), ^{
+                            [g_paths addObject:dstTsv];
+                            say(54, 0.0);
+                        });
+                        bl_spawn_pl_thumbs(dstTsv, cacheDir, myGen);
+                        return;
+                    }
+                }
+                NSString *errStr = errData ? ([[NSString alloc] initWithData:errData encoding:NSUTF8StringEncoding] ?: @"") : @"";
+                bl_yt_log(@"yt_fetch.log", [NSString stringWithFormat:@"[playlist] rc=%d\n%@", rc, errStr]);
+                [fm removeItemAtPath:tmpTsv error:nil];
+                dispatch_async(dispatch_get_main_queue(), ^{ say(54, 1.0); });
+                return;
+            }
+
+            if (!doSave) {
+                NSString *cacheDir = bl_app_cache_dir();
+                NSString *keepPrefix = [NSString stringWithFormat:@"stream_%llu.", (unsigned long long)myGen];
+                for (NSString *fn in ([fm contentsOfDirectoryAtPath:cacheDir error:nil] ?: @[])) {
+                    if ([fn hasPrefix:@"stream"] && ![fn hasPrefix:keepPrefix]) {
+                        [fm removeItemAtPath:[cacheDir stringByAppendingPathComponent:fn] error:nil];
+                    }
+                }
+
+                NSString *ffmpeg = bl_find_tool(@"ffmpeg");
+                NSMutableArray<NSString *> *args = [NSMutableArray arrayWithObjects:
+                    @"--no-playlist", @"--no-warnings", @"--no-part", @"--concurrent-fragments", @"4",
+                    @"--encoding", @"utf-8",
+                    @"-f", @"bestaudio[ext=m4a]/bestaudio[ext=mp3]/bestaudio",
+                    @"--write-thumbnail", nil];
+                if (ffmpeg) {
+                    [args addObjectsFromArray:@[
+                        @"--ffmpeg-location", [ffmpeg stringByDeletingLastPathComponent],
+                        @"--convert-thumbnails", @"jpg"
+                    ]];
+                }
+                NSString *tpl = [NSString stringWithFormat:@"stream_%llu.%%(ext)s", (unsigned long long)myGen];
+                [args addObjectsFromArray:@[
+                    @"-o", tpl,
+                    @"-P", cacheDir,
+                    @"--print", @"%(title)s",
+                    @"--print", @"%(artist,uploader)s",
+                    @"--print", @"%(duration)s",
+                    @"--print", @"after_move:filepath",
+                    @"--no-simulate",
+                    @"--", link
+                ]];
+
+                NSData *outData = nil, *errData = nil;
+                int rc = bl_run_task_with_cookies(ytdlp, args, &outData, &errData);
+                if (atomic_load(&g_fetch_gen) != myGen) return;
+
+                NSString *outStr = outData ? ([[NSString alloc] initWithData:outData encoding:NSUTF8StringEncoding] ?: @"") : @"";
+                NSString *errStr = errData ? ([[NSString alloc] initWithData:errData encoding:NSUTF8StringEncoding] ?: @"") : @"";
+                if (errStr.length > 0 || rc != 0) {
+                    bl_yt_log(@"yt_fetch.log", [NSString stringWithFormat:@"[stream] gen=%llu rc=%d stdout_bytes=%lu\n%@\n%@",
+                        (unsigned long long)myGen, rc, (unsigned long)outData.length, outStr, errStr]);
+                }
+                outStr = [outStr stringByReplacingOccurrencesOfString:@"\r" withString:@""];
+                outStr = [outStr stringByTrimmingCharactersInSet:[NSCharacterSet newlineCharacterSet]];
+                NSArray<NSString *> *lines = [outStr componentsSeparatedByString:@"\n"];
+
+                NSString *filePath = nil;
+                if (lines.count >= 4 && bl_file_nonempty(lines.lastObject)) {
+                    filePath = lines.lastObject;
+                } else {
+                    for (NSString *fn in ([fm contentsOfDirectoryAtPath:cacheDir error:nil] ?: @[])) {
+                        if ([fn hasPrefix:keepPrefix] && ![fn hasSuffix:@".part"] && ![fn hasSuffix:@".ytdl"] && !bl_is_image_ext(fn)) {
+                            NSString *cand = [cacheDir stringByAppendingPathComponent:fn];
+                            if (bl_file_nonempty(cand)) { filePath = cand; break; }
+                        }
+                    }
+                }
+                NSString *thumbPath = nil;
+                for (NSString *fn in ([fm contentsOfDirectoryAtPath:cacheDir error:nil] ?: @[])) {
+                    if ([fn hasPrefix:keepPrefix] && bl_is_image_ext(fn)) {
+                        NSString *cand = [cacheDir stringByAppendingPathComponent:fn];
+                        if (bl_file_nonempty(cand)) { thumbPath = cand; break; }
+                    }
+                }
+
+                if (rc == 0 && filePath) {
+                    NSString *title = lines.count >= 1 ? lines[0] : @"Поток";
+                    NSString *artist = lines.count >= 2 ? lines[1] : @"";
+                    NSString *dur = lines.count >= 3 ? lines[2] : @"0";
+                    NSString *payload = thumbPath
+                        ? [NSString stringWithFormat:@"%@\n%@\n%@\nfile:%@\nfile:%@", title, artist, dur, filePath, thumbPath]
+                        : [NSString stringWithFormat:@"%@\n%@\n%@\nfile:%@", title, artist, dur, filePath];
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        [g_paths addObject:payload];
+                        say(52, 0.0);
+                    });
+                } else {
+                    dispatch_async(dispatch_get_main_queue(), ^{ say(52, 1.0); });
+                }
+                return;
+            }
+
+            NSString *outDir = wantDir.length > 0 ? wantDir : [NSHomeDirectory() stringByAppendingPathComponent:@"Music/bloodPlayer"];
+            [fm createDirectoryAtPath:outDir withIntermediateDirectories:YES attributes:nil error:nil];
+
+            NSString *ffmpeg = bl_find_tool(@"ffmpeg");
+            NSMutableArray<NSString *> *args = [NSMutableArray array];
+            if (!isPlaylist) [args addObject:@"--no-playlist"];
+            [args addObjectsFromArray:@[@"--no-warnings", @"--no-part", @"--concurrent-fragments", @"4"]];
+            if (ffmpeg) {
+                [args addObjectsFromArray:@[
+                    @"--ffmpeg-location", [ffmpeg stringByDeletingLastPathComponent],
+                    @"-x", @"--audio-format", @"mp3", @"--audio-quality", @"0",
+                    @"--embed-thumbnail", @"--add-metadata"
+                ]];
+            } else {
+                [args addObjectsFromArray:@[@"-f", @"bestaudio[ext=m4a]/bestaudio[ext=mp3]/bestaudio"]];
+            }
+            NSString *tpl = isPlaylist
+                ? @"%(playlist_title&{}/|)s%(artist,uploader)s - %(title)s.%(ext)s"
+                : @"%(artist,uploader)s - %(title)s.%(ext)s";
+            [args addObjectsFromArray:@[@"-o", tpl, @"-P", outDir, @"--", link]];
+
+            NSData *outData = nil, *errData = nil;
+            int rc = bl_run_task_with_cookies(ytdlp, args, &outData, &errData);
+            NSString *logText = [NSString stringWithFormat:@"[save] pl=%d have_ff=%d rc=%d\n%@\n%@",
+                isPlaylist, ffmpeg != nil, rc,
+                outData ? ([[NSString alloc] initWithData:outData encoding:NSUTF8StringEncoding] ?: @"") : @"",
+                errData ? ([[NSString alloc] initWithData:errData encoding:NSUTF8StringEncoding] ?: @"") : @""];
+            if (rc != 0) bl_yt_log(@"yt_fetch.log", logText);
+
+            if (rc == 0) {
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    [g_paths addObject:outDir];
+                    say(51, 0.0);
+                });
+            } else {
+                dispatch_async(dispatch_get_main_queue(), ^{ say(51, 1.0); });
+            }
+        }
+    });
+}
+
+void bl_yt_install(void) {
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        @autoreleasepool {
+            NSFileManager *fm = [NSFileManager defaultManager];
+            NSString *binDir = bl_app_bin_dir();
+            [fm createDirectoryAtPath:binDir withIntermediateDirectories:YES attributes:nil error:nil];
+
+            NSString *tmpPath = [binDir stringByAppendingPathComponent:@"yt-dlp.tmp"];
+            NSString *dstPath = [binDir stringByAppendingPathComponent:@"yt-dlp"];
+            NSString *dlUrl = @"https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_macos";
+
+            NSMutableString *log = [NSMutableString string];
+
+            // 1. Direct download via built-in /usr/bin/curl
+            NSData *errData = nil;
+            int rc = bl_run_task(@"/usr/bin/curl", @[
+                @"-fsSL", @"--connect-timeout", @"15", @"--max-time", @"180", @"--retry", @"2",
+                @"-o", tmpPath, dlUrl
+            ], nil, &errData);
+            [log appendFormat:@"curl: exit=%d %@\n", rc, errData ? ([[NSString alloc] initWithData:errData encoding:NSUTF8StringEncoding] ?: @"") : @""];
+
+            if (rc == 0 && [fm fileExistsAtPath:tmpPath]) {
+                [fm removeItemAtPath:dstPath error:nil];
+                NSError *mvErr = nil;
+                if ([fm moveItemAtPath:tmpPath toPath:dstPath error:&mvErr]) {
+                    [fm setAttributes:@{ NSFilePosixPermissions: @(0755) } ofItemAtPath:dstPath error:nil];
+                    bl_run_task(@"/usr/bin/xattr", @[@"-d", @"com.apple.quarantine", dstPath], nil, nil);
+                    dispatch_async(dispatch_get_main_queue(), ^{ say(53, 0.0); });
+                    return;
+                }
+                [log appendFormat:@"move: %@\n", mvErr.localizedDescription ?: @"failed"];
+            }
+            [fm removeItemAtPath:tmpPath error:nil];
+
+            // 2. Fallback: Homebrew (Apple Silicon or Intel)
+            NSString *brew = [fm isExecutableFileAtPath:@"/opt/homebrew/bin/brew"] ? @"/opt/homebrew/bin/brew"
+                           : [fm isExecutableFileAtPath:@"/usr/local/bin/brew"] ? @"/usr/local/bin/brew" : nil;
+            if (brew) {
+                errData = nil;
+                int brc = bl_run_task(brew, @[@"install", @"yt-dlp"], nil, &errData);
+                [log appendFormat:@"brew: exit=%d %@\n", brc, errData ? ([[NSString alloc] initWithData:errData encoding:NSUTF8StringEncoding] ?: @"") : @""];
+                if (brc == 0 || bl_find_tool(@"yt-dlp") != nil) {
+                    dispatch_async(dispatch_get_main_queue(), ^{ say(53, 0.0); });
+                    return;
+                }
+            }
+
+            bl_yt_log(@"yt_install.log", log);
+            dispatch_async(dispatch_get_main_queue(), ^{ say(53, 1.0); });
+        }
+    });
 }
 
 // While something plays, macOS must not put the player to sleep.

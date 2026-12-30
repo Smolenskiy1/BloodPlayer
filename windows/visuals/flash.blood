@@ -1,0 +1,161 @@
+namespace visuals
+
+// Flashing can cause seizures. The usual rule: no more than three flashes in any second over a quarter of any tenth of
+// the view. A flash is a pair of opposite changes in brightness of 10% or more, the darker side under 80%; or a pair of
+// changes to and from a deep red. Pictures are looked at as a grid of small cells.
+
+priv const ACROSS: u64 = 48
+priv const DOWN: u64 = 27
+priv const CELLS: u64 = 1296
+
+priv const WINDOWS: u64 = 63
+
+/// Brightness or red, followed in every cell and every window.
+priv struct Followed {
+    /// The last turning point of each cell, the direction since, and the picture it last went up and down at.
+    priv turn: Vec<f32>
+    priv way: Vec<i8>
+    priv up: Vec<i64>
+    priv down: Vec<i64>
+    /// Whether the cell counted there: for red, only a deep one does.
+    priv deep: Vec<bool>
+    /// The direction each window went last, and the pictures of its last changes.
+    priv window: Vec<i8>
+    priv when: Vec<i64>
+}
+
+priv fn Followed.new() -> Followed {
+    Followed {
+        turn: Vec.filled(CELLS, -1.0), way: Vec.filled(CELLS, 0i8), up: Vec.filled(CELLS, LONG_AGO), down: Vec.filled(CELLS, LONG_AGO),
+        deep: Vec.filled(CELLS, false), window: Vec.filled(WINDOWS, 0i8), when: Vec.filled(WINDOWS * KEPT, LONG_AGO),
+    }
+}
+
+priv const LONG_AGO: i64 = -1000000
+priv const KEPT: u64 = 24
+
+pub struct Flashes {
+    priv fps: f32
+    priv bright: Followed
+    priv red: Followed
+    priv line: Vec<f32>
+    priv seen: i64
+    /// The most flashes in a second that a quarter of some tenth of the view had together, and the second it was at.
+    pub worst: f32
+    pub at: f32
+}
+
+pub fn Flashes.new(fps: f32) -> Flashes {
+    let line: Vec<f32> = []
+    for i in 0u64..256 {
+        let c = i.to_f32() / 255.0
+        line.push(if c <= 0.04045 { c / 12.92 } else { std.f32.pow((c + 0.055) / 1.055, 2.4) })
+    }
+    Flashes { fps, bright: Followed.new(), red: Followed.new(), line, seen: 0, worst: 0.0, at: 0.0 }
+}
+
+/// A change of `size` or more against the last turning point. Answers whether one happened.
+priv fn turned(mut turn: f32, mut way: i8, now: f32, size: f32, dark: f32) -> bool {
+    if turn < 0.0 {
+        turn = now
+        return false
+    }
+    let by = now - turn
+    if way >= 0 && by > 0.0 && way == 1 || way == -1 && by < 0.0 {
+        // Further the same way.
+        turn = now
+        return false
+    }
+    if by.abs() >= size && std.f32.min(now, turn) < dark {
+        way = if by > 0.0 { 1 } else { -1 }
+        turn = now
+        return true
+    }
+    false
+}
+
+/// The next picture: `width` x `height` pixels of four bytes, blue, green, red and one more.
+pub fn Flashes.see(mut f: Flashes, pixels: [u8], width: u64, height: u64) {
+    for cy in 0..DOWN {
+        for cx in 0..ACROSS {
+            let r: f32 = 0.0
+            let g: f32 = 0.0
+            let b: f32 = 0.0
+            let n: f32 = 0.0
+            let y0 = cy * height / DOWN
+            let y1 = std.num.max((cy + 1) * height / DOWN, y0 + 1)
+            let x0 = cx * width / ACROSS
+            let x1 = std.num.max((cx + 1) * width / ACROSS, x0 + 1)
+            let y = y0
+            while y < y1 {
+                let x = x0
+                while x < x1 {
+                    let p = (y * width + x) * 4
+                    b += f.line[pixels[p].to_u64()]
+                    g += f.line[pixels[p + 1].to_u64()]
+                    r += f.line[pixels[p + 2].to_u64()]
+                    n += 1.0
+                    x += 2
+                }
+                y += 2
+            }
+            let i = cy * ACROSS + cx
+            r /= n
+            g /= n
+            b /= n
+            f.bright.cell(i, 0.2126 * r + 0.7152 * g + 0.0722 * b, 0.1, 0.8, true, f.seen)
+            f.red.cell(i, std.f32.max(r - g - b, 0.0), 0.0625, 2.0, r > 0.0 && r / (r + g + b) >= 0.8, f.seen)
+        }
+    }
+    let most = std.num.max(f.bright.windows(f.seen, f.fps), f.red.windows(f.seen, f.fps)).to_f32()
+    if most > f.worst {
+        f.worst = most
+        f.at = f.seen.to_f32() / f.fps
+    }
+    f.seen += 1
+}
+
+priv fn Followed.cell(mut w: Followed, i: u64, now: f32, size: f32, dark: f32, counts: bool, seen: i64) {
+    let was = w.turn[i]
+    if turned(mut w.turn[i], mut w.way[i], now, size, dark) && (counts || w.deep[i]) {
+        if w.way[i] == 1 { w.up[i] = seen } else { w.down[i] = seen }
+    }
+    if w.turn[i] != was { w.deep[i] = counts }
+}
+
+/// The most flashes any window (a third of the picture wide and high) had in the last second. A quarter of it must have
+/// changed the same way within a fifteenth of a second: a pattern which only moves goes up here and down there.
+priv fn Followed.windows(mut w: Followed, seen: i64, fps: f32) -> u64 {
+    let together = std.num.max((fps / 15.0).to_i64(), 1)
+    let second = std.f32.round(fps).to_i64()
+    let most: u64 = 0
+    for k in 0..WINDOWS {
+        let sum: i64 = 0
+        for y in 0u64..9 {
+            for x in 0u64..16 {
+                let i = (k / 9 * 3 + y) * ACROSS + k % 9 * 4 + x
+                if seen - w.up[i] < together { sum += 1 }
+                if seen - w.down[i] < together { sum -= 1 }
+            }
+        }
+        let way: i8 = if sum >= 36 { 1 } else if sum <= -36 { -1 } else { 0 }
+        if way != 0 && way != w.window[k] {
+            w.window[k] = way
+            let j: u64 = KEPT - 1
+            while j > 0 {
+                w.when[k * KEPT + j] = w.when[k * KEPT + j - 1]
+                j -= 1
+            }
+            w.when[k * KEPT] = seen
+        }
+        let changes: u64 = 0
+        for j in 0..KEPT {
+            if seen - w.when[k * KEPT + j] < second { changes += 1 }
+        }
+        most = std.num.max(most, changes / 2)
+    }
+    most
+}
+
+/// More than three flashes in a second.
+pub fn Flashes.harsh(f: Flashes) -> bool { f.worst > 3.0 }

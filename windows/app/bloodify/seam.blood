@@ -1,0 +1,103 @@
+/// Between the state and the threads: what the window and the engine without a window both do.
+namespace bloodify
+
+/// How it was the last time. The first start has nothing to remember, and a file that can't be read is as good as none.
+pub fn State.started(dir: str) -> State needs { std.sys.Fs, std.sys.Clock } {
+    let s = State { today_ms: std.time.wall_ns() / 1_000_000 }
+    if (try std.sys.Fs.read_text("$dir/library.json")).ok() is .Some(t) { if (try std.json.decode<Kept>(t)).ok() is .Some(k) { s.recall(k) } }
+    if (try std.sys.Fs.read_text("$dir/state.json")).ok() is .Some(t) { if (try std.json.decode<Saved>(t)).ok() is .Some(k) { s.restore(k) } }
+    if (try std.sys.Fs.read_text("$dir/place.json")).ok() is .Some(t) { if (try std.json.decode<Standing>(t)).ok() is .Some(k) { s.stand(k) } }
+    if s.lib.side.is_empty() { s.side_here([]) }
+    s.shelve()
+    s.sift()
+    s
+}
+
+/// Written down at a proper goodbye.
+pub fn State.ended(s: State, dir: str) needs { std.sys.Fs } {
+    let _ = std.sys.Fs.remove("$dir/place.json") ?? {}
+    std.sys.Fs.write_atomic("$dir/state.json", std.json.encode(s.saved())) ?? {}
+    std.sys.Fs.write_atomic("$dir/library.json", std.json.encode(s.kept())) ?? {}
+}
+
+/// Writes down where things stand, so that a crash loses little.
+pub struct Keeper {
+    priv kept_rev: u64 = 0
+    priv kept_at: u64 = 0
+    priv saved_at: u64 = 0
+    priv placed: u64 = 0
+    priv placed_at: u64 = 0
+    priv stirs: u64 = 0
+    priv stirred_at: u64 = 0
+    priv unsaved: bool = false
+    priv queue: u64 = 0
+}
+pub fn Keeper.new(s: State) -> Keeper { Keeper { kept_rev: s.lib.rev } }
+
+/// Whether the person has done nothing for two seconds.
+pub fn Keeper.is_quiet(l: Keeper, t: u64) -> bool { t - l.stirred_at >= 2_000_000_000 }
+
+pub fn Keeper.turn(mut l: Keeper, s: State, dir: str, chores: std.sync.Channel<Chore>, t: u64) {
+    // Not while the person is at it: writing it all out takes a few ms.
+    if s.stirs != l.stirs {
+        l.stirs = s.stirs
+        l.stirred_at = t
+        l.unsaved = true
+    }
+    // Where in which song it stands, every five seconds: little, and all that a crash would lose.
+    if s.playing != 0 && (s.play.on || s.stirs != l.placed) && t - l.placed_at > 5_000_000_000 && s.song_now() is .Some(x) {
+        l.placed_at = t
+        l.placed = s.stirs
+        let _ = chores.try_send(.Files(.Keep { path: "$dir/place.json", text: std.json.encode(Standing { uri: x.uri.clone(), at_ms: s.play.at_ms, place_in: if s.queue.now is .Some(e) { e.place } else { 0 }, from: s.queue.from.clone(), volume: s.volume.to_f64() }) }))
+    }
+    if !l.is_quiet(t) { return }
+    // Another queue is written down soon: a place in it means nothing without it.
+    let queue = s.queue.from.len() + s.queue.context.len() * 1000 + s.queue.mine.len() * 1_000_000_000
+    if l.unsaved && (t - l.saved_at > 30_000_000_000 || queue != l.queue && t - l.saved_at > 3_000_000_000) {
+        l.queue = queue
+        l.saved_at = t
+        l.unsaved = false
+        let _ = chores.try_send(.Files(.Keep { path: "$dir/state.json", text: std.json.encode(s.saved()) }))
+    }
+    if s.lib.rev != l.kept_rev && t - l.kept_at > 120_000_000_000 && !(s.who is .Asking) && !s.lib.is_waiting() {
+        l.kept_rev = s.lib.rev
+        l.kept_at = t
+        let _ = chores.try_send(.Files(.Keep { path: "$dir/library.json", text: std.json.encode(s.kept()) }))
+    }
+}
+
+/// Hands on what the state wants of the other threads.
+pub struct Hands {
+    /// How many orders the player was sent.
+    pub nth: u64 = 0
+    /// The song made ready ahead, and how the connection was then.
+    priv hope: (Option<(str, u64)>, bool, bool)
+}
+pub fn Hands.new() -> Hands { Hands { hope: (.None, false, false) } }
+
+pub fn Hands.pass(mut h: Hands, mut s: State, library: std.sync.Channel<ToLibrary>, deck: std.sync.Channel<ToPlayer>, chores: std.sync.Channel<Chore>) {
+    let asks = std.mem.replace(mut s.asks, [])
+    for a in move asks {
+        match move a {
+            .Folders(x) => { let _ = chores.try_send(.Files(.Folders(x))) }
+            .Words(u) => if u.starts_with("file:") { let _ = chores.try_send(.Files(.Words(u))) } else { let _ = library.try_send(.Ask(.Words(u))) }
+            .List(u) => if u != LOCAL { let _ = library.try_send(.Ask(.List(u))) }
+            x => { let _ = library.try_send(.Ask(x)) }
+        }
+    }
+    let orders = std.mem.replace(mut s.orders, [])
+    for o in move orders {
+        h.nth += 1
+        let _ = deck.try_send(.Order { o, nth: h.nth })
+    }
+    // Again after another place was chosen, and when there is a connection at last. It costs nothing if it is ready.
+    let hope = (s.restored(), s.who is .In { .. }, s.offline)
+    if hope != h.hope {
+        h.hope = hope.clone()
+        if hope.0 is .Some((uri, ms)) { let _ = deck.try_send(.Prime { uri: uri.clone(), ms }) }
+    }
+    if !s.warm.is_empty() {
+        if !s.warm.starts_with("file:") { let _ = deck.try_send(.Warm(s.warm.clone())) }
+        s.warm = ""
+    }
+}
