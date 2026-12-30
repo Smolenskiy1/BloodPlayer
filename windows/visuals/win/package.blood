@@ -1,4 +1,4 @@
-/// `visuals.win`: renders Bloodify visuals on Windows using Direct3D 11 and HLSL shaders.
+/// `visuals.win`: renders bloodPlayer visuals on Windows using Direct3D 11 and HLSL shaders.
 Package {
     name: "visuals.win"
     deps: [Dep { name: "visuals" }]

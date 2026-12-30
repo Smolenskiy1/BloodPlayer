@@ -1203,7 +1203,7 @@ final class PlayerStore {
 
     func createLocalPlaylist(title: String, initialSongIDs: [String] = []) -> Playlist {
         let clean = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        let uri = "bloodify:pl:\(UUID().uuidString)"
+        let uri = "bloodplayer:pl:\(UUID().uuidString)"
         let pl = Playlist(
             uri: uri,
             kind: .localPlaylist,

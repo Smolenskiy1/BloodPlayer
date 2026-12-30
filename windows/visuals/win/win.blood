@@ -1,4 +1,4 @@
-/// Direct3D 11 visualizer stage for Bloodify on Windows 11.
+/// Direct3D 11 visualizer stage for bloodPlayer on Windows 11.
 namespace visuals.win
 
 pub struct NoStage { pub why: str }

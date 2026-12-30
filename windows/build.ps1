@@ -11,13 +11,13 @@ $clang = Join-Path $llvmBin 'clang.exe'
 if (Test-Path $clang) { $env:BLOOD_CC = $clang }
 
 New-Item -ItemType Directory -Force -Path 'out\fonts' | Out-Null
-& blood.exe build --release --opt z --lto full bloodify.main -o out\bloodPlayer.exe
+& blood.exe build --release --opt z --lto full bloodplayer.main -o out\bloodPlayer.exe
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-Copy-Item 'app\bloodify\fonts\*.ttf' 'out\fonts\' -Force
-Copy-Item 'app\bloodify\fonts\*.txt' 'out\fonts\' -Force
-if (Test-Path 'app\bloodify\win\bloodPlayer.ico') {
-    & python embed_icon.py 'out\bloodPlayer.exe' 'app\bloodify\win\bloodPlayer.ico'
+Copy-Item 'app\bloodplayer\fonts\*.ttf' 'out\fonts\' -Force
+Copy-Item 'app\bloodplayer\fonts\*.txt' 'out\fonts\' -Force
+if (Test-Path 'app\bloodplayer\win\bloodPlayer.ico') {
+    & python embed_icon.py 'out\bloodPlayer.exe' 'app\bloodplayer\win\bloodPlayer.ico'
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
 Write-Host "Built out\bloodPlayer.exe ($([math]::Round((Get-Item 'out\bloodPlayer.exe').Length / 1MB, 2)) MB)"

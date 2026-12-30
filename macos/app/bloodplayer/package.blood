@@ -1,0 +1,24 @@
+/// `bloodplayer`: bloodPlayer for macOS. Its window (`pkg/ui`), native CoreAudio/Metal threads, and model.
+Package {
+    name: "bloodplayer"
+    entry: "bloodplayer.main"
+    deps: [
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true }
+        Dep { name: "ui.tokens", source: .Blood }
+        Dep { name: "image", source: .Blood }
+        Dep { name: "shader", source: .Blood }
+        Dep { name: "sound", allow_ffi: true }
+        Dep { name: "vorbis" }
+        Dep { name: "visuals" }
+        Dep { name: "visuals.metal", allow_ffi: true }
+    ]
+    ffi: Ffi {
+        symbols: ["bl_*"]
+        macos: Link {
+            c_sources: ["mac/bloodplayer.m", "mac/yandex_mac.m"]
+            c_flags: ["-std=c17", "-fobjc-arc", "-Os", "-Wall", "-Wextra"]
+            frameworks: ["Cocoa", "MediaPlayer", "Metal", "QuartzCore", "IOSurface", "CoreAudio"]
+        }
+    }
+}

@@ -8,7 +8,7 @@
 
 > Статусы проверены по реальным исходникам всех трёх платформ:
 > - **iOS**: `bloodPlayer/` (SwiftUI · Metal · AVAudioEngine)
-> - **macOS**: `macos/` (Blood-lang · Metal · CoreAudio/ExtAudioFile, из `bloodify-mac (2).zip`)
+> - **macOS**: `macos/` (Blood-lang · Metal · CoreAudio/ExtAudioFile, из `bloodplayer-mac (2).zip`)
 > - **Windows**: `windows/` (Blood-lang · D3D11 · WASAPI/Media Foundation, из `bloodPlayer-src.zip`)
 
 | Область | Фича / Поведение | iOS | macOS | Windows | Комментарий |
@@ -34,7 +34,7 @@
 | **Волна** | Дедупликация Я.Волны (`ymWaveSeen`) | ✅ | ❌ | ✅ | Нужно перенести в `macos/`! |
 | **Волна** | Отключено скачивание внутри «Волны» | ✅ | ⏳ | ⏳ | |
 | **Офлайн** | Скачивание треков и плейлистов + прогресс | ✅ | ⏳ | ⏳ | iOS: `offline/`, `offline_covers/`, `lyrics_cache/` |
-| **Офлайн** | Раздел «Скачанные треки» + скачанные альбомы | ✅ | ⏳ | ⏳ | `bloodify:offline`, `offline_album:` |
+| **Офлайн** | Раздел «Скачанные треки» + скачанные альбомы | ✅ | ⏳ | ⏳ | `bloodplayer:offline`, `offline_album:` |
 | **Офлайн** | Кэш плейлистов, альбомов, авторов, обложек и LRC | ✅ | ⏳ | ⏳ | |
 | **Офлайн** | Не авто-переключать на нескачанный трек без сети | ✅ | ⏳ | ⏳ | Пауза + уведомление |
 | **Поиск** | Поиск по локальной библиотеке + альбомы/плейлисты | ✅ | ✅ | ✅ | |

@@ -1,0 +1,558 @@
+/// The middle: a page is a head, songs and shelves, of which only what shows is made.
+namespace bloodplayer
+
+/// The picture of the open list: its own, or as long as that isn't here the one it was opened from.
+pub fn State.page_cover(s: State, look: Look) -> str {
+    let .List(u) = s.place else { return "" }
+    let early = if s.early is .Some(e) && e.uri == u { e.cover.clone() } else { "" }
+    if s.open_list() is .Some(l) { if !early.is_empty() && !l.cover.is_empty() && look.covers.tint(l.cover) is .None && look.covers.tint(early) is .Some(_) { early } else { l.cover.clone() } } else { early }
+}
+
+/// The colour a page is lit in, from its cover.
+fn State.light(s: State, look: Look) -> ui.Color {
+    if s.on_artist() && s.open_list() is .Some(l) && look.covers.wide(l.banner) is .Some(x) { return if look.wide < 1.0 { mix(s.light_before(look), ink(x.tint), look.wide) } else { ink(x.tint) } }
+    s.light_before(look)
+}
+fn State.light_before(s: State, look: Look) -> ui.Color {
+    let url: str = match s.place {
+        .List(u) => if u == LIKED { return ink(0x8a0a1e) } else if u == WAVE { return if s.wave_mode == 1 { ink(0xd9480f) } else { ink(0x1e40af) } } else { s.page_cover(look) }
+        .Search | .Settings | .Equalizer => return ink(0x1a1012)
+        .Shelf { of, .. } => if s.lib.list(of) is .Some(l) { l.cover.clone() } else { "" }
+        .Home => if s.song_now() is .Some(n) { n.cover.clone() } else { "" }
+    }
+    if look.covers.tint(url) is .Some(t) { if look.fade < 1.0 && (s.place is .List(_)) { mix(ink(0x4a0d18), ink(t), look.fade) } else { ink(t) } } else { ink(0x4a0d18) }
+}
+
+fn draw_main(mut v: ui.View<Msg>, look: Look, s: State) {
+    let w = s.main_w()
+    let h = s.main_h()
+    let off = std.f32.min(s.off(), s.most())
+    let page = s.page()
+    let light = s.light(look)
+    v.stack("main", ui.Box { w: px(w), h: .Fill, style: v.style(ui.Style { bg: .Some(ink(BACK)), clip_children: true }) }) { v =>
+        // The light falls from the top and goes with the page.
+        let deep = if s.place is .List(_) { 1.0 } else { 0.7 }
+        let far = std.f32.clamp(1.0 - off / 520.0, 0.0, 1.0)
+        if far > 0.0 {
+            // In three pieces, so that it dies away and doesn't end.
+            let a = 0.40 * deep * far
+            v.col("light", ui.Box { h: .Hug }) { v =>
+                let was = a
+                for (i, h, to) in [(0u64, 210.0f32, 0.62f32), (1, 190.0, 0.22), (2, 200.0, 0.0)] {
+                    v.rect(["a", "b", "c"][i], ui.Box { h: px(h * (0.4 + 0.6 * far)), style: v.style(ui.Style { gradient: .Some(ui.Gradient { from: mix(ink(BACK), light, was), to: mix(ink(BACK), light, a * to), vertical: true }) }) })
+                    was = a * to
+                }
+            }
+        }
+        let sp = page.span(off, h)
+        let at = ui.ListAt { first: sp.first, end: sp.end, anchor: sp.first, top: sp.top, sticky: .None, count: page.blocks() }
+        v.list("page", ui.Box { h: .Fill }, at) { v =>
+            for b in sp.first..sp.end {
+                if b == 0 {
+                    v.col("head", ui.Box { h: px(page.hero) }) { v =>
+                        match s.place {
+                            .Home => draw_home_head(mut v, look, s)
+                            .Search => draw_search_head(mut v, s)
+                            .Settings => draw_settings(mut v, look, s)
+                            .Equalizer => draw_eq_page(mut v, look, s)
+                            .List(_) => v.stack("on", ui.Box { h: .Fill }) { v => draw_hero(mut v, look, s, w) }
+                            .Shelf { of, name } => draw_shelf_head(mut v, look, s, of, name)
+                        }
+                    }
+                } else if b == 1 {
+                    v.col("titles", ui.Box { h: px(page.head) }) { v => if page.head > 0.0 && !s.sticks() { draw_titles(mut v, s) } }
+                } else if b < 2 + page.rows {
+                    let i = b - 2
+                    if !s.rolling { draw_song(mut v, look, s, i, w) } else {
+                        // Only this row's own cover counts: others come all the time while one rolls.
+                        let n = if s.place is .Search { s.found.songs[i] } else if s.row(i) is .Some(r) { r.song } else { 0 }
+                        let its = look.covers.get(s.lib.songs.get(n).cover, false)
+                        if v.begin_memo_prefixed("song", i, stamp([s.roll, s.stirs, s.lib.rev, s.playing, if s.play.on { 1 } else { 0 }, bits(w), n.to_u64(), if its.is_none() { 0 } else { 1 }])) is .Some(g) {
+                            draw_song(mut v, look, s, i, w)
+                            v.end_memo(move g)
+                        }
+                    }
+                } else if b < 2 + page.rows + page.shelves.len() {
+                    let k = b - 2 - page.rows
+                    v.col_at("shelf", k, ui.Box { h: px(page.shelves[k]), pad: ui.Insets.xy(32.0, 0.0) }) { v =>
+                        match s.place {
+                            .Home => draw_shelf(mut v, look, s, s.home[k], false)
+                            .Search => draw_shelf(mut v, look, s, s.found.shelves[k], false)
+                            .List(_) => if s.open_list() is .Some(l) {
+                                let more: u64 = if s.sees_more() { 1 } else { 0 }
+                                let all = more + (if s.sees_liked() { 1 } else { 0 })
+                                if k < more {
+                                    v.row("see", ui.Box { h: .Fill, pad: ui.Insets { left: 12.0, top: 14.0, right: 0.0, bottom: 0.0 } }) { v => words_button(mut v, "b", if s.popular_all { "See less" } else { "See more" }, type_of(14.5, HALF, DIM), .Popular) }
+                                } else if k < all { draw_liked(mut v, look, s, l) } else if k - all < l.shelves.len() { draw_shelf(mut v, look, s, l.shelves[k - all], true) }
+                            }
+                            .Shelf { .. } => if s.open_shelf() is .Some(x) { draw_cards(mut v, look, s, x, k * cards(s.inner_w()).0) }
+                            .Settings | .Equalizer => {}
+                        }
+                    }
+                } else {
+                    v.spacer("end", .Fill, px(page.end))
+                }
+            }
+        }
+        v.on_input { move e => list_input(e, s, .Scroll(wheel_of(e))) }
+        if s.drag is .Some(d) && d.live && s.target(d) is .Before { row, .. } {
+            let y = page.top_of_row(row) - off
+            v.col("drop", ui.Box { h: .Fill, pad: ui.Insets { left: 32.0, top: std.f32.max(y - 1.0, 0.0), right: 32.0, bottom: 0.0 } }) { v =>
+                v.rect("l", ui.Box { h: px(2.0), style: v.style(ui.Style { corners: .Capsule, bg: .Some(ink(BRIGHT)) }) })
+            }
+        }
+        if s.asking { draw_asked(mut v, s) }
+        draw_top(mut v, look, s, off, light)
+        draw_scrollbar(mut v, s.rolling, off, page.height(), h, s.over_h())
+    }
+}
+
+/// Where in a long page this is; shows while the pointer is over the page or it rolls, and can be dragged or clicked.
+fn draw_scrollbar(mut v: ui.View<Msg>, rolling: bool, off: f32, all: f32, h: f32, top: f32) {
+    if all <= h * 1.05 { return }
+    let bar_id = v.scope_id().child("bar")
+    let hot = v.hover_within(bar_id)
+    if !(rolling || hot || v.hover_within(v.scope_id())) { return }
+    let room = std.f32.max(h - top, 1.0)
+    let size = std.f32.max(h / all * room, 36.0)
+    let travel = std.f32.max(room - size - 8.0, 1.0)
+    let y = off / std.f32.max(all - h, 1.0) * travel + 4.0
+    let thumb_w: f32 = if hot { 8.0 } else { 5.0 }
+    v.row("bar", ui.Box { h: .Fill, justify: .End, pad: ui.Insets { left: 0.0, top: top, right: 0.0, bottom: 0.0 } }) { v =>
+        v.col("rail", ui.Box { w: px(16.0), h: px(room), align: .End, pad: ui.Insets { left: 0.0, top: y, right: 3.0, bottom: 0.0 }, style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }) }) { v =>
+            v.on_drag { e => match e.kind {
+                .Cancel => .None
+                _ => {
+                    let denom = std.f32.max(e.rect.h - size, 1.0)
+                    .Some(.ScrollToRatio(std.f32.clamp((e.y - size * 0.5) / denom, 0.0, 1.0)))
+                }
+            } }
+            v.on_input { move e => match e.kind {
+                .Down { button: .Left, .. } => {
+                    let denom = std.f32.max(e.rect.h - size, 1.0)
+                    .Send(.ScrollToRatio(std.f32.clamp((e.y - size * 0.5) / denom, 0.0, 1.0)))
+                }
+                _ => .Pass
+            } }
+            v.rect("b", ui.Box { w: px(thumb_w), h: px(size), style: v.style(ui.Style { corners: .Capsule, bg: .Some(white(if hot { 0.52 } else { 0.24 })) }) })
+        }
+    }
+}
+
+/// Back, on, and the search field in the middle; under it the name of a list whose head has gone by.
+fn draw_top(mut v: ui.View<Msg>, look: Look, s: State, off: f32, light: ui.Color) {
+    let list = s.place is .List(_)
+    let tint = mix(ink(BACK), light, 0.30)
+    if s.sticks() && s.open_list() is .Some(l) {
+        // It fades in as the big button goes under the strip.
+        let shown = std.f32.clamp((off - s.sticks_at() - 34.0) / 20.0, 0.0, 1.0)
+        v.col("stuck", ui.Box { h: .Hug, pad: ui.Insets { left: 0.0, top: TOP_H, right: 0.0, bottom: 0.0 } }) { v =>
+            v.stack("name", ui.Box { h: px(NAME_H), style: v.style(ui.Style { opacity: shown }) }) { v =>
+                // Nothing under it hears a press.
+                unseen(mut v, "ground", l.name, ui.Style { bg: .Some(tint) }, .Nothing)
+                v.row("in", ui.Box { h: .Fill, gap: 14.0, align: .Center, pad: ui.Insets { left: 32.0, top: 0.0, right: 32.0, bottom: 4.0 } }) { v =>
+                    round_play(mut v, look, "play", s, l.uri, 46.0)
+                    line(mut v, "t", l.name, .Fill, type_of(23.0, BOLD, 0xffffff))
+                }
+            }
+            if s.titles_stick() { v.stack("titles", ui.Box { h: px(HEAD) }) { v =>
+                unseen(mut v, "ground", "", ui.Style { bg: .Some(mix(ink(BACK), light, 0.07)) }, .Nothing)
+                v.col("in", ui.Box { h: .Fill }) { v => draw_titles(mut v, s) }
+            } }
+        }
+        v.on_input { move e => if e.kind is .Wheel { dy, .. } { .Send(.Scroll(dy)) } else { .Pass } }
+    }
+    let solid = std.f32.clamp(if list { (off - 10.0) / 50.0 } else { (off - 20.0) / 120.0 * 0.94 }, 0.0, 1.0)
+    v.row("top", ui.Box { h: px(TOP_H), gap: 4.0, align: .Center, pad: ui.Insets.xy(20.0, 0.0), style: v.style(ui.Style { bg: .Some(tint.with_alpha(solid)) }) }) { v =>
+        if s.ask_alone() {
+            draw_ask(mut v, s)
+            return
+        }
+        icon(mut v, s.way(), "back", "chevron.left", "Назад", 32.0, 15.0, if s.back.is_empty() { 0x4a4143 } else { TEXT }, .Back)
+        icon(mut v, s.way(), "on", "chevron.right", "Вперёд", 32.0, 15.0, if s.ahead.is_empty() { 0x4a4143 } else { TEXT }, .Ahead)
+        // In the middle of the page, whatever stands beside it.
+        v.spacer("s", px((s.main_w() - s.ask_w()) * 0.5 - 96.0), px(1.0))
+        draw_ask(mut v, s)
+        v.space()
+        if s.offline {
+            v.row("off", ui.Box { w: .Hug, h: px(28.0), gap: 7.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0), style: v.style(ui.Style { corners: .Capsule, bg: .Some(ink(BLOOD, 0.22)) }) }) { v =>
+                symbol(mut v, s.way(), "i", "wifi.slash", 14.0, 11.0, 2, ink(BRIGHT))
+                v.text("t", "Offline", v.style(type_of(14.0, HALF, BRIGHT)))
+            }
+        }
+        icon(mut v, s.way(), "cmd", "command", "Команды", 32.0, 13.0, DIM, .Palette)
+        win_controls(mut v, s)
+    }
+    v.on_input { move e => match e.kind {
+        .Down { button: .Left, clicks } => .Send(.Drag(clicks == 2))
+        .Wheel { dy, .. } => .Send(.Scroll(dy))
+        _ => .Pass
+    } }
+}
+
+/// The red button that plays a list, or pauses it.
+fn round_play(mut v: ui.View<Msg>, look: Look, key: str, s: State, uri: str, size: f32) {
+    let mine = s.queue.from == uri && s.play.song is .Some(_)
+    let on = mine && s.play.on
+    let st = v.style(ui.Style { corners: .Circle, bg: .Some(ink(BLOOD)), shadow_blur: size * 0.4, shadow_dy: 4.0, shadow_alpha: 0.4 })
+    v.stack(key, ui.Box { w: px(size), h: px(size), style: st }) { v =>
+        unseen(mut v, "b", if on { "Pause" } else { "Play" }, ui.Style { corners: .Circle, bg: .Some(ui.Color.clear()), hover_bg: .Some(white(0.14)), pressed_bg: .Some(ink(0x000000, 0.2)) }, if mine { .Toggle } else { .PlayList { uri: uri.clone(), mixed: false } })
+        sign(mut v, look, "i", if on { "pause" } else { "play" }, size, size * 0.46, 0xffffff, true)
+    }
+    tip(mut v, if on { "Pause" } else { "Play" }, (!s.rolling && v.hover_within(v.scope_id().child(key))))
+}
+
+/// The largest type in which `text` fits on one line of `w`, of a poster's sizes.
+fn fit(mut v: ui.View<Msg>, look: Look, text: str, w: f32) -> f32 {
+    for step in [92.0f32, 80.0, 68.0, 58.0, 48.0, 40.0] {
+        let size = step * look.title
+        if v.measure_text(text, ui.Font.sized(size, TITLES)) <= w { return size }
+    }
+    32.0 * look.title
+}
+
+fn draw_hero(mut v: ui.View<Msg>, look: Look, s: State, w: f32) {
+    if s.open_list() is .Some(l) {
+        draw_head(mut v, look, s, w, l, false)
+    } else if s.early is .Some(l) && s.no_list != s.place.key() && l.uri == s.place.key() {
+        draw_head(mut v, look, s, w, l, true)
+    } else {
+        if s.no_list == s.place.key() {
+            v.col("bad", ui.Box { h: .Fill, justify: .Center }) { v => nothing(mut v, s.way(), "n", "exclamationmark.circle", s.no_list_why) { v => pill(mut v, "again", "Try again", "", false, .Retry) } }
+            return
+        }
+        v.col("wait", ui.Box { h: .Fill, align: .Center, justify: .Center }) { v => spinner(mut v, "s", 48.0, ink(BLOOD)) }
+    }
+}
+
+/// `early`: only its name and picture are known yet.
+fn draw_head(mut v: ui.View<Msg>, look: Look, s: State, w: f32, l: List, early: bool) {
+    let sort = sort_of(l.uri)
+    let round = sort is .Artist
+    let wide = round && !l.banner.is_empty() && l.banner != "none"
+    let up = s.hero_h() - 92.0
+    if wide { draw_banner(mut v, look, s, w, up, l.banner) }
+    let kind = match sort { .Album => if l.note.is_empty() { "Альбом" } else { l.note }, .Artist => "Автор", .Show => "Подкаст", .Local => "Ваши файлы", .Radio => "Радио", .Liked => "Плейлист", .Playlist => "Плейлист" }
+    let art: f32 = if w < 600.0 { 124.0 } else { 208.0 }
+    let room = if wide { w - 64.0 } else { w - 64.0 - art - 28.0 }
+    v.col("hero", ui.Box { h: .Fill, pad: ui.Insets { left: 32.0, top: PAGE_TOP, right: 32.0, bottom: 0.0 } }) { v =>
+        v.row("up", ui.Box { h: px(up - PAGE_TOP), gap: 28.0, align: .End }) { v =>
+            if !wide { v.stack("art", ui.Box { w: px(art), h: px(art), style: v.style(ui.Style { radius: if round { art * 0.5 } else { 10.0 }, bg: .Some(ink(0x120d0e)), shadow_blur: 40.0, shadow_dy: 14.0, shadow_alpha: 0.5 }) }) { v =>
+                v.stack("fade", ui.Box { h: .Fill, style: v.style(ui.Style { opacity: look.fade }) }) { v => face(mut v, look, s, l.uri, if l.uri == LIKED { LIKED.clone() } else if l.uri == WAVE { if s.wave_mode == 1 { "bloodplayer:wave:ym" } else { WAVE.clone() } } else { s.page_cover(look) }, l.name, art, if round { art * 0.5 } else { 10.0 }) }
+            } }
+            v.col("words", ui.Box { gap: 0.0, justify: .End }) { v =>
+                line(mut v, "kind", kind, .Fill, type_of(14.5, MEDIUM, 0xd9cfd0))
+                let size = fit(mut v, look, l.name, room)
+                v.text_box("name", l.name, .Fill, px(size * 1.24), v.style(type_of(size, TITLES, 0xffffff)))
+                v.describe_heading()
+                if !l.about.is_empty() { line(mut v, "about", l.about, .Fill, type_of(14.5, REGULAR, 0xb9adaf)) }
+                v.spacer("s", .Fill, px(4.0))
+                if !round { v.row("facts", ui.Box { gap: 6.0, align: .Center }) { v =>
+                    if !l.by.is_empty() && !round { words_button(mut v, "by", l.by, type_of(14.5, HALF, TEXT), .Open(.Card(l.by_uri.clone()))) }
+                    let ms = l.ms(s.lib.songs)
+                    let part = l.rows.len() < l.total
+                    let songs_ = if sort is .Show { if l.total == 1 { "1 выпуск" } else { "${count(l.total)} выпусков" } } else { songs(l.total) }
+                    let facts = if early { "" } else if l.total == 0 { "Пока пусто" } else if part { "$songs_, загружено ${count(l.rows.len())}${if s.sorted() is .Some(_) { "; сортировка после загрузки" } else { "" }}" } else { "$songs_, ${length(ms)}" }
+                    line(mut v, "n", facts, .Fill, type_of(14.5, REGULAR, 0xb9adaf))
+                } }
+            }
+        }
+        if early { v.row("wait", ui.Box { h: .Fill, align: .Center, pad: ui.Insets.xy(3.0, 0.0) }) { v => spinner(mut v, "s", 48.0, ink(BLOOD)) } } else { v.row("deeds", ui.Box { h: .Fill, gap: 10.0, align: .Center }) { v =>
+            let ym_wave = l.uri == WAVE && s.wave_mode == 1
+            round_play(mut v, look, "play", s, l.uri, 54.0)
+            v.spacer("s", px(4.0), px(1.0))
+            if !ym_wave {
+                switch(mut v, s.way(), "mix", "shuffle", if s.queue.shuffle { "Перемешивание вкл." } else { "Перемешать" }, lamp(s.queue.shuffle), 40.0, 19.0, .Shuffle)
+            }
+            if (sort is .Playlist | .Album | .Artist | .Show) && !l.can_rename {
+                let have = s.lib.side.any({ x => x.uri == l.uri })
+                icon(mut v, s.way(), "follow", if have { "checkmark.circle.fill" } else { "plus.circle" }, if have { "В медиатеке" } else { "Добавить в медиатеку" }, 40.0, 20.0, if have { BLOOD } else { DIM }, .Act(.Follow))
+            }
+            if sort is .Local { pill(mut v, "folder", "Добавить папку", "folder.badge.plus", false, .AddFolder) }
+            if l.uri == WAVE && s.ym_enabled && !s.ym_user.is_empty() {
+                pill(mut v, "w_link", "По ссылке", "globe", s.wave_mode == 0, .WaveMode(0))
+                pill(mut v, "w_ym", "Яндекс Музыка", "waveform", s.wave_mode == 1, .WaveMode(1))
+            }
+            icon(mut v, s.way(), "more", "ellipsis", "Ещё", 40.0, 18.0, DIM, .RightClick { on: .Card(l.uri.clone()), x: s.side_w() + 180.0, y: up + 56.0 - s.off() })
+            v.space()
+            if !ym_wave {
+                if s.filtering {
+                    field(mut v, s.way(), "filter", "Поиск в списке", s.filter, 220.0, "magnifyingglass") { move t => .Filter(t) }
+                } else {
+                    icon(mut v, s.way(), "find", "magnifyingglass", "Поиск в списке", 40.0, 16.0, DIM, .FilterOpen)
+                }
+            }
+        } }
+    }
+}
+
+/// A field to write in, with a symbol in front.
+fn field(mut v: ui.View<Msg>, way: Way, key: str, label: str, value: str, w: f32, name: str, send: (move str) -> Msg) {
+    v.row(key, ui.Box { w: if w > 0.0 { px(w) } else { .Fill }, h: px(36.0), gap: 4.0, align: .Center, pad: ui.Insets { left: 10.0, top: 0.0, right: 6.0, bottom: 0.0 }, style: v.style(ui.Style { radius: 8.0, bg: .Some(white(0.08)) }) }) { v =>
+        symbol(mut v, way, "i", name, 18.0, 13.0, 2, ink(FAINT))
+        v.field("f", label, value, ui.FieldSpec { h: px(32.0), style: v.style(ui.Style { bg: .Some(ui.Color.clear()), border_w: 0.0, color: .Some(ink(TEXT)), caret_ink: .Some(ink(BRIGHT)), pad: in_field(4.0, 32.0, 14.5), font: ui.Font.sized(14.5, REGULAR) }) }, send)
+    }
+}
+
+fn draw_titles(mut v: ui.View<Msg>, s: State) {
+    if s.place is .Search {
+        v.col("t", ui.Box { h: .Fill, justify: .End, pad: ui.Insets { left: 32.0, top: 0.0, right: 32.0, bottom: 10.0 } }) { v =>
+            v.row("r", ui.Box { align: .End }) { v =>
+                line(mut v, "songs", "Songs", .Fill, type_of(23.0, HALF, TEXT))
+                if s.found.songs.len() > 5 { words_button(mut v, "all", if s.found.whole { "Свернуть" } else { "Показать все (${s.found.songs.len()})" }, type_of(14.5, REGULAR, DIM), .FoundWhole) }
+            }
+        }
+        return
+    }
+    if s.on_artist() {
+        v.col("t", ui.Box { h: .Fill, justify: .End, pad: ui.Insets { left: 32.0, top: 0.0, right: 32.0, bottom: 16.0 } }) { v => line(mut v, "popular", "Популярное", .Fill, type_of(23.0, HALF, TEXT)) }
+        return
+    }
+    let st = type_of(13.0, REGULAR, FAINT)
+    let wide = s.main_w() > 760.0 && !(s.open_list_is_album())
+    let tight = s.main_w() < 520.0
+    v.col("t", ui.Box { h: .Fill, pad: ui.Insets.xy(if tight { 8.0 } else { 20.0 }, 0.0) }) { v =>
+        v.row("r", ui.Box { h: px(26.0), gap: 14.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { v =>
+            v.text_box("n", "#", px(s.number_w()), px(19.0), v.style(ui.Style { text_align: .Some(.Center), ..st }))
+            let now = s.sorted()
+            let by_artist = now is .Some(n) && (n.by is .Artist)
+            draw_title(mut v, s, "t", if by_artist { "Автор" } else { "Название" }, .Fill, if by_artist { .Artist } else { .Title })
+            if wide { draw_title(mut v, s, "a", "Альбом", px(s.main_w() * 0.26), .Album) }
+            if wide && s.dated() { draw_title(mut v, s, "d", "Добавлено", px(108.0), .Added) }
+            v.spacer("s", px(if tight { 34.0 } else { 80.0 }), px(1.0))
+            draw_title(mut v, s, "c", "Duration", px(if tight { 40.0 } else { 56.0 }), .Length)
+            if !tight { v.spacer("e", px(26.0), px(1.0)) }
+        }
+        v.rect("l", ui.Box { h: px(1.0), style: v.style(ui.Style { bg: .Some(white(0.07)) }) })
+    }
+}
+
+/// The title of a column: a press sorts by it, a small triangle tells which way.
+fn draw_title(mut v: ui.View<Msg>, s: State, key: str, name: str, w: ui.Sizing, col: Col) {
+    let sorts = s.sortable()
+    let now: Option<Sorted> = if sorts && s.sorted() is .Some(n) && n.by == col { .Some(n) } else { .None }
+    let hot = sorts && !s.rolling && v.hover_within(v.scope_id().child(key))
+    let st = type_of(13.0, REGULAR, if hot || now is .Some(_) { TEXT } else { FAINT })
+    let clock = col is .Length
+    v.stack(key, ui.Box { w, h: px(26.0) }) { v =>
+        v.row("in", ui.Box { h: .Fill, gap: 5.0, align: .Center, justify: if clock { .End } else { .Start } }) { v =>
+            v.decorative()
+            if clock {
+                if now is .Some(n) { draw_way(mut v, n.down) }
+                symbol(mut v, s.way(), "i", "clock", 20.0, 11.0, 2, ink(if hot || now is .Some(_) { TEXT } else { FAINT }))
+            } else {
+                word(mut v, "t", name, st)
+                if now is .Some(n) { draw_way(mut v, n.down) }
+            }
+        }
+        if sorts {
+            let next = sorted_next(s.sorted(), col)
+            let way = if next is .Some(n) { "${title_word(n.by)}, ${if n.down { "downwards" } else { "upwards" }}" } else { "the list's own order" }
+            unseen(mut v, "b", "$name${if now is .Some(n) { if n.down { ", sorted downwards" } else { ", sorted upwards" } } else { "" }}. Sorts by $way", ui.Style { bg: .Some(ui.Color.clear()), radius: 4.0 }, .SortBy(col))
+        }
+    }
+}
+fn title_word(c: Col) -> str { match c { .Title => "title", .Artist => "artist", .Album => "album", .Added => "date added", .Length => "duration" } }
+fn draw_way(mut v: ui.View<Msg>, down: bool) {
+    v.canvas_static(if down { "down" } else { "up" }, ui.Size { w: 9.0, h: 6.0 }) { mut c =>
+        let (tip, foot) = if down { (5.5f32, 0.5f32) } else { (0.5f32, 5.5f32) }
+        c.tri_solid(ui.canvas.Pt.new(4.5, tip), ui.canvas.Pt.new(8.5, foot), ui.canvas.Pt.new(0.5, foot), ink(BRIGHT), 0)
+    }
+}
+/// Whether the titles sort: not the few songs of an artist, nor episodes, nor Yandex My Wave.
+fn State.sortable(s: State) -> bool { if s.place is .List(u) { !(u == WAVE && s.wave_mode == 1) && !(sort_of(u) is .Artist | .Show) } else { false } }
+
+/// Room for the largest row number.
+fn State.number_w(s: State) -> f32 { let n = s.row_count(); if n < 1000 { 30.0 } else if n < 10_000 { 38.0 } else { 46.0 } }
+fn State.open_list_is_album(s: State) -> bool { if s.place is .List(u) { sort_of(u) is .Album } else { false } }
+/// Whether the page tells when songs were added.
+fn State.dated(s: State) -> bool { if s.open_list() is .Some(l) && l.rows.len() > 0 { l.rows[0].added_ms > 0 } else { false } }
+
+fn draw_song(mut v: ui.View<Msg>, look: Look, s: State, i: u64, w: f32) {
+    let (n, mark, added): (u32, str, i64) = if s.place is .Search { (s.found.songs[i], "s$i", 0) } else if s.row(i) is .Some(r) { (r.song, r.mark.clone(), r.added_ms) } else { return }
+    let song = s.lib.songs.get(n)
+    let number = s.number_w()
+    let album = s.open_list_is_album()
+    let wide = w > 760.0 && !album
+    let playing = s.play.song == .Some(n)
+    let chosen = s.sel.contains(mark)
+    let id = v.id_at("song", i)
+    let hot = (!s.rolling && v.hover_within(id))
+    let dead = !song.blocked.is_empty()
+    let tight = w < 520.0
+    v.row_at("song", i, ui.Box { h: px(ROW), pad: ui.Insets.xy(if tight { 8.0 } else { 20.0 }, 1.0) }) { v =>
+        let st = v.style(ui.Style { radius: 8.0, bg: .Some(if chosen { white(0.13) } else if hot { white(0.06) } else { ui.Color.clear() }) })
+        v.row("r", ui.Box { h: .Fill, gap: 14.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0), style: st }) { v =>
+            // For screen readers a row is one thing, which plays the song; its words by themselves would be six.
+            v.decorative()
+            v.stack("n", ui.Box { w: px(number), h: px(30.0) }) { v =>
+                if !hot && !dead { unseen(mut v, "a", "Play ${song.name}, ${song.by}, ${clock(song.ms)}", ui.Style { bg: .Some(ui.Color.clear()) }, if playing { .Toggle } else { .Open(.Row(i)) }) }
+                if hot && !dead {
+                    icon(mut v, s.way(), "p", if playing && s.play.on { "pause.fill" } else { "play.fill" }, if playing && s.play.on { "Pause" } else { "Play ${song.name}" }, 30.0, 13.0, TEXT, if playing { .Toggle } else { .Open(.Row(i)) })
+                } else if playing {
+                    if s.play.on { live_wave(mut v, "on", 30.0, 14.0, ink(BLOOD), s.play.at_ms) } else { symbol(mut v, s.way(), "on", "pause.fill", 30.0, 14.0, 1, ink(BLOOD)) }
+                } else {
+                    v.col("c", ui.Box { h: .Fill, justify: .Center }) { v => v.text_box("t", "${i + 1}", .Fill, px(21.0), v.style(ui.Style { color: .Some(ink(FAINT)), font: ui.Font.aligned(14.5, DIGITS, .Center) })) }
+                }
+            }
+            if !album { cover(mut v, look, "c", song.cover, song.album, 44.0, 4.0) }
+            v.col("w", ui.Box { gap: 0.0 }) { v =>
+                line(mut v, "t", song.name, .Fill, type_of(16.0, REGULAR, if dead { FAINT } else if playing { BRIGHT } else { TEXT }))
+                v.row("b", ui.Box { gap: 6.0, align: .Center }) { v =>
+                    if song.explicit {
+                        v.col("e", ui.Box { w: px(16.0), h: px(16.0), align: .Center, justify: .Center, style: v.style(ui.Style { radius: 3.0, bg: .Some(white(if dead { 0.08 } else { 0.18 })) }) }) { v => v.text("e", "E", v.style(ui.Style { color: .Some(ink(DIM)), font: ui.Font.aligned(10.0, BOLD, .Center) })) }
+                    }
+                    // While the page rolls a row stays one line of text.
+                    if !s.rolling && !dead { artists(mut v, "a", song, type_of(14.0, REGULAR, DIM), 0.0) } else { line(mut v, "a", if dead { song.blocked } else { song.by }, .Fill, type_of(14.0, REGULAR, if dead { FAINT } else { DIM })) }
+                }
+            }
+            if wide { v.row("al", ui.Box { w: px(w * 0.26) }) { v => words_button(mut v, "a", song.album, type_of(14.5, REGULAR, DIM), .Go(.List(song.album_uri.clone()))) } }
+            if wide && added > 0 { line(mut v, "d", ago(added, s.today_ms), px(108.0), type_of(14.0, REGULAR, FAINT)) }
+            if tight {} else if hot { icon(mut v, s.way(), "add", "plus.circle", "Добавить в плейлист", 32.0, 17.0, DIM, .Adder { songs: [n], x: s.side_w() + w - 260.0, y: s.page().top_of_row(i) - s.off() + 40.0 }) } else { v.spacer("add", px(32.0), px(1.0)) }
+            let on = s.lib.liked.contains(n)
+            if on || hot {
+                heart(mut v, look, s, "h", on, 34.0, 17.0, .Like(n))
+            } else {
+                v.spacer("h", px(34.0), px(1.0))
+            }
+            v.text_box("l", clock(song.ms), px(if tight { 40.0 } else { 56.0 }), px(20.0), v.style(ui.Style { color: .Some(ink(FAINT)), font: ui.Font.aligned(14.0, DIGITS, .Right) }))
+            if tight {} else if hot { icon(mut v, s.way(), "m", "ellipsis", "Ещё", 26.0, 14.0, DIM, .RightClick { on: .Row(i), x: s.side_w() + w - 60.0, y: s.page().top_of_row(i) - s.off() + 40.0 }) } else { v.spacer("m", px(26.0), px(1.0)) }
+        }
+    }
+}
+
+/// "3 days ago" for a week, then the day.
+fn ago(ms: i64, today_ms: i64) -> str {
+    let days = (today_ms - ms) / 86_400_000
+    if days <= 0 { return "Сегодня" }
+    if days == 1 { return "Yesterday" }
+    if days < 7 { return "$days days ago" }
+    let t = std.time.civil_from_days(std.num.clamp(ms / 86_400_000, 0, 60000))
+    let months: [str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+    "${t.day.to_u64()} ${months[t.month.to_u64() - 1]} ${t.year.to_i64()}"
+}
+
+/// The way to an artist's songs that are liked.
+fn draw_liked(mut v: ui.View<Msg>, look: Look, s: State, l: List) {
+    v.col("title", ui.Box { h: px(74.0), justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 16.0 } }) { v => line(mut v, "t", "You liked", .Fill, type_of(23.0, HALF, TEXT)) }
+    v.row("liked", ui.Box { h: px(88.0), gap: 18.0, align: .Center }) { v =>
+        v.on_click(.Go(.List("$LIKED_BY${l.uri}")))
+        v.stack("art", ui.Box { w: px(88.0), h: px(88.0) }) { v =>
+            cover(mut v, look, "c", l.cover, l.name, 88.0, 44.0)
+            v.col("h", ui.Box { h: .Fill, align: .End, justify: .End }) { v => symbol(mut v, s.way(), "i", "heart.fill", 26.0, 18.0, 2, ink(BRIGHT)) }
+        }
+        v.col("w", ui.Box { gap: 2.0 }) { v =>
+            line(mut v, "n", songs(s.liked_here), .Fill, type_of(16.5, HALF, TEXT))
+            line(mut v, "b", "By ${l.name}", .Fill, type_of(14.5, REGULAR, DIM))
+        }
+    }
+}
+
+/// The wide picture of an artist, `h` high, dark towards the name at its foot, where it goes over into the page.
+fn draw_banner(mut v: ui.View<Msg>, look: Look, s: State, w: f32, h: f32, url: str) {
+    let .Some(x) = look.covers.wide(url) else { return }
+    let foot = mix(ink(BACK), s.light(look), 0.11)
+    v.stack("banner", ui.Box { w: px(w), h: px(h), style: v.style(ui.Style { clip_children: true, opacity: look.wide }) }) { v =>
+        v.decorative()
+        let (iw, ih) = if w * x.tall >= h { (w, w * x.tall) } else { (h / x.tall, h) }
+        v.image("i", ui.Size { w: iw, h: ih }, x.image)
+        v.col("dark", ui.Box { h: .Fill }) { v =>
+            v.rect("a", ui.Box { h: px(h * 0.35), style: v.style(ui.Style { gradient: .Some(ui.Gradient { from: ink(0x000000, 0.38), to: ink(0x000000, 0.0), vertical: true }) }) })
+            v.rect("b", ui.Box { h: .Fill, style: v.style(ui.Style { gradient: .Some(ui.Gradient { from: foot.with_alpha(0.0), to: foot, vertical: true }) }) })
+        }
+    }
+}
+
+/// One line of a shelf's covers, from `i` on.
+fn draw_cards(mut v: ui.View<Msg>, look: Look, s: State, x: Shelf, i: u64) {
+    let (k, size) = cards(s.inner_w())
+    v.row_ix(i, ui.Box { h: px(size + 74.0), gap: 20.0 }) { v =>
+        for j in i..std.num.min(i + k, x.cards.len()) { draw_card(mut v, look, s, j, x.cards[j], size, .Scroll(0.0), "", 0.0, 0.0) }
+    }
+}
+
+/// Above all of a shelf: whose it is, which leads back there, and what.
+fn draw_shelf_head(mut v: ui.View<Msg>, look: Look, s: State, of: str, name: str) {
+    v.col("h", ui.Box { h: .Fill, pad: ui.Insets { left: 32.0, top: PAGE_TOP, right: 32.0, bottom: 0.0 } }) { v =>
+        words_button(mut v, "of", if s.lib.list(of) is .Some(l) { l.name.clone() } else { "" }, type_of(14.5, HALF, DIM), .Go(.List(of.clone())))
+        v.text_box("t", name, .Fill, px(60.0), v.style(type_of(42.0 * look.title, TITLES, 0xffffff)))
+        v.describe_heading()
+    }
+}
+
+/// A shelf's horizontally scrollable line of covers; with `more`, a way to all of them if there are any more.
+fn draw_shelf(mut v: ui.View<Msg>, look: Look, s: State, x: Shelf, more: bool) {
+    let (k, size) = cards(s.inner_w())
+    let n = x.cards.len()
+    let gap_w: f32 = 20.0
+    let view_w = std.f32.max(s.inner_w(), 1.0)
+    let total_w = if n == 0 { 0.0 } else { n.to_f32() * size + (n - 1).to_f32() * gap_w }
+    let max_scroll = std.f32.max(total_w - view_w, 0.0)
+    let skey = "${s.place.key()}|${x.name}"
+    let scroll = std.f32.clamp(s.shelf_scroll.get_cloned(skey) ?? 0.0, 0.0, max_scroll)
+    let step = (size + gap_w) * std.num.max(k - 1, 1).to_f32()
+    v.row("title", ui.Box { h: px(62.0), gap: 10.0, align: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 14.0 } }) { v =>
+        line(mut v, "t", x.name, .Fill, type_of(23.0, HALF, TEXT))
+        if max_scroll > 0.0 {
+            icon(mut v, s.way(), "prev", "chevron.left", "Назад", 30.0, 14.0, if scroll <= 0.5 { 0x4a4143 } else { DIM }, .ShelfScroll { key: skey.clone(), delta: -step, max: max_scroll })
+            icon(mut v, s.way(), "next", "chevron.right", "Вперёд", 30.0, 14.0, if scroll >= max_scroll - 0.5 { 0x4a4143 } else { DIM }, .ShelfScroll { key: skey.clone(), delta: step, max: max_scroll })
+        }
+        if more && n > k && s.place is .List(u) { words_button(mut v, "all", "Показать все", type_of(14.5, HALF, DIM), .Go(.Shelf { of: u.clone(), name: x.name.clone() })) }
+    }
+    if max_scroll <= 0.0 {
+        draw_cards(mut v, look, s, x, 0)
+        return
+    }
+    let stride = size + gap_w
+    let first = std.num.min((scroll / stride).to_u64(), n)
+    let end = std.num.min(first + (view_w / stride).to_u64() + 2, n)
+    let lead = scroll - first.to_f32() * stride
+    v.row("hscroll", ui.Box { w: px(view_w), h: px(size + 74.0), justify: .End, style: v.style(ui.Style { clip_children: true }) }) { v =>
+        v.row("track", ui.Box { w: px(view_w + lead), h: .Fill, gap: gap_w }) { v =>
+            for j in first..end { draw_card(mut v, look, s, j, x.cards[j], size, .Scroll(0.0), skey.clone(), scroll, max_scroll) }
+        }
+        v.on_input { move e => shelf_wheel_reply(e, skey, scroll, max_scroll) }
+    }
+}
+
+priv fn shelf_wheel_reply(e: ui.InputEvent, skey: str, _scroll: f32, max_scroll: f32) -> ui.Reply<Msg> {
+    if e.kind is .Wheel { dx, dy, .. } {
+        if max_scroll > 0.0 {
+            if dx.abs() > dy.abs() && dx != 0.0 {
+                return .Send(.ShelfScroll { key: skey.clone(), delta: dx, max: max_scroll })
+            }
+            if e.mods.shift && dy != 0.0 {
+                return .Send(.ShelfScroll { key: skey.clone(), delta: dy, max: max_scroll })
+            }
+        }
+        return .Send(.Scroll(dy))
+    }
+    .Pass
+}
+
+fn draw_card(mut v: ui.View<Msg>, look: Look, s: State, j: u64, c: Card, size: f32, _fallback: Msg, skey: str, scroll: f32, max_scroll: f32) {
+    let round = c.uri.starts_with("spotify:artist:") || c.uri.starts_with("local:artist:")
+    let hot = (!s.rolling && v.hover_within(v.scope_id().index(j)))
+    v.col_ix(j, ui.Box { w: px(size), h: .Fill, gap: 0.0 }) { v =>
+        v.on_click(.Open(.Card(c.uri.clone())))
+        v.stack("art", ui.Box { w: px(size), h: px(size) }) { v =>
+            face(mut v, look, s, c.uri, c.cover, c.name, size, if round { size * 0.5 } else { 8.0 })
+            if hot {
+                v.rect("dim", ui.Box { h: .Fill, style: v.style(ui.Style { radius: if round { size * 0.5 } else { 8.0 }, bg: .Some(ink(0x000000, 0.28)) }) })
+                v.col("p", ui.Box { h: .Fill, align: .End, justify: .End, pad: ui.Insets.all(10.0) }) { v => round_play(mut v, look, "play", s, c.uri, 44.0) }
+            }
+        }
+        v.spacer("s", .Fill, px(9.0))
+        let mid = v.style(ui.Style { text_align: .Some(if round { .Center } else { .Left }), ..type_of(16.0, MEDIUM, if s.queue.from == c.uri { BRIGHT } else { TEXT }) })
+        v.text_box("t", c.name, .Fill, px(20.0), mid)
+        let under = if round { "Автор" } else if c.by.is_empty() { c.note } else if c.note.is_empty() { c.by } else { "${c.note}, ${c.by}" }
+        v.text_box("b", under, .Fill, px(21.0), v.style(ui.Style { text_align: .Some(if round { .Center } else { .Left }), ..type_of(14.0, REGULAR, DIM) }))
+    }
+    v.on_input { move e =>
+        if e.kind is .Wheel { .. } {
+            shelf_wheel_reply(e, skey, scroll, max_scroll)
+        } else {
+            spot_input(e, .Card(c.uri.clone()), .Scroll(wheel_of(e)), s.drag is .Some(_))
+        }
+    }
+}

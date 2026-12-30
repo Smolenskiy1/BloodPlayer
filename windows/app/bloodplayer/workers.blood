@@ -1,0 +1,149 @@
+/// Worker threads: embedded album covers, folder scanning, local `.lrc` / embedded lyrics, and state saving.
+namespace bloodplayer
+
+/// A picture, cut to size: rows of red, green, blue, alpha.
+pub struct Pic { pub want: Want, pub pixels: Vec<u8>, pub side: u32, pub tokens: Vec<shader.Setting>, pub tall: u32 = 0 }
+pub enum Painted { Here(Pic), Missing(Want) }
+
+/// What the two workers do: pictures and local files on this PC.
+pub enum Chore { Paint(Want), Files(ToFiles), Rest }
+
+pub fn work_on(
+    dir: str,
+    inbox: std.sync.Channel<Chore>,
+    out: std.sync.Channel<Painted>,
+    news: std.sync.Channel<News>,
+    wake: () -> (),
+) needs { std.sys.Fs, std.tasks.Tasks, WinAny } {
+    let busy = false
+    loop {
+        let m = inbox.recv_timeout(if busy { 700_000_000 } else { 3_600_000_000_000 })
+        if m is .Err(.Closed) { return }
+        let got = std.Result.ok(move m)
+        if move got is .Some(c) {
+            busy = true
+            match move c {
+                .Paint(w) => {
+                    let made = try { paint(dir, w)? } catch { NoPicture {} => Painted.Missing(w.clone()) }
+                    let _ = out.try_send(made)
+                }
+                .Files(x) => files(x, news)
+                .Rest => continue
+            }
+            wake()
+        } else if busy {
+            busy = false
+        }
+    }
+}
+
+@derive(Copy)
+pub struct NoPicture {}
+
+priv fn paint(dir: str, w: Want) -> Painted needs { std.sys.Fs } fails { NoPicture } {
+    if w.url.starts_with("sign:") { return .Here(Pic { want: w.clone(), pixels: draw_sign(w.url, w.side), side: w.side, tokens: [] }) }
+    let bytes = try { picture_bytes(dir, w.url)? } catch { _ => fail NoPicture {} }
+    let img = try { image.decode(bytes, image.Caps.default())? } catch { _ => fail NoPicture {} }
+    .Here(pic_of(move img, w)?)
+}
+
+/// A picture that was decoded, as `w` wants it: cropped to square, resampled, with palette tokens.
+pub fn pic_of(move img: image.Image, w: Want) -> Pic fails { NoPicture } {
+    if w.wide() {
+        let tall = std.num.max((w.side.to_u64() * img.h.to_u64() / std.num.max(img.w.to_u64(), 1)).to_u32(), 1)
+        if tall > w.side { fail NoPicture {} }
+        let few = try { image.resample(img, 64, 64, .Lanczos)? } catch { _ => fail NoPicture {} }
+        let its = try { image.resample(img, w.side, tall, .Lanczos)? } catch { _ => fail NoPicture {} }
+        return Pic { want: w.clone(), tokens: visuals.cover_tokens(few.pixels), pixels: its.pixels, side: w.side, tall }
+    }
+    let s = std.num.min(img.w, img.h)
+    if img.w != img.h {
+        let cut: Vec<u8> = Vec.with_capacity((s * s * 4).to_u64())
+        let (x0, y0) = (((img.w - s) / 2).to_u64(), ((img.h - s) / 2).to_u64())
+        for y in 0..s.to_u64() {
+            let at = ((y0 + y) * img.w.to_u64() + x0) * 4
+            cut.push_bytes(img.pixels[at..at + s.to_u64() * 4])
+        }
+        img = image.Image { w: s, h: s, pixels: cut }
+    }
+    let small = try { image.resample(img, w.side, w.side, .Lanczos)? } catch { _ => fail NoPicture {} }
+    Pic { want: w.clone(), tokens: visuals.cover_tokens(small.pixels), pixels: small.pixels, side: w.side }
+}
+
+pub fn picture_bytes(_dir: str, url: str) -> Vec<u8> needs { std.sys.Fs } fails { NoPicture } {
+    if url.starts_with("file:") {
+        let path = url.replace("file:", "")
+        let lower = path.lower()
+        if lower.ends_with(".jpg") || lower.ends_with(".jpeg") || lower.ends_with(".png") || lower.ends_with(".webp") {
+            if (try std.sys.Fs.read(path)).ok() is .Some(bs) && !bs.is_empty() { return bs }
+            fail NoPicture {}
+        }
+        let t = try { sound.read_tags(path)? } catch { _ => fail NoPicture {} }
+        if t.cover is .Some(c) { return c.bytes.clone() }
+        // Fallback: check folder cover art (cover.jpg / cover.png / folder.jpg)
+        if (try std.path.parent(path)).ok() is .Some(parent) {
+            for name in ["cover.jpg", "cover.png", "folder.jpg", "folder.png", "Cover.jpg", "Folder.jpg"] {
+                let cp = std.path.join(parent, name)
+                if (try std.sys.Fs.read(cp)).ok() is .Some(bs) && !bs.is_empty() { return bs }
+            }
+        }
+        fail NoPicture {}
+    }
+    fail NoPicture {}
+}
+
+pub enum ToFiles { Folders(Vec<str>), Words(str), Keep { path: str, text: str } }
+
+priv fn lrc_path(path: str) -> str {
+    let dot = std.bytes.rfind_byte(path, '.') ?? path.len()
+    let stem: view str = path[..dot]
+    "${stem}.lrc"
+}
+
+/// Reads music folders, embedded or sibling `.lrc` lyrics, or writes state files.
+priv fn files(m: ToFiles, news: std.sync.Channel<News>) needs { std.sys.Fs, std.tasks.Tasks } {
+    match m {
+        .Keep { path, text } => std.sys.Fs.write_atomic(path, text) ?? {}
+        .Words(uri) => {
+            let path = uri.replace("file:", "")
+            let words: Words = .Missing
+            // Prefer sibling .lrc synced lyrics file if present
+            if (try std.sys.Fs.read_text(lrc_path(path))).ok() is .Some(lrc) && !lrc.is_empty() {
+                let ls = sound.parse_lrc(lrc)
+                if !ls.is_empty() { words = .Timed([Verse { ms: l.ms, words: l.text.clone() } for l in ls]) }
+            }
+            if words is .Missing {
+                if (try sound.read_tags(path)).ok() is .Some(t) {
+                    let ls = if t.lines.is_empty() { sound.parse_lrc(t.lyrics) } else { t.lines }
+                    if !ls.is_empty() { words = .Timed([Verse { ms: l.ms, words: l.text.clone() } for l in ls]) }
+                    else if !t.lyrics.is_empty() { words = .Plain(t.lyrics.lines()) }
+                }
+            }
+            let _ = news.try_send(.Words { uri: uri.clone(), words })
+        }
+        .Folders(dirs) => {
+            let songs: Vec<Song> = []
+            let rows: Vec<Row> = []
+            for dir in dirs {
+                let f = try { sound.read_folder(dir)? } catch { e => {
+                    let _ = news.try_send(.ListFailed { uri: "", why: "$dir can't be read: $e" })
+                    continue
+                } }
+                for x in f.songs {
+                    let uri = "file:${x.path}"
+                    rows.push(Row { song: songs.len().to_u32(), mark: uri.clone() })
+                    songs.push(Song {
+                        uri: uri.clone(),
+                        name: x.title(),
+                        by: x.tags.artist.clone(),
+                        album: x.tags.album.clone(),
+                        cover: if x.tags.has_cover { uri } else { "" },
+                        ms: (x.tags.seconds * 1000.0).to_u64(),
+                    })
+                }
+            }
+            let n = rows.len()
+            let _ = news.try_send(.List { list: List { uri: LOCAL, name: "На этом ПК", rows, total: n }, songs })
+        }
+    }
+}

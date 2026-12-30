@@ -1,0 +1,242 @@
+/// What the other threads tell, put into the state.
+namespace bloodplayer
+
+/// Gives the songs numbers here, and the rows, which name them by their place, those numbers.
+priv fn State.settle_rows(mut s: State, rows: Vec<Row>, songs: Vec<Song>) -> Vec<Row> {
+    let at = [s.lib.songs.put(x.clone()) for x in songs]
+    [Row { song: at[r.song.to_u64()], mark: r.mark.clone(), added_ms: r.added_ms } for r in rows]
+}
+
+/// The library has two things that are always there: Liked Songs, and songs on this PC.
+pub fn State.side_here(mut s: State, move side: Vec<Side>) {
+    side.retain { x => x.uri == LIKED || !x.cover.contains("/liked-songs/") }
+    for x in mut side {
+        if x.uri == LOCAL && (x.name == "On This Mac" || x.name == "On This PC") { x.name = "На этом ПК" }
+        if x.uri == LIKED && x.name == "Liked Songs" { x.name = "Любимые треки" }
+    }
+    if !side.any({ x => x.uri == LIKED }) { side.insert(0, Side { uri: LIKED, name: "Любимые треки", cover: LIKED, mine: true, pinned: 1 }) ?? {} }
+    if !side.any({ x => x.uri == LOCAL }) { side.push(Side { uri: LOCAL, name: "На этом ПК", cover: LOCAL }) }
+    let bare = s.lib.fresh_side(side)
+    if !bare.is_empty() { s.asks.push(.Dress(bare)) }
+}
+
+pub fn State.news(mut s: State, move n: News, mut cmds: ui.Cmds<Msg>) {
+    s.stirs += 1
+    s.learn(move n, mut cmds)
+    s.shelve()
+}
+
+priv fn State.learn(mut s: State, move n: News, mut cmds: ui.Cmds<Msg>) {
+    match move n {
+        .SignedIn { name } => {
+            s.who = .In { name }
+            s.want_words()
+            s.guest = false
+            s.no_entry = ""
+            s.offline = false
+        }
+        .SignedOut => if s.guest { s.who = .Guest } else {
+            // Songs of this PC stay: they are read again.
+            s.asks.push(.Folders(s.folders.clone()))
+            s.who = .Out
+            s.keys_for = 0
+            s.told_for = 0
+            s.orders.push(.Stop)
+            s.play = Play {}
+            s.queue = Queue {}
+            s.lib = Library {}
+            s.side_here([])
+            s.home = []
+            s.recent = []
+            s.place = .Home
+            s.back = []
+            s.ahead = []
+        }
+        .SignInFailed(why) => {
+            s.who = if s.guest { .Guest } else { .Out }
+            s.no_entry = why.clone()
+            if s.guest { s.say(why, .Grave, mut cmds) }
+        }
+        .Offline(on) => {
+            if s.offline && !on { s.asks.push(.Library) }
+            s.offline = on
+        }
+        .Songs(xs) => for x in xs { let _ = s.lib.songs.put(x.clone()) }
+        .Side { side, whole } => {
+            // Until the days, the pins and the rest are here, the ones from before hold.
+            if !whole {
+                for x in mut side { for o in s.lib.side { if o.uri == x.uri {
+                    x.pinned = o.pinned
+                    x.played_ms = o.played_ms
+                } } }
+                for o in s.lib.side { if !o.ordered() { side.push(o.clone()) } }
+            }
+            s.side_here(side)
+        }
+        .List { list, songs: xs } => {
+            let uri = list.uri.clone()
+            list.rows = s.settle_rows(list.rows, xs)
+            // The shelves come after the songs: until then the ones from before stand.
+            if list.shelves.is_empty() && s.lib.list(uri) is .Some(o) { list.shelves = o.shelves.clone() }
+            if list.banner.is_empty() && s.lib.list(uri) is .Some(o) { list.banner = o.banner.clone() }
+            s.lib.fresh(list)
+            if s.no_list == uri { s.no_list = "" }
+            if uri == LIKED || uri == s.place.key() { s.liked_fresh() }
+            if uri == LOCAL { s.index_local() }
+            s.list_here(uri, mut cmds)
+        }
+        .More { uri, rows, songs: xs } => {
+            let new = s.settle_rows(rows, xs)
+            s.lib.more(uri, new)
+            if uri == LIKED { s.liked_fresh() }
+            // What plays from this list goes on into its new rows.
+            if s.queue.from == uri { s.queue.lengthen([r.song for r in new]) }
+            s.list_here(uri, mut cmds)
+        }
+        .Shelf { of, shelf } => s.lib.shelved(of, shelf)
+        .ListFailed { uri, why } => {
+            if s.when_here is .Some((u, _)) && u == uri { s.when_here = .None }
+            if !uri.is_empty() && s.place.key() == uri && s.lib.list(uri) is .None {
+                s.no_list = uri
+                s.no_list_why = why
+            } else { s.say(why, .Grave, mut cmds) }
+        }
+        .Home { recent, shelves } => {
+            s.recent = without_liked(recent)
+            s.home = [Shelf { name: x.name.clone(), cards: without_liked(x.cards) } for x in shelves]
+        }
+        .Found { text, songs: xs, shelves, trouble } => {
+            if text != s.query.trim() { return }
+            let at = [s.lib.songs.put(x.clone()) for x in xs]
+            s.found = Found { text, songs: at, shelves: [Shelf { name: x.name.clone(), cards: without_liked(x.cards) } for x in shelves], trouble }
+        }
+        .Words { uri, words } => if s.words_of is .Some(k) && s.lib.songs.get(k).uri == uri { s.words = words }
+        .Credits { uri, lines, trouble } => if s.credits.uri == uri {
+            s.credits.lines = lines
+            s.credits.trouble = trouble
+        }
+        .Made { ticket, marks, made } => {
+            let names: Map<str, str> = Map.new()
+            for (ours, theirs) in marks { names.insert(ours.clone(), theirs.clone()) }
+            if made is .Some((ours, theirs)) {
+                names.insert(ours.clone(), theirs.clone())
+                if s.place.key() == ours { s.place = .List(theirs.clone()) }
+                if s.queue.from == ours { s.queue.from = theirs.clone() }
+            }
+            s.lib.settled(ticket, [])
+            s.lib.rename(names)
+            for d in mut s.undos { d.back = d.back.renamed(names) }
+            for d in mut s.redos { d.back = d.back.renamed(names) }
+            let sel: Set<str> = Set.new()
+            for m in s.sel.items_view() { sel.insert(names.get_cloned(m) ?? m.clone()) }
+            s.sel = sel
+        }
+        .Failed { ticket, why } => {
+            s.lib.failed(ticket)
+            s.undos.retain { d => d.ticket != ticket }
+            s.redos.retain { d => d.ticket != ticket }
+            s.sift()
+            s.say(why, .Grave, mut cmds)
+            // The panel's ticks may be wrong now: it is looked at again when it opens.
+            s.adder = .None
+        }
+        .Looks(xs) => {
+            let was = if s.looks.at < s.looks.all.len() { s.looks.all[s.looks.at].id.clone() } else { s.look_wanted.clone() }
+            s.looks.all = xs
+            s.looks.rev += 1
+            s.looks.at = s.looks.all.find_index({ x => x.id == was }) ?? 0
+        }
+        .Kept(bytes) => s.kept = .Some(bytes)
+        .Where { ticket, lists, done } => if s.adder is .Some(open) && open.ticket == ticket {
+            let a = open.clone()
+            // What was ticked meanwhile is newer than what is told.
+            for (uri, has, day) in lists { if !a.has.contains(uri) { a.learn(uri, has, day) } }
+            a.done = done
+            s.adder = .Some(a)
+        }
+        .Dressed(xs) => for (uri, cover, of) in xs { s.lib.dress(uri, cover, of) }
+        .LookTrouble(why) => s.looks.trouble = why
+    }
+}
+
+priv fn State.list_here(mut s: State, uri: str, mut cmds: ui.Cmds<Msg>) {
+    if s.place.key() == uri { s.sift() }
+    if s.when_here is .Some((u, mixed)) && u == uri && (if s.lib.list(uri) is .Some(l) { l.rows.len() > 0 && (l.rows.len() >= l.total || !s.sorts.contains(uri)) } else { false }) {
+        s.when_here = .None
+        on(mut s, .PlayList { uri: uri.clone(), mixed }, mut cmds)
+    }
+}
+
+/// The music stops on this song, and the window says why until something plays.
+priv fn State.stand_still(mut s: State, refused: Refused, why: str) {
+    s.play.loading = false
+    s.play.on = false
+    s.play.trouble = if refused == .No { why.clone() } else { "Not played" }
+}
+
+/// Whatever holds a song up, it ends in words after this many seconds.
+const WAIT_MOST: u64 = 30
+/// And from this one on the song's line says that it takes long.
+pub const WAIT_LONG: u64 = 3
+
+fn State.waited(mut s: State) {
+    if !s.play.loading { return }
+    s.play.waited += 1
+    if s.play.waited < WAIT_MOST { return }
+    s.orders.push(.Stop)
+    s.stand_still(.No, if s.play.at_ms > 0 { "The rest of this song isn't coming" } else { "It didn't start within $WAIT_MOST seconds" })
+}
+
+pub fn State.told(mut s: State, t: Told, mut cmds: ui.Cmds<Msg>) {
+    s.stirs += 1
+    match t {
+        .Started { ticket, ms } => if ticket == s.playing {
+            s.took_ms = ms
+            s.refused = 0
+            s.play.loading = false
+            s.play.trouble = ""
+        }
+        .Followed(k) => {
+            // The next song has begun by itself. Should the queue have changed in that very moment, the right one is started.
+            if k != s.playing && !(if s.ready is .Some((r, _)) { r == k } else { false }) { s.skip(false, mut cmds) } else if s.ready is .Some((ticket, _)) && ticket == k {
+                let .Some(e) = s.queue.next(false) else { return }
+                s.playing = k
+                s.ready = .None
+                s.play = Play { song: .Some(e.song), on: s.play.on }
+                s.want_words()
+                s.prepare()
+            }
+        }
+        .Ended(k) => if k == s.playing { s.skip(false, mut cmds) }
+        // What was made ready ahead could not be: nobody has asked for it yet.
+        .Failed { ticket, .. } if ticket == 0 => {}
+        .Failed { ticket, why, passing, refused } => {
+            if ticket == s.playing {
+                s.play.loading = false
+                // The network, or no key for this account: the song stays, and Play tries again.
+                if passing || refused != .No { s.stand_still(refused, why) } else {
+                    // A list where nothing plays isn't tried to its end.
+                    s.refused += 1
+                    if s.refused < 5 {
+                        s.say(why, .Grave, mut cmds)
+                        s.skip(true, mut cmds)
+                    } else {
+                        s.refused = 0
+                        s.stand_still(.No, "None of the next songs would play. $why")
+                    }
+                }
+            } else if s.ready is .Some((r, _)) && r == ticket { s.ready = .None }
+        }
+        .Unplugged => {
+            s.play.on = false
+            s.say("Paused: the headphones are gone", .Plain, mut cmds)
+        }
+        .Primed => {}
+        .Elsewhere(on) => s.play.on = on
+        .Thin(on) => {
+            let is = on && s.play.on
+            if is && !s.play.loading { s.play.waited = 0 }
+            s.play.loading = is
+        }
+    }
+}

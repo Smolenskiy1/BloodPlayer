@@ -1,0 +1,125 @@
+/// A made-up library, for tests and pictures: long titles, many scripts, covers that are missing, 5,000 songs in one list.
+namespace bloodplayer
+
+const TITLES_MADE: [str; 44] = [
+    "Night Drive", "Red Room", "Pulse", "Afterglow", "तेरी यादें", "夜明けの電車", "Paper Lanterns", "Slow Bleed", "Heart in a Jar",
+    "Low Tide", "Kaise Kahoon (कैसे कहूँ) (From \"Raat Baaki\")", "雨のち、君", "Static Bloom", "Glass Teeth", "Velvet Hammer", "Sodium Lights",
+    "The Long Way Home, or: How I Learned to Stop Counting Streetlights and Drive (Extended Midnight Version) [2024 Remaster]",
+    "Marrow", "Iron & Honey", "Copper Sky", "दिल का शहर", "カセットテープ", "Black Cherry", "Overtime", "Fever Season", "Hollow Moon",
+    "Ghost Notes", "Cardiac", "Undertow", "ليلة طويلة", "Neon Saints", "Pressure Drop Theory", "Sunday Knives", "Warm Machines",
+    "Tachycardia", "서울의 밤", "Rosewater", "Vermilion", "Quiet Riot Act", "Soft Launch", "Кровь и мёд", "Vein", "Half Life", "Encore?",
+]
+const BY_MADE: [str; 22] = [
+    "Nova Kline", "The Red Hours", "Ishaan Verma", "ミドリ", "Copper & Coal", "Mara Voss", "DJ Hemo", "Ananya Rao, Ishaan Verma", "Low Pulse",
+    "Saint Arden", "The Paper Lungs", "夜行性", "Otis Grey", "Vela", "Juno Park", "Arterial", "Kid Crimson", "Tomás Ibarra", "Lune", "Black Orchard", "Sable, Nova Kline, Kid Crimson", "Ray Okafor",
+]
+const ALBUMS_MADE: [str; 22] = [
+    "Hemoglobin", "Deep Water", "Amber Alert", "Overgrowth", "Grayscale", "Laser Sermon", "White Room Tapes", "Sulphur", "Pixel Heart", "Pixel Heart II", "Études", "Études, Vol. 2",
+    "Lilac Wine", "Last Light", "Red Moon", "Concentric", "Mango Season", "Dream Logic", "Night Ridge", "NO!", "Equal Loudness", "Cloud Nine",
+]
+
+fn two_of(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+/// Song number `i` of the made-up world.
+pub fn pretend_song(i: u64) -> Song {
+    let k = (i * 7 + i / 44 * 5) % 22
+    let name = TITLES_MADE[i % 44].clone()
+    if i >= 44 { name = "$name${if i % 3 == 0 { " (Live)" } else if i % 3 == 1 { ", Pt. ${i / 44 + 1}" } else { "" }}" }
+    let id = "${1000000 + i}"
+    Song {
+        uri: "spotify:track:$id", name, by: BY_MADE[(k * 5 + 2) % 22].clone(), by_uris: ["spotify:artist:p${(k * 5 + 2) % 22}"], album: ALBUMS_MADE[k].clone(), album_uri: "spotify:album:p$k",
+        cover: if i % 17 == 9 { "" } else { "pretend:c${two_of(k + 1)}" }, ms: 131_000 + (i * 7919) % 190_000, explicit: i % 5 == 1,
+        blocked: if i % 29 == 23 { "Not available in your country" } else { "" },
+    }
+}
+
+pub fn pretend_cover(k: u64) -> str { "pretend:c${two_of(k % 22 + 1)}" }
+
+const LISTS_MADE: [(str, u64, u64); 16] = [
+    ("late night, red light", 0, 64), ("gym (do not disturb)", 5, 38), ("everything, ever", 3, 5000), ("बारिश 🌧", 18, 41), ("深夜ドライブ", 8, 27),
+    ("for the video", 14, 12), ("coding at 3am", 15, 88), ("songs that feel like the end of a film nobody else in the room has seen", 13, 19), ("bass test", 20, 9), ("mumbai → goa", 16, 51),
+    ("sleep", 21, 30), ("sad but loud", 4, 23), ("2023", 17, 100), ("2022", 11, 100), ("shower concerts", 12, 17), ("to sort", 99, 240),
+]
+
+/// The whole made-up library.
+pub fn pretend_library() -> Library {
+    let l = Library {}
+    for i in 0u64..5000 { let _ = l.songs.put(pretend_song(i)) }
+    let day: i64 = 1_798_000_000_000
+    let side: Vec<Side> = []
+    for k in 0..LISTS_MADE.len() {
+        let (name, art, n) = LISTS_MADE[k]
+        let uri = "spotify:playlist:p$k"
+        let rows = [Row { song: ((i * 13 + k * 97) % 5000).to_u32(), mark: "m$k-$i", added_ms: day - i.to_i64() * 86_400_000 * (1 + k.to_i64() % 4) } for i in 0..n]
+        let pic = if art == 99 { "" } else { pretend_cover(art) }
+        if k == 10 { side.push(Side { uri: "spotify:user:you:folder:f1", name: "Moods", folder: true, added_ms: day - 90_000_000_000 }) }
+        side.push(Side { uri: uri.clone(), name: name.clone(), by: if k == 4 { "Mika" } else { "you" }, cover: pic.clone(), mine: k != 4, depth: if k == 10 || k == 11 { 1 } else { 0 }, inside: if k == 10 || k == 11 { "spotify:user:you:folder:f1" } else { "" }, length: n, pinned: if k == 5 { 2 } else { 0 }, added_ms: day - (k * k % 17).to_i64() * 86_400_000 * 9, played_ms: day - ((k * 7 + 3) % 16).to_i64() * 50_000_000 })
+        l.fresh(List { uri, name: name.clone(), by: if k == 4 { "Mika" } else { "you" }, by_uri: "", about: if k == 0 { "windows down, volume up" } else { "" }, cover: pic, rows, total: n, can_edit: k != 4, can_rename: k != 4 })
+    }
+    side.push(Side { uri: "spotify:playlist:mix2", name: "Discover Weekly", by: "Spotify", owner: "spotify", cover: pretend_cover(12), added_ms: day - 9_000_000_000, played_ms: day - 200_000_000 })
+    side.push(Side { uri: "spotify:playlist:top25", name: "Your Top Songs 2025", by: "Spotify", owner: "spotify", cover: pretend_cover(9), added_ms: day - 2_000_000_000, played_ms: day - 900_000_000 })
+    for k in [0u64, 2, 13, 5, 9] { side.push(Side { uri: "spotify:album:p$k", name: ALBUMS_MADE[k].clone(), by: BY_MADE[(k * 5 + 2) % 22].clone(), cover: pretend_cover(k), note: if k == 13 { "EP" } else { "" }, added_ms: day - k.to_i64() * 700_000_000, played_ms: day - (k * 3 % 7).to_i64() * 60_000_000 }) }
+    for k in [2u64, 6, 0, 13] { side.push(Side { uri: "spotify:artist:p$k", name: BY_MADE[k].clone(), cover: pretend_cover(k * 3 + 1), added_ms: day - k.to_i64() * 1_700_000_000, played_ms: day - (k * 5 % 11).to_i64() * 70_000_000 }) }
+    side.push(Side { uri: "spotify:show:p0", name: "The Loudness Wars", by: "Kid Crimson", cover: pretend_cover(8), added_ms: day - 3_000_000_000 })
+    side.insert(0, Side { uri: LIKED, name: "Liked Songs", cover: LIKED, mine: true, pinned: 1 }) ?? {}
+    side.push(Side { uri: LOCAL, name: "On This PC", cover: LOCAL })
+    let _ = l.fresh_side(side)
+    l.fresh(List { uri: LIKED, name: "Liked Songs", by: "you", rows: [Row { song: ((i * 31 + 2) % 5000).to_u32(), mark: "spotify:track:${1000000 + (i * 31 + 2) % 5000}", added_ms: day - i.to_i64() * 50_000_000 } for i in 0u64..412], total: 412, can_edit: true })
+    l.fresh(List { uri: LOCAL, name: "On This PC", rows: [], total: 0 })
+    for k in 0u64..22 {
+        let rows = [Row { song: s, mark: l.songs.get(s).uri.clone() } for s in 0u32..400 if l.songs.get(s).album_uri == "spotify:album:p$k"]
+        let some = rows.slice(0, std.num.min(rows.len(), 12))
+        let n = some.len()
+        l.fresh(List { uri: "spotify:album:p$k", name: ALBUMS_MADE[k].clone(), by: BY_MADE[(k * 5 + 2) % 22].clone(), by_uri: "spotify:artist:p${(k * 5 + 2) % 22}", note: "${2009 + k % 15}, Album", cover: pretend_cover(k), rows: some, total: n,
+            shelves: [Shelf { name: "More by ${BY_MADE[(k * 5 + 2) % 22]}", cards: pretend_albums(k + 3, 5) }] })
+        let popular = [Row { song: s, mark: l.songs.get(s).uri.clone() } for s in 0u32..400 if l.songs.get(s).by_uris[0] == "spotify:artist:p$k"]
+        let five = popular.slice(0, std.num.min(popular.len(), 5))
+        let m = five.len()
+        l.fresh(List { uri: "spotify:artist:p$k", name: BY_MADE[k].clone(), cover: pretend_cover(k * 3 + 1), rows: five, total: m, shelves: [Shelf { name: "Albums", cards: pretend_albums(k, 9) }, Shelf { name: "Singles", cards: pretend_albums(k + 11, 6) }] })
+    }
+    l
+}
+
+pub fn pretend_albums(from: u64, n: u64) -> Vec<Card> {
+    [Card { uri: "spotify:album:p${(from + i * 5) % 22}", name: ALBUMS_MADE[(from + i * 5) % 22].clone(), by: BY_MADE[((from + i * 5) % 22 * 5 + 2) % 22].clone(), note: "${2009 + (from + i * 5) % 15}", cover: pretend_cover(from + i * 5) } for i in 0..n]
+}
+
+pub fn pretend_home() -> Vec<Shelf> {
+    let mixes = [("Daily Mix 1", "Nova Kline, Vela, Low Pulse", 1u64), ("Daily Mix 2", "Ishaan Verma, Ananya Rao", 2), ("Discover Weekly", "30 songs you may not know yet", 12), ("Release Radar", "New from artists you follow", 6), ("On Repeat", "What you can't put down", 0), ("Daily Mix 3", "ミドリ, 夜行性, Juno Park", 8), ("Repeat Rewind", "What you couldn't put down", 17)]
+    let made: Vec<Card> = []
+    for i in 0..mixes.len() { made.push(Card { uri: "spotify:playlist:mix$i", name: mixes[i].0.clone(), note: mixes[i].1.clone(), cover: pretend_cover(mixes[i].2) }) }
+    let people = [Card { uri: "spotify:artist:p$k", name: BY_MADE[k].clone(), cover: pretend_cover(k * 3 + 1) } for k in [0u64, 3, 6, 5, 13, 15, 16, 19]]
+    [Shelf { name: "Made for you", cards: made }, Shelf { name: "New releases", cards: pretend_albums(13, 8) }, Shelf { name: "Artists you follow", cards: people }]
+}
+
+pub fn pretend_recent() -> Vec<Card> {
+    let out: Vec<Card> = [Card { uri: LIKED, name: "Liked Songs", cover: LIKED }]
+    for k in [0u64, 6, 4, 9, 7, 5] {
+        let (name, art, _) = LISTS_MADE[k]
+        out.push(Card { uri: "spotify:playlist:p$k", name: name.clone(), cover: pretend_cover(art) })
+    }
+    out.push(Card { uri: "spotify:album:p0", name: ALBUMS_MADE[0].clone(), cover: pretend_cover(0) })
+    out
+}
+
+pub fn pretend_words() -> Vec<Verse> {
+    let ls = ["", "Streetlights drip like candle wax", "I left the engine running", "Every red light looks like you", "and I've been running, running", "", "Put your hand upon my chest", "count it out, count it slow", "That's the only drum I've got", "it's the only beat I know", "", "Oh, night drive", "take me where the city bleeds into the shoreline", "Night drive", "don't you let the morning find us", "", "धीरे धीरे, रात ढले", "夜が明けるまで", "Hold the wheel with just one hand", "and hold on to me tight", ""]
+    [Verse { ms: 9_000 + i * 4_300, words: ls[i].clone() } for i in 0..ls.len()]
+}
+
+/// The app in the middle of things.
+pub fn pretend_state() -> State {
+    let s = State { lib: pretend_library(), home: pretend_home(), recent: pretend_recent(), who: .In { name: "you" }, today_ms: 1_798_100_000_000, hour: 21 }
+    if s.lib.list("spotify:playlist:p0") is .Some(l) {
+        let songs = [r.song for r in l.rows]
+        s.queue.start("spotify:playlist:p0", l.name, songs, .Some(2))
+    }
+    // The one the pictures are about.
+    s.play = Play { song: .Some(0), on: true, at_ms: 48_600 }
+    if s.queue.now is .Some(e) { s.queue.now = .Some(Entry { song: 0, ..e }) }
+    s.queue.add([0u32 + 8, 40, 15])
+    s.shelve()
+    s.words = .Timed(pretend_words())
+    s.words_of = .Some(0)
+    s
+}

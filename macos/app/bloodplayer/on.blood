@@ -1,0 +1,1524 @@
+/// What happens. Every message changes the state here and nowhere else; what the outside should do is left in it.
+namespace bloodplayer
+
+/// A pointer that moves less than this presses, one that moves more drags.
+const DRAG_FROM: f32 = 5.0
+
+pub fn on(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
+    s.happen(move m, mut cmds)
+    s.shelve()
+}
+
+/// Lines the library up anew when something of it has changed.
+pub fn State.shelve(mut s: State) {
+    let key = s.lib.rev * 1000 + s.browse_rev % 1000
+    if s.shelf_of == key { return }
+    s.shelf_of = key
+    s.shelf = s.browse.arrange(s.lib.side)
+    s.side_scroll = std.f32.clamp(s.side_scroll, 0.0, s.side_most())
+}
+
+priv fn State.happen(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
+    // Behind the page that asks for a sign-in nothing opens, by key or menu.
+    if (s.who is .Out | .Waiting) && (m is .Go(_) | .NewList | .Palette | .Stage(_) | .Show(_) | .Equalizer | .FilterOpen | .AddFolder | .Toggle | .Next | .Previous) { return }
+    // While typing inside a modal dialog, ignore global playback/view hotkeys (e.g. `v` in a URL).
+    if (s.dialog is .Some(.Make { .. } | .Words { .. } | .YouTube { .. } | .YmToken { .. })) && (m is .Stage(_) | .StageWords | .StageSettings | .Show(_) | .Equalizer | .Shuffle | .Repeat | .Mute | .AdderNow | .Toggle | .Next | .Previous | .SeekBy(_) | .FilterOpen | .NewList | .NextLook(_) | .SelectAll | .Select(_, _) | .Enter | .Delete | .Go(_)) { return }
+    if !(m is .Tick | .Nothing | .Moved | .Quiet | .Scroll(_) | .SideScroll(_) | .ChipsScroll { .. } | .ShelfScroll { .. } | .RightScroll(_) | .WordsScroll { .. } | .WordsFollow(_) | .RollEnd(_) | .Hush(_) | .DragTo { .. } | .DragRoll | .TipOver { .. } | .TipOut(_) | .TipNow(_) | .TipCold(_) | .EdgeOver(_)) {
+        s.stirs += 1
+        // Whatever is done, the name of the button has been read; one that was still to show doesn't.
+        if !s.tip.label.is_empty() {
+            s.ticket += 1
+            s.tip.ticket = s.ticket
+            s.tip.shown = false
+        }
+    }
+    if s.asking && !(m is .Tick | .Nothing | .Moved | .Quiet | .Go(.Search) | .Query(_) | .TipOver { .. } | .TipOut(_) | .TipNow(_) | .TipCold(_) | .RollEnd(_) | .Hush(_) | .EdgeOver(_) | .DragTo { .. } | .Close) { s.asking = false }
+    if m is .Slide { .. } | .LookReset { s.looks.rev += 1 }
+    match move m {
+        .Nothing | .Tick => {}
+        .Go(p) => if p is .Search { s.ask(mut cmds) } else { s.go(p) }
+        .Back => {
+            let p = (try s.back.pop()).ok() ?? return
+            s.ahead.push(s.place.clone())
+            s.show(p)
+        }
+        .Ahead => {
+            let p = (try s.ahead.pop()).ok() ?? return
+            s.back.push(s.place.clone())
+            s.show(p)
+        }
+        .Scroll(dy) => {
+            s.roll_on(mut cmds)
+            s.scroll_to(s.off() + dy)
+        }
+        .ScrollToRatio(r) => {
+            s.roll_on(mut cmds)
+            s.scroll_to(std.f32.clamp(r, 0.0, 1.0) * s.most())
+        }
+        .RollEnd(k) => if k == s.rolled { s.rolling = false } else { cmds.after(std.time.millis(140), .RollEnd(s.rolled)) }
+        .SideScroll(dy) => {
+            s.roll_on(mut cmds)
+            s.side_scroll = std.f32.clamp(s.side_scroll + dy, 0.0, s.side_most())
+        }
+        .ChipsScroll { delta, max } => s.chips_scroll = std.f32.clamp(s.chips_scroll + delta, 0.0, max)
+        .ShelfScroll { key, delta, max } => {
+            let cur = s.shelf_scroll.get_cloned(key) ?? 0.0
+            let next = std.f32.clamp(cur + delta, 0.0, max)
+            if next != cur {
+                s.shelf_scroll.insert(key, next)
+                s.shelf_rev += 1
+            }
+        }
+        .RightScroll(dy) => s.right_scroll = std.f32.clamp(s.right_scroll + dy, 0.0, s.line_most())
+        .Press { on, x, y, clicks, mods } => s.press(on, x, y, clicks, mods)
+        .DragTo { x, y } => {
+            s.drag_to(x, y)
+            if s.edge_roll() != 0.0 && !s.edging {
+                s.edging = true
+                cmds.after(std.time.millis(16), .DragRoll)
+            }
+        }
+        .DragRoll => {
+            let by = s.edge_roll()
+            s.edging = by != 0.0
+            if by == 0.0 { return }
+            if s.drag is .Some(d) {
+                if d.x < s.side_w() { s.side_scroll = std.f32.clamp(s.side_scroll + by, 0.0, s.side_most()) }
+                else if (s.right is .Queue) && d.x > s.w - s.right_w() { s.right_scroll = std.f32.clamp(s.right_scroll + by, 0.0, s.line_most()) }
+                else { s.scroll_to(s.off() + by) }
+            }
+            cmds.after(std.time.millis(16), .DragRoll)
+        }
+        .LetGo { x, y } => s.let_go(x, y, mut cmds)
+        .DragOff => s.drag = .None
+        .RightClick { on, x, y } => s.right_click(on, x, y)
+        .Open(on) => s.open(on, mut cmds)
+        .PlayList { uri, mixed } => s.play_list(uri, .None, mixed, mut cmds)
+        .Toggle => s.toggle(mut cmds)
+        .Next => s.skip(true, mut cmds)
+        .Previous => {
+            if s.play.at_ms > 3000 { s.seek(0) } else { s.back(mut cmds) }
+        }
+        .Seek(x) => {
+            s.play.held = .None
+            if s.song_now() is .Some(n) { s.seek((x.to_f64() * n.ms.to_f64()).to_u64()) }
+        }
+        .SeekBy(sec) => if s.song_now() is .Some(n) {
+            let to = std.num.clamp(s.play.at_ms.to_i64() + sec * 1000, 0, n.ms.to_i64())
+            s.seek(to.to_u64())
+        }
+        .WordsAt(i) => if s.words is .Timed(vs) && i < vs.len() {
+            let to = vs[i].ms
+            s.seek(to)
+            s.words_off = .None
+            if !s.play.on { s.toggle(mut cmds) }
+        }
+        .WordsScroll { by, from, last } => {
+            s.words_off = .Some(std.f32.clamp((s.words_off ?? from) + by, 0.0, last))
+            s.words_turn += 1
+            cmds.after(std.time.seconds(4), .WordsFollow(s.words_turn))
+        }
+        // While it is paused nobody is sung after.
+        .WordsFollow(k) => if k == s.words_turn { if s.play.on { s.words_off = .None } else if s.words_off is .Some(_) { cmds.after(std.time.seconds(4), .WordsFollow(k)) } }
+        .WordsBack => s.words_off = .None
+        .VolumeBy(d) => {
+            s.volume = std.f32.clamp(s.volume + d, 0.0, 1.0)
+            s.muted = false
+            s.tell_volume()
+        }
+        .SideKind(k) => {
+            s.browse.kind = if s.browse.kind == k { .All } else { k }
+            s.browse.whose = .Anyone
+            s.chips_scroll = 0.0
+            s.browsed()
+        }
+        .SideWhose(w) => {
+            s.browse.whose = if s.browse.whose == w { .Anyone } else { w }
+            s.browsed()
+        }
+        .SideBy(b) => {
+            s.browse.by = b
+            s.side_menu = false
+            s.browsed()
+        }
+        .SideShape(x) => {
+            s.browse.shape = x
+            s.browsed()
+        }
+        .SideFind(on) => {
+            s.side_small = false
+            s.side_find = on
+            if on { cmds.focus(ui.key("window").child("all").child("up").child("side").child("tools").child("tools").child("find").child("f")) } else {
+                s.browse.text = ""
+                s.browsed()
+            }
+        }
+        .SideText(t) => {
+            s.browse.text = t
+            s.browsed()
+        }
+        .SideMenu => {
+            s.side_menu = !s.side_menu
+            // A button that went with the menu never told that the pointer left it.
+            s.tip = Tip {}
+        }
+        .SideSmall => {
+            s.side_small = !s.side_small
+            s.side_menu = false
+            s.side_scroll = 0.0
+            s.scroll_to(s.off())
+        }
+        .EdgeOver(which) => s.edge = which
+        .EdgeGrab(which) => s.grabbed = which
+        .EdgeTo(x) => if s.grabbed == 1 {
+            // Pulled in far enough only the covers stay.
+            s.side_small = x < 170.0
+            if !s.side_small { s.side_wide = std.f32.clamp(x, SIDE_LEAST, 460.0) }
+            s.scroll_to(s.off())
+            s.side_scroll = std.f32.clamp(s.side_scroll, 0.0, s.side_most())
+        } else if s.grabbed == 2 {
+            s.right_wide = std.f32.clamp(s.w - x, 300.0, 520.0)
+            s.scroll_to(s.off())
+        }
+        .Zoom(by) => s.zoom_to(if by == 0 { 1.0 } else { s.zoom + by.to_f32() * 0.1 })
+        .ZoomTo(x) => s.zoom_to(x)
+        .ZoomHold(x) => s.zoom_held = .Some(nice_zoom(x))
+        .TipOver { label, x, top, bottom } => {
+            if s.tip.label == label && s.tip.x == x { return }
+            s.ticket += 1
+            s.tip = Tip { label, x, top, bottom, ticket: s.ticket, shown: s.tip.warm, warm: s.tip.warm }
+            if !s.tip.shown { cmds.after(std.time.millis(400), .TipNow(s.ticket)) }
+        }
+        .TipNow(k) => if s.tip.ticket == k && !s.tip.label.is_empty() {
+            s.tip.shown = true
+            s.tip.warm = true
+        }
+        .TipOut(label) => if s.tip.label == label {
+            s.ticket += 1
+            let warm = s.tip.shown
+            s.tip = Tip { ticket: s.ticket, warm }
+            if warm { cmds.after(std.time.millis(500), .TipCold(s.ticket)) }
+        }
+        .TipCold(k) => if s.tip.ticket == k { s.tip = Tip {} }
+        .Volume(x) => {
+            s.volume = std.f32.clamp(x, 0.0, 1.0)
+            s.muted = false
+            s.tell_volume()
+        }
+        .Mute => {
+            s.muted = !s.muted
+            s.tell_volume()
+        }
+        .Shuffle => {
+            s.queue.set_shuffle(!s.queue.shuffle)
+            s.prepare()
+        }
+        .Repeat => {
+            s.queue.repeat = match s.queue.repeat { .Off => .All, .All => .One, .One => .Off }
+            s.prepare()
+        }
+        .Like(n) => s.like([n], mut cmds)
+        .LikeNow => if s.play.song is .Some(n) { s.like([n], mut cmds) }
+        .Show(r) => {
+            // The queue and the lyrics stand in the song's panel's place, and give it back.
+            if r is .Now { s.panel = !(s.right is .Now) }
+            s.right = if s.right != r { r } else if s.panel && !(r is .Now) { .Now } else { .None }
+            s.right_scroll = 0.0
+            s.words_off = .None
+            s.want_words()
+            s.scroll_to(s.off())
+        }
+        .Stage(on) => {
+            s.stage = on
+            s.stage_settings = false
+            s.eq_open = false
+            s.want_words()
+            if on { s.wake(mut cmds) }
+        }
+        .StageWords => {
+            s.stage_words = !s.stage_words
+            s.want_words()
+            s.wake(mut cmds)
+        }
+        .StageSettings => s.stage_settings = !s.stage_settings
+        .Look(i) => s.choose_look(i)
+        .NextLook(up) => {
+            let n = s.looks.all.len()
+            if n > 0 { s.choose_look((s.looks.at + (if up { 1 } else { n - 1 })) % n) }
+            s.wake(mut cmds)
+        }
+        .Slide { name, to } => if name == "vein" { s.play.held = .Some(to) } else if s.looks.at < s.looks.all.len() {
+            s.looks.set.insert("${s.looks.all[s.looks.at].id}/$name", to)
+        }
+        .LookReset => if s.looks.at < s.looks.all.len() {
+            let x = s.looks.all[s.looks.at]
+            for k in x.sliders { let _ = s.looks.set.remove("${x.id}/${k.name}") }
+        }
+        .Moved => s.wake(mut cmds)
+        .Quiet => {
+            s.sleeping = false
+            if s.stirred { s.wake(mut cmds) } else { s.awake = false }
+            s.stirred = false
+        }
+        // Over the visualizer it is a panel, otherwise a page.
+        .Equalizer => if s.stage { s.eq_open = !s.eq_open } else if s.place is .Equalizer {
+            let p = (try s.back.pop()).ok() ?? Place.Home
+            s.show(p)
+        } else { s.go(.Equalizer) }
+        .EqOn => {
+            s.eq_on = !s.eq_on
+            s.tell_eq()
+        }
+        .EqBand { band, db } => {
+            s.eq.bands[band] = std.f64.round(std.f64.clamp(db.to_f64(), 0.0 - sound.MAX_DB, sound.MAX_DB) * 2.0) / 2.0
+            // Half of what the loudest band adds is taken off the whole, as the ready curves do.
+            let top: f64 = 0.0
+            for b in s.eq.bands { top = std.f64.max(top, b) }
+            s.eq.preamp = 0.0 - top * 0.5
+            s.preset = 99
+            s.eq_on = true
+            s.tell_eq()
+        }
+        .EqPreset(i) => {
+            s.preset = i
+            s.eq = sound.PRESETS[i].curve()
+            s.eq_on = true
+            s.tell_eq()
+        }
+        .Palette => {
+            s.close_all()
+            s.palette = .Some(Palette {})
+            s.palette_find("")
+            cmds.focus(ui.key("window").child("palette").child("panel").child("in").child("ask").child("q"))
+        }
+        .Popular => s.popular_all = !s.popular_all
+        .CreditsRoll(dy) => s.credits.off = std.f32.clamp(s.credits.off + dy, 0.0, std.f32.max(credits_h(s.credits.lines) - s.credits_room(), 0.0))
+        .AllKeys => {
+            let open = s.dialog is .Some(.Keys)
+            s.close_all()
+            if !open { s.dialog = .Some(.Keys) }
+        }
+        .PaletteText(t) => s.palette_find(t)
+        .PaletteMove(down) => if s.palette is .Some(p) {
+            let n = p.found.len()
+            if n > 0 { s.palette = .Some(Palette { at: (p.at + (if down { 1 } else { n - 1 })) % n, ..p.clone() }) }
+        }
+        .PalettePick(i) => if s.palette is .Some(p) && i < p.found.len() {
+            let what = p.found[i].msg.clone()
+            s.palette = .None
+            cmds.send(what)
+        }
+        .Query(t) => {
+            // The results take the page's place as soon as something is written, and give it back.
+            if t.is_empty() {
+                s.leave_search()
+                s.asking = true
+            } else {
+                s.query = t
+                s.asking = false
+                s.go(.Search)
+                s.find()
+            }
+        }
+        .Filter(t) => {
+            s.filter = t
+            s.pick_out()
+            s.scroll_to(s.off())
+        }
+        .FilterOpen => if s.open_list() is .Some(_) {
+            s.filtering = true
+            // Its field stands above the list: it comes into view, with as many rows as possible.
+            s.scroll_to(std.f32.min(s.off(), s.hero_h() - TOP_H - 104.0))
+            cmds.focus(ui.key("window").child("all").child("up").child("main").child("page").child("head").child("on").child("hero").child("deeds").child("filter").child("f"))
+        } else { s.happen(.Go(.Search), mut cmds) }
+        .SortBy(col) => if s.place is .List(u) {
+            let uri = u.clone()
+            // The keyboard stays on its song.
+            let at: Option<str> = if s.cursor is .Some(i) && s.row(i) is .Some(r) { .Some(r.mark.clone()) } else { .None }
+            if sorted_next(s.sorted(), col) is .Some(x) { s.sorts.insert(uri, x) } else { let _ = s.sorts.remove(uri) }
+            s.sift()
+            s.cursor = .None
+            if at is .Some(mark) { for i in 0..s.row_count() { if s.row(i) is .Some(r) && r.mark == mark {
+                s.cursor = .Some(i)
+                break
+            } } }
+        }
+        .Select(down, more) => s.step(down, more)
+        .SelectAll => if s.open_list() is .Some(l) { for i in 0..s.row_count() { if s.row(i) is .Some(r) { s.sel.insert(r.mark.clone()) } } }
+        .Pick(which) => {
+            s.sel = Set.new()
+            for i in which { if s.row(i) is .Some(r) { let _ = s.sel.insert(r.mark.clone()) } }
+        }
+        .Enter => if s.cursor is .Some(i) { s.open(.Row(i), mut cmds) }
+        .Delete => s.remove_chosen(mut cmds)
+        .Undo => s.undo(false, mut cmds)
+        .Redo => s.undo(true, mut cmds)
+        .Close => {
+            if s.side_menu { s.side_menu = false } else if s.menu is .Some(_) || s.palette is .Some(_) || s.dialog is .Some(_) || s.adder is .Some(_) { s.close_all() }
+            else if s.side_find { s.happen(.SideFind(false), mut cmds) }
+            else if s.eq_open { s.eq_open = false }
+            else if s.stage { if s.stage_settings { s.stage_settings = false } else { s.stage = false } }
+            else if s.asking || (s.place is .Search) { s.leave_search() }
+            else if s.filtering {
+                s.filtering = false
+                s.filter = ""
+                s.sift()
+            }
+            else { s.sel = Set.new() }
+            cmds.focus(ui.Id.none())
+        }
+        .Act(a) => s.act(a, mut cmds)
+        .SubOpen(open) => if s.menu is .Some(had) && had.open != open { s.menu = .Some(Menu { open, ..had.clone() }) }
+        .Adder { songs, x, y } => s.open_adder(songs, x, y, mut cmds)
+        .AdderNow => if s.play.song is .Some(n) { s.open_adder([n], if s.right_w() > 0.0 && (s.right is .Now) { s.w - s.right_w() } else { 300.0 }, s.h - BAR_H, mut cmds) }
+        .AdderText(t) => if s.adder is .Some(a) { s.adder = .Some(Adder { text: t, ..a.clone() }) }
+        .AdderTick(uri) => s.adder_tick(uri, mut cmds)
+        .DialogText(t) => match s.dialog {
+            .Some(.Make { songs, .. }) => s.dialog = .Some(.Make { name: t, songs: songs.clone() })
+            .Some(.Words { list, about, .. }) => s.dialog = .Some(.Words { list: list.clone(), name: t, about: about.clone() })
+            .Some(.YouTube { save, .. }) => s.dialog = .Some(.YouTube { url: t, save })
+            .Some(.YmToken { .. }) => s.dialog = .Some(.YmToken { text: t })
+            _ => {}
+        }
+        .DialogAbout(t) => if s.dialog is .Some(.Words { list, name, .. }) { s.dialog = .Some(.Words { list: list.clone(), name: name.clone(), about: t }) }
+        .DialogOk => s.dialog_ok(mut cmds)
+        .NewList => s.ask_name([], mut cmds)
+        .NewListOf(which) => s.ask_name(which, mut cmds)
+        .YouTubeOpen => {
+            s.close_all()
+            s.dialog = .Some(.YouTube { url: "", save: false })
+            cmds.focus(ui.key("window").child("dialog").child("panel").child("in").child("name"))
+        }
+        .YouTubeToggle => if s.dialog is .Some(.YouTube { url, save }) {
+            s.dialog = .Some(.YouTube { url: url.clone(), save: !save })
+        }
+        .YtDlpInstall => {
+            s.dialog = .None
+            s.wishes.push(.YtDlpInstall)
+            s.say("Скачиваю yt-dlp…", .Plain, mut cmds)
+        }
+        .YmToggle => {
+            s.ym_enabled = !s.ym_enabled
+            if s.ym_enabled {
+                s.wishes.push(.YmSync)
+                s.say("Модуль Яндекс Музыки включён", .Plain, mut cmds)
+            } else {
+                s.wave_mode = 0
+                let side: Vec<Side> = []
+                for x in s.lib.side { if !x.uri.starts_with("ym:") { side.push(x.clone()) } }
+                s.lib.side = side
+                let home: Vec<Shelf> = []
+                for sh in s.home { if !sh.name.starts_with("Яндекс Музыка") { home.push(sh.clone()) } }
+                s.home = home
+                s.lib.rev += 1
+                s.say("Модуль Яндекс Музыки выключен", .Plain, mut cmds)
+            }
+        }
+        .YmLogin => {
+            s.close_all()
+            s.wishes.push(.Browse("https://oauth.yandex.ru/authorize?response_type=token&client_id=23cabbbdc6cd418abb4b39c32c41195d"))
+            s.dialog = .Some(.YmToken { text: "" })
+            cmds.focus(ui.key("window").child("dialog").child("panel").child("in").child("name"))
+        }
+        .YmLogout => {
+            s.ym_user = ""
+            s.wave_mode = 0
+            let side: Vec<Side> = []
+            for x in s.lib.side { if !x.uri.starts_with("ym:") { side.push(x.clone()) } }
+            s.lib.side = side
+            let home: Vec<Shelf> = []
+            for sh in s.home { if !sh.name.starts_with("Яндекс Музыка") { home.push(sh.clone()) } }
+            s.home = home
+            s.lib.rev += 1
+            s.wishes.push(.YmLogout)
+            s.say("Вышли из Яндекс Музыки", .Plain, mut cmds)
+        }
+        .YmSync => {
+            s.wishes.push(.YmSync)
+            s.say("Обновляю Яндекс Музыку…", .Plain, mut cmds)
+        }
+        .ToggleLocalTree => {
+            if s.browse.open.contains(LOCAL) { let _ = s.browse.open.remove(LOCAL) } else { s.browse.open.insert(LOCAL.clone()) }
+            s.browse_rev += 1
+        }
+        .WaveMode(mode) => {
+            if mode == 1 {
+                if !s.ym_enabled || s.ym_user.is_empty() {
+                    s.say("Включите Яндекс Музыку и войдите в Настройках", .Grave, mut cmds)
+                    return
+                }
+                s.wave_mode = 1
+                s.wishes.push(.YmWave)
+                s.say("Загружаю Мою волну…", .Plain, mut cmds)
+            } else {
+                s.wave_mode = 0
+                if s.lib.list(WAVE) is .Some(wl) && wl.rows.any({ r => s.lib.songs.get(r.song).uri.starts_with("ym:") }) {
+                    s.lib.fresh(List { uri: WAVE, name: "Волна", about: "Временный плейлист по ссылке", cover: WAVE, rows: [], total: 0, can_edit: false })
+                    s.lib.rev += 1
+                }
+                s.say("Режим волны: по ссылке", .Plain, mut cmds)
+            }
+        }
+        .AddSongs { list, songs: which } => s.add_to(list, which, mut cmds)
+        .PlaySong(n) => {
+            s.queue.start("", "", [n], .Some(0))
+            if s.queue.now is .Some(e) { s.start(e, mut cmds) }
+        }
+        .SearchFor(t) => {
+            s.query = t
+            s.go(.Search)
+            s.find()
+        }
+        .FoundWhole => {
+            s.found.whole = !s.found.whole
+            s.scroll_to(s.off())
+        }
+        .OwnVisuals => s.wishes.push(.Reveal(""))
+        .ClearSongs => s.asks.push(.Kept { clear: true })
+        .Waited => s.waited()
+        .CameBack => {}
+        .Hush(id) => s.toasts.retain { t => t.id != id }
+        .Line(key) => if s.queue.jump(key) is .Some(e) { s.start(e, mut cmds) }
+        .SignIn => {
+            s.no_entry = ""
+            s.guest = false
+            s.who = .Waiting
+            s.asks.push(.SignIn)
+        }
+        .SignOut => s.asks.push(.SignOut)
+        .Guest => {
+            s.who = .Guest
+            s.guest = true
+            s.go(.List(LOCAL))
+        }
+        .AddFolder => s.wishes.push(.Folder)
+        .DropFolder(i) => {
+            let _ = (try s.folders.remove(i)).ok() ?? return
+            s.asks.push(.Folders(s.folders.clone()))
+        }
+        .Retry => {
+            s.no_list = ""
+            s.asks.push(if s.place is .List(u) { .List(u.clone()) } else { .Library })
+        }
+        .Quit => cmds.quit()
+        .Resized { w, h, focused, scale } => {
+            if focused && !s.focused && s.today_ms - s.side_asked_ms > 180_000 {
+                s.side_asked_ms = s.today_ms
+                if s.who is .In { .. } { s.asks.push(.Side) }
+            }
+            s.scale = scale
+            s.w = w
+            s.h = h
+            s.focused = focused
+            s.scroll_to(s.off())
+            s.side_scroll = std.f32.min(s.side_scroll, s.side_most())
+        }
+        .Fullscreen => s.wishes.push(.Fullscreen)
+        .Drag(twice) => s.wishes.push(if twice { .ZoomWindow } else { .DragWindow })
+    }
+}
+
+// Places
+
+pub fn State.go(mut s: State, move p: Place) {
+    // In a narrow window they stand where the page is wanted.
+    if s.right_alone() { s.right = .None }
+    s.dialog = .None
+    if p == s.place && !s.stage { return }
+    s.stage = false
+    if p != s.place {
+        s.back.push(s.place.clone())
+        if s.back.len() > 60 { s.back.drop_front(1) }
+        s.ahead = []
+    }
+    s.show(p)
+}
+
+/// Name and picture of a list, from whatever names it on the window: the sidebar, a card, what was found.
+priv fn State.known_of(s: State, uri: str) -> Option<List> {
+    for x in s.lib.side { if x.uri == uri { return .Some(List { uri: uri.clone(), name: x.name.clone(), cover: x.cover.clone() }) } }
+    for c in s.recent { if c.uri == uri { return .Some(List { uri: uri.clone(), name: c.name.clone(), cover: c.cover.clone() }) } }
+    let all = s.home.clone()
+    for f in s.found.shelves { all.push(f.clone()) }
+    if s.open_list() is .Some(l) { for f in l.shelves { all.push(f.clone()) } }
+    if s.open_shelf() is .Some(f) { all.push(f.to_owned()) }
+    for f in all { for c in f.cards { if c.uri == uri { return .Some(List { uri: uri.clone(), name: c.name.clone(), cover: c.cover.clone() }) } } }
+    .None
+}
+
+priv fn State.show(mut s: State, move p: Place) {
+    s.close_all()
+    s.sel = Set.new()
+    s.cursor = .None
+    s.filter = ""
+    s.filtering = false
+    s.matches = []
+    s.order = []
+    s.no_list = ""
+    if p is .Settings { s.asks.push(.Kept { clear: false }) }
+    // The folders are looked through again each time their page is opened.
+    if p is .List(u) {
+        if u.is_empty() { return }
+        else if u.starts_with(LIKED_BY) || u == WAVE || u == YM_LIKED || u == "ym:chart" {}
+        else if u.starts_with(YM_PL) {
+            if s.lib.list(u) is .None { s.wishes.push(.YmPlaylist(u.replace(YM_PL, ""))) }
+        }
+        else if u == LOCAL { s.asks.push(.Folders(s.folders.clone())) }
+        else { s.asks.push(.List(u.clone())) }
+    }
+    if p is .Shelf { of, name } {
+        // An artist's page has only the first of them.
+        let some = if s.lib.list(of) is .Some(l) { l.shelves.any({ x => x.name == name && x.cards.len() >= ON_PAGE }) } else { false }
+        if s.lib.list(of) is .None { s.asks.push(.List(of.clone())) } else if some && (of.starts_with("spotify:artist:") || of.starts_with("local:artist:")) { s.asks.push(.Shelf { of: of.clone(), name: name.clone() }) }
+    }
+    s.early = if p is .List(u) && s.lib.list(u) is .None { s.known_of(u) } else { .None }
+    if p is .List(u) {
+        s.seen.retain { x => x != u }
+        s.seen.push(u.clone())
+        if s.seen.len() > 200 { s.seen.drop_front(1) }
+    }
+    s.place = p
+    s.popular_all = false
+    s.liked_fresh()
+    s.sift()
+}
+
+/// Makes the list of the liked songs by the artist whose page is open, or whose liked songs are. All of it is here already:
+/// nobody is asked.
+fn State.liked_fresh(mut s: State) {
+    s.liked_here = 0
+    let of: str = match s.place {
+        .List(u) => if u.starts_with(LIKED_BY) { u.replace(LIKED_BY, "") } else if sort_of(u) is .Artist { u.clone() } else { "" }
+        _ => ""
+    }
+    if of.is_empty() { return }
+    let rows: Vec<Row> = []
+    if s.lib.list(LIKED) is .Some(l) { for r in l.rows { if s.lib.songs.get(r.song).by_uris.contains(of) { rows.push(r.clone()) } } }
+    s.liked_here = rows.len()
+    let uri = "$LIKED_BY$of"
+    if rows.is_empty() && s.place.key() != uri { return }
+    let (name, cover) = if s.lib.list(of) is .Some(l) { (l.name.clone(), l.cover.clone()) } else if s.known_of(of) is .Some(l) { (l.name.clone(), l.cover.clone()) } else { ("this artist", "") }
+    let n = rows.len()
+    s.lib.fresh(List { uri, name: "Liked Songs by $name", cover, rows, total: n })
+}
+
+/// What of the library shows has changed: it shows from its top.
+priv fn State.browsed(mut s: State) {
+    s.browse_rev += 1
+    s.side_scroll = 0.0
+}
+
+fn State.close_all(mut s: State) {
+    s.side_menu = false
+    s.adder = .None
+    s.menu = .None
+    s.palette = .None
+    s.dialog = .None
+    s.drag = .None
+}
+
+priv fn State.roll_on(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    s.rolled += 1
+    if s.rolling { return }
+    s.rolling = true
+    s.roll += 1
+    cmds.after(std.time.millis(140), .RollEnd(s.rolled))
+}
+
+priv fn State.scroll_to(mut s: State, y: f32) {
+    let to = std.f32.clamp(y, 0.0, s.most())
+    s.scroll.insert(s.place.key(), to)
+}
+
+/// Works out which rows the page shows, and in which order: whenever its list has changed.
+pub fn State.sift(mut s: State) {
+    s.order = if s.open_list() is .Some(l) { s.order_of(l) } else { [] }
+    s.pick_out()
+}
+
+/// The order in which a list shows; none for its own, also as long as rows are missing.
+priv fn State.order_of(s: State, l: List) -> Vec<u32> { if l.rows.len() >= l.total && s.sorts.get_cloned(l.uri) is .Some(o) { l.sorted(s.lib.songs, o) } else { [] } }
+
+/// Finds the rows that the filter leaves. Every word has to be somewhere in the song's names.
+priv fn State.pick_out(mut s: State) {
+    let out: Vec<u64> = []
+    let words = [std.text.lower(x) for x in s.filter.split(" ") if !x.is_empty()]
+    if !words.is_empty() && s.open_list() is .Some(l) {
+        for k in 0..l.rows.len() {
+            let i = if k < s.order.len() { s.order[k].to_u64() } else { k }
+            let n = s.lib.songs.get(l.rows[i].song)
+            let all = std.text.lower("${n.name} ${n.by} ${n.album}")
+            let has = true
+            for w in words { if !all.contains(w) { has = false } }
+            if has { out.push(i) }
+        }
+    }
+    s.matches = out
+}
+
+/// The keyboard goes into the search field, on whatever page.
+priv fn State.ask(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    s.close_all()
+    s.stage = false
+    if s.right_alone() { s.right = .None }
+    s.asking = !(s.place is .Search)
+    cmds.focus(ui.key("window").child("all").child("up").child("main").child("top").child("ask").child("field").child("q"))
+}
+
+/// The page from before the search again.
+priv fn State.leave_search(mut s: State) {
+    s.query = ""
+    s.asking = false
+    s.found = Found {}
+    if s.place is .Search { s.show((try s.back.pop()).ok() ?? .Home) }
+}
+
+priv fn State.find(mut s: State) {
+    let t = s.query.trim()
+    if t.is_empty() {
+        s.found = Found {}
+        return
+    }
+    s.find_local(t)
+    s.scroll.insert("search", 0.0)
+}
+
+// Playing
+
+/// Puts an entry of the queue into the player.
+priv fn State.start(mut s: State, e: Entry, mut cmds: ui.Cmds<Msg>) {
+    let song = s.lib.songs.get(e.song)
+    if !song.blocked.is_empty() {
+        let why = "${song.name}: ${song.blocked}"
+        s.say(why, .Grave, mut cmds)
+        return
+    }
+    let uri = song.uri.clone()
+    s.ticket += 1
+    s.playing = s.ticket
+    s.ready = .None
+    s.took_ms = 0
+    s.play = Play { song: .Some(e.song), on: true, loading: true }
+    if uri.starts_with("yt:") {
+        s.orders.push(.Stop)
+        let url = uri.replace("yt:", "")
+        s.wishes.push(.YouTube { url, dir: "", save: false })
+        s.say("Загружаю трек…", .Plain, mut cmds)
+    } else if uri.starts_with("ym:") {
+        s.orders.push(.Stop)
+        let id = uri.replace("ym:", "")
+        s.wishes.push(.YmFetch(id))
+        s.say("Загружаю трек из Яндекс Музыки…", .Plain, mut cmds)
+    } else {
+        s.orders.push(.Play { ticket: s.playing, uri, from_ms: 0, paused: false })
+    }
+    s.want_words()
+    s.prepare()
+}
+
+/// Goes on to the next song that can be played.
+fn State.skip(mut s: State, asked: bool, mut cmds: ui.Cmds<Msg>) {
+    for _ in 0..s.queue.len() + s.queue.context.len() + 1 {
+        let .Some(e) = s.queue.next(asked) else {
+            s.play.on = false
+            s.play.loading = false
+            s.orders.push(.Stop)
+            return
+        }
+        if s.lib.songs.get(e.song).blocked.is_empty() {
+            s.start(e, mut cmds)
+            return
+        }
+    }
+}
+
+/// Goes back to the last song that can be played; where there is none, this one begins anew.
+priv fn State.back(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    let was = s.queue.clone()
+    for _ in 0..s.queue.past.len() + s.queue.context.len() + 1 {
+        let .Some(e) = s.queue.back() else { break }
+        if s.lib.songs.get(e.song).blocked.is_empty() {
+            s.start(e, mut cmds)
+            return
+        }
+    }
+    s.queue = was
+    s.seek(0)
+}
+
+/// Loads what comes next, so that it can follow at once and without a gap.
+pub fn State.prepare(mut s: State) {
+    if s.play.song is .None { return }
+    s.queue.look_ahead()
+    // What can't be played is passed over here already.
+    while s.queue.peek(false) is .Some(e) {
+        if (s.queue.repeat is .One) || s.lib.songs.get(e.song).blocked.is_empty() { break }
+        s.queue.remove([e.key])
+    }
+    let .Some(e) = s.queue.peek(false) else {
+        if s.ready is .Some(_) { s.orders.push(.NoNext) }
+        s.ready = .None
+        return
+    }
+    let same = if s.ready is .Some((_, key)) { key == e.key } else { false }
+    if same && !(s.queue.repeat is .One) { return }
+    let uri = s.lib.songs.get(e.song).uri.clone()
+    if uri.starts_with("yt:") || uri.starts_with("ym:") {
+        if s.ready is .Some(_) { s.orders.push(.NoNext) }
+        s.ready = .None
+        return
+    }
+    s.ticket += 1
+    s.ready = .Some((s.ticket, e.key))
+    s.orders.push(.Ready { ticket: s.ticket, uri })
+}
+
+priv fn State.toggle(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    if s.play.song is .None {
+        // Nothing yet: the page's list, or the songs that are liked.
+        let uri = if s.place is .List(u) { u.clone() } else { LIKED.clone() }
+        s.play_list(uri, .None, false, mut cmds)
+        return
+    }
+    if !s.play.trouble.is_empty() {
+        if s.queue.now is .Some(e) { s.start_at(e, s.play.at_ms, mut cmds) }
+        return
+    }
+    s.play.on = !s.play.on
+    if s.playing == 0 && s.play.on && s.queue.now is .Some(e) {
+        // The song of the last time, from where it was.
+        s.start_at(e, s.play.at_ms, mut cmds)
+        return
+    }
+    s.orders.push(if s.play.on { .Resume } else { .Pause })
+}
+
+fn State.start_at(mut s: State, e: Entry, at: u64, mut cmds: ui.Cmds<Msg>) {
+    s.start(e, mut cmds)
+    s.play.at_ms = at
+    for i in 0..s.orders.len() { if s.orders[i] is .Play { ticket, uri, .. } { s.orders[i] = .Play { ticket, uri: uri.clone(), from_ms: at, paused: false } } }
+}
+
+/// The song from the last time and its place, while nobody has played anything yet.
+pub fn State.restored(s: State) -> Option<(str, u64)> {
+    if s.playing != 0 { return .None }
+    let .Some(x) = s.song_now() else { return .None }
+    if !x.blocked.is_empty() { return .None }
+    .Some((x.uri.clone(), s.play.at_ms))
+}
+
+priv fn State.seek(mut s: State, ms: u64) {
+    if s.play.song is .None { return }
+    s.play.at_ms = ms
+    if s.playing != 0 { s.orders.push(.Seek(ms)) }
+}
+
+/// Every part of the way is as many dB as another, 55 in all, as ears hear it; the last tenth runs down to nothing.
+pub fn loudness(at: f32) -> f32 {
+    let x = std.f32.clamp(at, 0.0, 1.0)
+    let end = std.f32.min(x / 0.1, 1.0)
+    std.f32.pow(10.0, (x - 1.0) * 55.0 / 20.0) * end * end * (3.0 - 2.0 * end)
+}
+
+/// The slider's place that sounds like `gain`.
+pub fn place_of_loudness(gain: f32) -> f32 {
+    let lo: f32 = 0.0
+    let hi: f32 = 1.0
+    for _ in 0u64..24 {
+        let m = (lo + hi) * 0.5
+        if loudness(m) < gain { lo = m } else { hi = m }
+    }
+    hi
+}
+
+/// What the player tells of its place counts only once it has obeyed the newest order: until then the place that was asked
+/// for stays, or a click on the line would jump there, back and there again.
+pub fn State.place_told(mut s: State, n: Now, sent: u64, t: u64) {
+    if n.nth != sent || !s.orders.is_empty() || n.ticket != s.playing || s.playing == 0 || s.play.loading { return }
+    s.play.at_ms = n.ms + n.since(t) / 1_000_000
+}
+
+pub fn State.tell_volume(mut s: State) { s.orders.push(.Volume(if s.muted { 0.0 } else { loudness(s.volume) })) }
+
+/// The window can be made 0.8 to 1.8 times as large in all its parts.
+priv fn State.zoom_to(mut s: State, x: f32) {
+    s.zoom = nice_zoom(x)
+    s.zoom_held = .None
+}
+priv fn nice_zoom(x: f32) -> f32 { std.f32.clamp(std.f32.round(x * 20.0) / 20.0, 0.8, 1.8) }
+pub fn State.tell_eq(mut s: State) { s.orders.push(.Eq(if s.eq_on { s.eq.clone() } else { sound.Preset.Flat.curve() })) }
+
+/// Plays a list from row `at`, or from its start. One that is not here yet is read first.
+priv fn in_order(l: List, order: Vec<u32>) -> Vec<u32> { if order.is_empty() { [r.song for r in l.rows] } else { [l.rows[k.to_u64()].song for k in order] } }
+
+/// Plays a list in the order in which it shows; `at` is a row of the list itself.
+priv fn State.play_list(mut s: State, uri: str, at: Option<u64>, mixed: bool, mut cmds: ui.Cmds<Msg>) {
+    let songs: Vec<u32> = []
+    let name = ""
+    let from = at
+    if s.lib.list(uri) is .Some(l) {
+        let order = s.order_of(l)
+        songs = in_order(l, order)
+        if at is .Some(k) && !order.is_empty() { from = order.find_index({ x => x.to_u64() == k }) }
+        name = l.name.clone()
+    }
+    if songs.is_empty() {
+        s.when_here = .Some((uri.clone(), mixed))
+        if uri.starts_with(YM_PL) {
+            s.wishes.push(.YmPlaylist(uri.replace(YM_PL, "")))
+        } else if uri != "ym:chart" && uri != YM_LIKED && uri != WAVE {
+            s.asks.push(.List(uri.clone()))
+        }
+        return
+    }
+    s.when_here = .None
+    s.lib.played(uri, s.today_ms)
+    if mixed { s.queue.shuffle = true }
+    s.queue.start(uri, name, songs, from)
+    if s.queue.now is .Some(e) {
+        // From the start of a list the first song that can be played begins; a chosen one says why it can't.
+        if at is .None && !s.lib.songs.get(e.song).blocked.is_empty() { s.skip(true, mut cmds) } else { s.start(e, mut cmds) }
+    }
+}
+
+pub fn State.want_words(mut s: State) {
+    if !(s.right is .Lyrics | .Now) && !(s.stage && s.stage_words) { return }
+    let .Some(n) = s.play.song else { return }
+    if s.words_of == .Some(n) { return }
+    s.words_of = .Some(n)
+    s.words = .Loading
+    s.words_off = .None
+    let uri = s.lib.songs.get(n).uri.clone()
+    s.asks.push(.Words(uri))
+}
+
+// The pointer
+
+/// The songs of a spot, with the marks or keys they have there.
+priv fn State.things(s: State, on: Spot) -> Drag {
+    let d = Drag { on: on.clone() }
+    match on {
+        .Nothing => {}
+        .Row(i) => {
+            if s.place is .Search {
+                if i < s.found.songs.len() { d.songs.push(s.found.songs[i]) }
+            } else if s.open_list() is .Some(l) {
+                d.from = l.uri.clone()
+                let here = if s.row(i) is .Some(r) { r.mark.clone() } else { "" }
+                if s.sel.contains(here) {
+                    for i in 0..l.rows.len() { if s.sel.contains(l.rows[if i < s.order.len() { s.order[i].to_u64() } else { i }].mark) {
+                        let r = l.rows[if i < s.order.len() { s.order[i].to_u64() } else { i }]
+                        d.songs.push(r.song)
+                        d.marks.push(r.mark.clone())
+                    } }
+                } else if s.row(i) is .Some(r) {
+                    d.songs.push(r.song)
+                    d.marks.push(r.mark.clone())
+                }
+            }
+        }
+        .Line(key) => {
+            for e in s.queue.mine { if e.key == key { d.songs.push(e.song) } }
+            for e in s.queue.rest { if e.key == key { d.songs.push(e.song) } }
+            d.keys.push(key)
+        }
+        .Side(i) => if i < s.lib.side.len() { d.list = s.lib.side[i].uri.clone() }
+        .Card(uri) => d.list = uri.clone()
+        .Now => if s.play.song is .Some(n) { d.songs.push(n) }
+    }
+    if !d.list.is_empty() {
+        if s.lib.list(d.list) is .Some(l) { d.songs = in_order(l, s.order_of(l)) }
+        d.label = s.name_of(d.list)
+    } else if d.songs.len() == 1 { d.label = s.lib.songs.get(d.songs[0]).name.clone() } else { d.label = songs(d.songs.len()) }
+    d
+}
+
+priv fn State.name_of(s: State, uri: str) -> str {
+    if s.lib.list(uri) is .Some(l) { return l.name.clone() }
+    for x in s.lib.side { if x.uri == uri { return x.name.clone() } }
+    for f in s.home { for c in f.cards { if c.uri == uri { return c.name.clone() } } }
+    for f in s.found.shelves { for c in f.cards { if c.uri == uri { return c.name.clone() } } }
+    ""
+}
+
+priv fn State.press(mut s: State, move on: Spot, x: f32, y: f32, clicks: u32, mods: ui.Mods) {
+    if on is .Row(i) && !(s.place is .Search) && s.row(i) is .Some(r) {
+        let mark = r.mark.clone()
+        if mods.shift && s.cursor is .Some(from) {
+            s.sel = Set.new()
+            for k in std.num.min(from, i)..=std.num.max(from, i) { if s.row(k) is .Some(q) { s.sel.insert(q.mark.clone()) } }
+        } else if mods.cmd {
+            if !s.sel.remove(mark) { s.sel.insert(mark) }
+            s.cursor = .Some(i)
+        } else {
+            if !s.sel.contains(mark) {
+                s.sel = Set.new()
+                s.sel.insert(mark)
+            }
+            s.cursor = .Some(i)
+        }
+    }
+    let d = s.things(on)
+    if d.songs.len() == 1 && d.list.is_empty() { s.warm = s.lib.songs.get(d.songs[0]).uri.clone() }
+    s.drag = .Some(Drag { x, y, x0: x, y0: y, clicks: if mods.cmd || mods.shift { 0 } else { clicks }, ..d })
+}
+
+/// How far the list under what is dragged rolls in this moment: the nearer to its edge, the faster.
+priv fn State.edge_roll(s: State) -> f32 {
+    let .Some(d) = s.drag else { return 0.0 }
+    // A card has nowhere to go on a page.
+    if !d.live || (d.on is .Card(_)) { return 0.0 }
+    let top = if d.x < s.side_w() { s.side_top() } else { s.over_h() }
+    let bottom = s.h - BAR_H
+    let reach: f32 = 44.0
+    if d.y > top - 30.0 && d.y < top + reach { return 0.0 - 3.0 - (top + reach - d.y) * 0.28 }
+    if d.y > bottom - reach && d.y < bottom { return 3.0 + (d.y - bottom + reach) * 0.28 }
+    0.0
+}
+
+priv fn State.drag_to(mut s: State, x: f32, y: f32) {
+    if s.drag is .Some(d) {
+        let live = d.live || (x - d.x0).abs() + (y - d.y0).abs() > DRAG_FROM && (!d.songs.is_empty() || !d.list.is_empty())
+        s.drag = .Some(Drag { x, y, live, ..d.clone() })
+    }
+}
+
+priv fn State.let_go(mut s: State, x: f32, y: f32, mut cmds: ui.Cmds<Msg>) {
+    let .Some(d) = s.drag.clone() else { return }
+    s.drag = .None
+    if d.live {
+        s.drop(Drag { x, y, ..d }, mut cmds)
+        return
+    }
+    if d.clicks == 0 { return }
+    match d.on {
+        .Row(i) => {
+            if d.clicks >= 2 { s.open(d.on, mut cmds) } else if s.row(i) is .Some(r) {
+                let mark = r.mark.clone()
+                s.sel = Set.new()
+                let _ = s.sel.insert(mark)
+            }
+        }
+        .Line(_) => if d.clicks >= 2 { s.open(d.on, mut cmds) }
+        _ => if d.clicks == 1 { s.open(d.on, mut cmds) }
+    }
+}
+
+priv fn State.drop(mut s: State, d: Drag, mut cmds: ui.Cmds<Msg>) {
+    match s.target(d) {
+        .Nowhere => {}
+        .Shelf { put, .. } => {
+            if !(s.browse.by is .Custom) {
+                s.browse.by = .Custom
+                s.browse_rev += 1
+            }
+            s.change(.Arrange { what: d.list.clone(), put }, "Перемещено: ${d.label}", mut cmds)
+        }
+        .List(uri) => s.add_to(uri, d.songs, mut cmds)
+        .Before { list, mark, .. } => {
+            if d.from == list {
+                if !d.marks.contains(mark) { s.change(.Move { list, marks: d.marks.clone(), before: mark }, "", mut cmds) }
+            } else { s.add_at(list, d.songs, mark, mut cmds) }
+        }
+        .Line(key) => {
+            if d.keys.is_empty() {
+                let first = s.queue.key + 1
+                s.queue.add(d.songs)
+                s.queue.move_to([k for k in first..=s.queue.key], .Some(key))
+            } else { s.queue.move_to(d.keys, .Some(key)) }
+            s.prepare()
+        }
+        .LineEnd => {
+            if d.keys.is_empty() {
+                s.queue.add(d.songs)
+                s.say("Added to the queue", .Plain, mut cmds)
+            } else { s.queue.move_to(d.keys, .None) }
+            s.prepare()
+        }
+    }
+}
+
+/// Opens what was clicked: plays a song, goes to a list.
+priv fn State.open(mut s: State, on: Spot, mut cmds: ui.Cmds<Msg>) {
+    match on {
+        .Row(i) => {
+            if s.place is .Search {
+                let all = s.found.songs.clone()
+                s.remember_search()
+                s.queue.start("search", "", all, .Some(i))
+                if s.queue.now is .Some(e) { s.start(e, mut cmds) }
+            } else if s.open_list() is .Some(l) {
+                let k = s.row_at(i) ?? return
+                let uri = l.uri.clone()
+                s.play_list(uri, .Some(k), false, mut cmds)
+            }
+        }
+        .Side(i) => if i < s.lib.side.len() {
+            let uri = s.lib.side[i].uri.clone()
+            if s.lib.side[i].folder {
+                if !s.browse.open.remove(uri) { s.browse.open.insert(uri) }
+                s.browse_rev += 1
+            } else { s.go(.List(uri)) }
+        }
+        .Card(uri) => if !uri.is_empty() {
+            if s.place is .Search { s.remember_search() }
+            s.go(.List(uri.clone()))
+        }
+        .Line(key) => if s.queue.jump(key) is .Some(e) { s.start(e, mut cmds) }
+        .Now | .Nothing => {}
+    }
+}
+
+priv fn State.remember_search(mut s: State) {
+    let t = s.query.trim()
+    if t.is_empty() { return }
+    s.searches.retain { x => x != t }
+    s.searches.insert(0, t) ?? {}
+    s.searches.truncate(8)
+}
+
+/// Moves the keyboard's row up or down, and shows it.
+priv fn State.step(mut s: State, down: bool, more: bool) {
+    let n = s.row_count()
+    if n == 0 { return }
+    let to = if s.cursor is .Some(i) { if down { std.num.min(i + 1, n - 1) } else if i > 0 { i - 1 } else { 0 } } else { 0 }
+    if !more { s.sel = Set.new() }
+    if s.row(to) is .Some(r) { s.sel.insert(r.mark.clone()) }
+    s.cursor = .Some(to)
+    let y = s.page().top_of_row(to)
+    let top = if s.place is .List(_) { TOP_H + NAME_H + HEAD } else { TOP_H }
+    if y - s.off() < top { s.scroll_to(y - top) } else if y + ROW - s.off() > s.main_h() { s.scroll_to(y + ROW - s.main_h() + 8.0) }
+}
+
+// Menus
+
+priv fn State.right_click(mut s: State, move on: Spot, x: f32, y: f32) {
+    if on is .Row(i) && s.row(i) is .Some(r) && !s.sel.contains(r.mark) {
+        let mark = r.mark.clone()
+        s.sel = Set.new()
+        s.sel.insert(mark)
+        s.cursor = .Some(i)
+    }
+    let d = s.things(on)
+    let items: Vec<Choice> = []
+    let subs: Vec<Choice> = []
+    let its = s.lib.side.find_index({ x => x.uri == d.list && !d.list.is_empty() })
+    let pin: Option<Choice> = if its is .Some(i) && !(sort_of(d.list) is .Local) { .Some(Choice { label: if s.lib.side[i].pinned > 0 { "Открепить" } else { "Закрепить сверху" }, symbol: if s.lib.side[i].pinned > 0 { "pin.slash" } else { "pin" }, act: .Pin }) } else { .None }
+    if its is .Some(i) && s.lib.side[i].folder {
+        items.push(Choice { label: if s.browse.open.contains(d.list) { "Закрыть папку" } else { "Открыть папку" }, symbol: "folder", act: .OpenFolder })
+        if pin is .Some(c) { items.push(c.clone()) }
+    } else if !d.list.is_empty() {
+        items.push(Choice { label: "Play", symbol: "play.fill", act: .Play })
+        items.push(Choice { label: "Shuffle", symbol: "shuffle", act: .PlayMixed })
+        items.push(Choice { label: "Add to the queue", symbol: "text.append", act: .InLine })
+        let mine = false
+        let have = false
+        for q in s.lib.side { if q.uri == d.list {
+            have = true
+            mine = q.mine
+        } }
+        if pin is .Some(c) { items.push(c.clone()) }
+        let sort = sort_of(d.list)
+        if sort is .Show { items.push(Choice { label: if have { "Remove from your library" } else { "Add to your library" }, symbol: if have { "minus.circle" } else { "plus.circle" }, act: .Follow, line: true }) }
+        if sort is .Playlist | .Album | .Artist {
+            if mine {
+                items.push(Choice { label: "Изменить", symbol: "pencil", act: .Rename, line: true })
+            } else {
+                items.push(Choice { label: if have { "Убрать из медиатеки" } else { "Добавить в медиатеку" }, symbol: if have { "minus.circle" } else { "plus.circle" }, act: .Follow, line: true })
+            }
+            if !(sort is .Artist) && !mine { items.push(Choice { label: "Радио", symbol: "dot.radiowaves.left.and.right", act: .Radio }) }
+            if d.list.starts_with("spotify:") { items.push(Choice { label: "Копировать ссылку", symbol: "link", act: .CopyLink }) }
+            if mine && d.list != WAVE { items.push(Choice { label: "Удалить", symbol: "trash", act: .DeleteList, line: true, grave: true }) }
+        }
+    } else if !d.songs.is_empty() {
+        let one = s.lib.songs.get(d.songs[0])
+        let local = one.is_local()
+        let liked = s.lib.liked.contains(d.songs[0])
+        items.push(Choice { label: "Добавить в плейлист", symbol: "plus", act: .AddTo, more: true })
+        if on is .Row(_) && s.open_list() is .Some(l) && l.can_edit && l.uri != LIKED { items.push(Choice { label: "Убрать из плейлиста", symbol: "minus.circle", act: .Remove, keys: "⌫" }) }
+        items.push(Choice { label: if liked { "Убрать из любимых" } else { "В любимые треки" }, symbol: if liked { "heart.slash" } else { "heart" }, act: .Like })
+        if !(on is .Now) {
+            items.push(Choice { label: "Включить следующим", symbol: "text.line.first.and.arrowtriangle.forward", act: .PlayNext })
+            items.push(Choice { label: "Добавить в очередь", symbol: "text.append", act: .InLine })
+        }
+        if on is .Line(_) { items.push(Choice { label: "Убрать из очереди", symbol: "xmark", act: .Unline }) }
+        if d.songs.len() == 1 && (!one.by_uris.is_empty() || !one.album_uri.is_empty()) {
+            let names = one.by.split(", ")
+            let several = one.by_uris.len() > 1 && names.len() == one.by_uris.len()
+            if !one.by_uris.is_empty() {
+                items.push(Choice { label: "Перейти к автору", symbol: "person", act: .Artist, more: several, line: true })
+                if several { for i in 0..names.len() { subs.push(Choice { label: names[i].clone(), symbol: "person", act: .ArtistNo(i) }) } }
+            }
+            if !one.album_uri.is_empty() {
+                items.push(Choice { label: "Перейти к альбому", symbol: "square.stack", act: .Album })
+            }
+        }
+        if d.songs.len() == 1 && !local {
+            items.push(Choice { label: "Подробнее", symbol: "info.circle", act: .Credits })
+            items.push(Choice { label: "Копировать ссылку", symbol: "link", act: .CopyLink, line: true })
+        }
+        if d.songs.len() == 1 && local { items.push(Choice { label: "Показать в Проводнике", symbol: "folder", act: .Reveal, line: true }) }
+    }
+    if items.is_empty() { return }
+    s.drag = .None
+    s.menu = .Some(Menu { x, y, on, songs: d.songs.clone(), marks: d.marks.clone(), uri: d.list.clone(), items, subs })
+}
+
+/// Does what a menu's line says, with what the menu was opened on. Without a menu it is about the song that plays.
+priv fn State.act(mut s: State, a: Act, mut cmds: ui.Cmds<Msg>) {
+    // A line that has more to choose opens it, and the menu stays.
+    if s.menu is .Some(m) && (a is .Artist) && !m.subs.is_empty() {
+        s.menu = .Some(Menu { open: true, ..m.clone() })
+        return
+    }
+    let m = if s.menu is .Some(x) { x.clone() } else {
+        let d = s.things(if a is .Follow { .Card(s.place.key()) } else { .Now })
+        Menu { x: 0.0, y: 0.0, on: d.on.clone(), songs: d.songs.clone(), uri: d.list.clone() }
+    }
+    s.menu = .None
+    match a {
+        .Play => s.play_list(m.uri, .None, false, mut cmds)
+        .PlayMixed => s.play_list(m.uri, .None, true, mut cmds)
+        .PlayNext => {
+            s.queue.play_next(m.songs)
+            s.prepare()
+            s.say(if m.songs.len() == 1 { "Plays next" } else { "${songs(m.songs.len())} play next" }, .Plain, mut cmds)
+        }
+        .InLine => {
+            s.queue.add(m.songs)
+            s.prepare()
+            s.say("Added to the queue", .Plain, mut cmds)
+        }
+        .Unline => {
+            if m.on is .Line(key) { s.queue.remove([key]) } else { s.queue.clear() }
+            s.prepare()
+        }
+        .Pin => if s.lib.side.find_index({ x => x.uri == m.uri }) is .Some(i) {
+            let had = s.lib.side[i].pinned > 0
+            s.change(.Pin { what: m.uri.clone(), on: !had }, if had { "Unpinned" } else { "Pinned" }, mut cmds)
+        }
+        .OpenFolder => if s.lib.side.find_index({ x => x.uri == m.uri }) is .Some(i) { s.open(.Side(i), mut cmds) }
+        .Like => s.like(m.songs, mut cmds)
+        .AddTo => s.open_adder(m.songs, m.x, m.y, mut cmds)
+        .ArtistNo(i) => if m.songs.len() > 0 && i < s.lib.songs.get(m.songs[0]).by_uris.len() { s.go(.List(s.lib.songs.get(m.songs[0]).by_uris[i].clone())) }
+        .Remove => if s.open_list() is .Some(l) {
+            let uri = l.uri.clone()
+            s.change(.Remove { list: uri, marks: m.marks.clone() }, "Removed ${songs(m.marks.len())}", mut cmds)
+            s.sel = Set.new()
+        }
+        .Album => if m.songs.len() > 0 { s.go(.List(s.lib.songs.get(m.songs[0]).album_uri.clone())) }
+        .Artist => if m.songs.len() > 0 && s.lib.songs.get(m.songs[0]).by_uris.len() > 0 { s.go(.List(s.lib.songs.get(m.songs[0]).by_uris[0].clone())) }
+        .Radio => {
+            let seed = if m.uri.is_empty() { if m.songs.is_empty() { return } else { s.lib.songs.get(m.songs[0]).uri.clone() } } else { m.uri.clone() }
+            s.go(.List("bloodplayer:radio:$seed"))
+        }
+        .Credits => if m.songs.len() > 0 {
+            let song = s.lib.songs.get(m.songs[0]).to_owned()
+            if song.is_local() { return }
+            s.close_all()
+            if s.credits.uri != song.uri || !s.credits.trouble.is_empty() {
+                s.credits = CreditsView { uri: song.uri.clone(), song: song.name.clone() }
+                s.asks.push(.Credits(song.uri.clone()))
+            }
+            s.credits.off = 0.0
+            s.dialog = .Some(.Credits)
+        }
+        .CopyLink => {
+            let uri = if m.uri.is_empty() { if m.songs.is_empty() { return } else { s.lib.songs.get(m.songs[0]).uri.clone() } } else { m.uri.clone() }
+            s.wishes.push(.Copy(link_of(uri)))
+            s.say("Copied the link", .Plain, mut cmds)
+        }
+        .Reveal => if m.songs.len() > 0 { s.wishes.push(.Reveal(s.lib.songs.get(m.songs[0]).uri.replace("file:", ""))) }
+        .Rename => {
+            let name = s.name_of(m.uri)
+            let about = if s.lib.list(m.uri) is .Some(l) { l.about.clone() } else { "" }
+            s.dialog = .Some(.Words { list: m.uri.clone(), name, about })
+            cmds.focus(ui.key("window").child("dialog").child("panel").child("in").child("name"))
+        }
+        .DeleteList => {
+            let name = s.name_of(m.uri)
+            s.dialog = .Some(.Delete { list: m.uri.clone(), name })
+        }
+        .Follow => {
+            if m.uri.is_empty() { return }
+            if s.lib.side.any({ x => x.uri == m.uri }) {
+                s.change(.Leave { list: m.uri.clone() }, "Removed from your library", mut cmds)
+            } else {
+                let x = Side { uri: m.uri.clone(), name: s.name_of(m.uri) }
+                if s.lib.list(m.uri) is .Some(l) {
+                    x.cover = l.cover.clone()
+                    x.made = l.made
+                    x.by = l.by.clone()
+                }
+                s.change(.Enter { side: x, at: 0 }, "Added to your library", mut cmds)
+            }
+        }
+    }
+}
+
+// The panel for playlists
+
+priv fn State.open_adder(mut s: State, which: Vec<u32>, x: f32, y: f32, mut cmds: ui.Cmds<Msg>) {
+    let real = which.clone()
+    if real.is_empty() { return }
+    s.close_all()
+    s.ticket += 1
+    let a = Adder { songs: real.clone(), x, y, ticket: s.ticket }
+    // Lists that are here in full are known at once; the library's thread tells of the rest.
+    for q in s.lib.side {
+        if !q.mine || q.folder { continue }
+        if s.lib.list(q.uri) is .Some(l) && (l.rows.len() == l.total || q.uri == LIKED) {
+            let day: i64 = 0
+            for r in l.rows { day = std.num.max(day, r.added_ms) }
+            a.learn(q.uri, [i for i in 0..real.len() if l.rows.any({ r => r.song == real[i] })], day)
+        }
+    }
+    s.asks.push(.Where { ticket: s.ticket, songs: [s.lib.songs.get(n).uri.clone() for n in real] })
+    s.adder = .Some(a)
+    cmds.focus(ui.key("window").child("adder").child("panel").child("in").child("find").child("f"))
+}
+
+fn Adder.learn(mut a: Adder, uri: str, has: Vec<u64>, day: i64) {
+    if has.len() == a.songs.len() && !a.has.contains(uri) { a.had.insert(uri.clone()) }
+    a.has.insert(uri.clone(), has.clone())
+    a.changed.insert(uri.clone(), day)
+}
+
+/// The playlists the panel shows: first those that have the songs, then the rest, where something was added last on top.
+pub fn State.adder_lists(s: State, a: Adder) -> (Vec<u64>, Vec<u64>) {
+    let words = [std.text.lower(w) for w in a.text.split(" ") if !w.is_empty()]
+    let had: Vec<u64> = []
+    let rest: Vec<(i64, u64)> = []
+    for i in 0..s.lib.side.len() {
+        let q = s.lib.side[i]
+        if !q.mine || q.folder { continue }
+        let name = std.text.lower(q.name)
+        if words.any({ w => !name.contains(w) }) { continue }
+        if a.had.contains(q.uri) { had.push(i) } else { rest.push((0 - std.num.max(a.changed.get_cloned(q.uri) ?? 0, q.added_ms), i)) }
+    }
+    rest.sort_by { x, y => if x.0 != y.0 { x.0.cmp(y.0) } else { x.1.cmp(y.1) } }
+    (had, [i for (_, i) in rest])
+}
+
+/// How many songs a playlist has: the list itself knows best, when it is here.
+pub fn State.length_of(s: State, q: Side) -> u64 { if s.lib.list(q.uri) is .Some(l) { l.total } else { q.length } }
+
+/// Puts the songs into a playlist, or takes them out when it has them all.
+priv fn State.adder_tick(mut s: State, uri: str, mut cmds: ui.Cmds<Msg>) {
+    let .Some(a) = s.adder.clone() else { return }
+    let has = a.has.get_cloned(uri) ?? []
+    let name = s.name_of(uri)
+    let all = has.len() == a.songs.len()
+    let which = [a.songs[i] for i in 0..a.songs.len() if all || !has.contains(i)]
+    if uri == LIKED { s.like(which, mut cmds) } else if all {
+        s.change(.Drop { list: uri.clone(), songs: which }, "Removed from $name", mut cmds)
+    } else {
+        let rows = s.new_rows(which)
+        s.change(.Add { list: uri.clone(), rows, before: "" }, "Added to $name", mut cmds)
+    }
+    a.has.insert(uri.clone(), if all { [] } else { [i for i in 0..a.songs.len()] })
+    s.adder = .Some(a)
+}
+
+/// `https://open.spotify.com/track/..`
+pub fn link_of(uri: str) -> str {
+    let p = uri.split(":")
+    if p.len() == 3 { "https://open.spotify.com/${p[1]}/${p[2]}" } else { uri.clone() }
+}
+
+// Changes
+
+/// Makes a change here at once and asks for it there. `said` is what a message says about it, "" for none.
+pub fn State.change(mut s: State, move e: Edit, said: str, mut cmds: ui.Cmds<Msg>) {
+    s.ticket += 1
+    let t = s.ticket
+    let back = s.lib.inverse(e)
+    let uris: Vec<str> = []
+    if e is .Add { rows, .. } { for r in rows { uris.push(s.lib.songs.get(r.song).uri.clone()) } }
+    if e is .Drop { songs: gone, .. } { for n in gone { uris.push(s.lib.songs.get(n).uri.clone()) } }
+    if e is .Leave { list } && list.starts_with("ym:") {
+        if !s.ym_hidden.contains(list) { s.ym_hidden.push(list.clone()) }
+    }
+    if e is .Pin { what, on } && what.starts_with("ym:") {
+        if !on {
+            if !s.ym_unpinned.contains(what) { s.ym_unpinned.push(what.clone()) }
+        } else {
+            s.ym_unpinned.retain { u => u != what }
+        }
+    }
+    s.lib.edit(t, e)
+    s.undos.push(Done { ticket: t, label: said.clone(), back })
+    if s.undos.len() > 100 { s.undos.drop_front(1) }
+    s.redos = []
+    s.asks.push(.Change { ticket: t, edit: e, songs: uris })
+    s.sift()
+    if !said.is_empty() { s.say(said, .Undo, mut cmds) }
+}
+
+priv fn State.undo(mut s: State, again: bool, mut cmds: ui.Cmds<Msg>) {
+    // Those that belong together go in one step, whichever way.
+    if !s.undo_one(again) { return }
+    if again {
+        while s.redos.len() > 0 && s.redos[s.redos.len() - 1].joined { let _ = s.undo_one(true) }
+    } else {
+        while s.undos.len() > 0 && s.redos[s.redos.len() - 1].joined { let _ = s.undo_one(false) }
+    }
+    s.sift()
+    s.toasts = []
+    s.say(if again { "Повторено" } else { "Отменено" }, .Plain, mut cmds)
+}
+
+priv fn State.undo_one(mut s: State, again: bool) -> bool {
+    let d = (if again { try s.redos.pop() } else { try s.undos.pop() }).ok() ?? return false
+    s.ticket += 1
+    let t = s.ticket
+    let back = s.lib.inverse(d.back)
+    s.lib.edit(t, d.back)
+    s.asks.push(.TakeBack { ticket: t, of: d.ticket })
+    let done = Done { ticket: t, label: d.label.clone(), back, joined: d.joined }
+    if again { s.undos.push(done) } else { s.redos.push(done) }
+    true
+}
+
+priv fn State.new_rows(mut s: State, which: Vec<u32>) -> Vec<Row> {
+    let out: Vec<Row> = []
+    for n in which {
+        s.ticket += 1
+        out.push(Row { song: n, mark: "new:${s.ticket}", added_ms: s.today_ms })
+    }
+    out
+}
+
+/// Adds songs at the end of a playlist, but none that it has.
+priv fn State.add_to(mut s: State, uri: str, which: Vec<u32>, mut cmds: ui.Cmds<Msg>) {
+    if uri == LIKED {
+        let new = [n for n in which if !s.lib.liked.contains(n)]
+        if new.is_empty() { s.say("Уже в любимых", .Plain, mut cmds) } else { s.like(new, mut cmds) }
+        return
+    }
+    let have: Set<u32> = Set.new()
+    let name = s.name_of(uri)
+    if s.lib.list(uri) is .Some(l) { for r in l.rows { have.insert(r.song) } }
+    let new = [n for n in which if !have.contains(n)]
+    if new.is_empty() {
+        s.say(if which.len() == 1 { "Already in $name" } else { "They are all in $name already" }, .Plain, mut cmds)
+        return
+    }
+    let rows = s.new_rows(new)
+    s.change(.Add { list: uri.clone(), rows, before: "" }, "Added ${if new.len() == 1 { "" } else { "${songs(new.len())} " }}to $name", mut cmds)
+}
+
+priv fn State.add_at(mut s: State, uri: str, which: Vec<u32>, before: str, mut cmds: ui.Cmds<Msg>) {
+    let rows = s.new_rows(which.clone())
+    if rows.is_empty() { return }
+    let n = rows.len()
+    s.change(.Add { list: uri.clone(), rows, before: before.clone() }, "Added ${songs(n)}", mut cmds)
+}
+
+/// Likes songs, or takes the like back when the first of them has it.
+priv fn State.like(mut s: State, which: Vec<u32>, mut cmds: ui.Cmds<Msg>) {
+    let real = which.clone()
+    if real.is_empty() { return }
+    if s.lib.list(LIKED) is .None { s.lib.fresh(List { uri: LIKED, name: "Любимые треки", can_edit: true }) }
+    if !s.lib.side.any({ x => x.uri == LIKED }) {
+        let side = s.lib.side.clone()
+        side.insert(0, Side { uri: LIKED, name: "Любимые треки", cover: LIKED, mine: true, pinned: 1 }) ?? {}
+        let _ = s.lib.fresh_side(side)
+    }
+    if s.lib.liked.contains(real[0]) {
+        let marks: Vec<str> = []
+        if s.lib.list(LIKED) is .Some(l) { for r in l.rows { if real.contains(r.song) { marks.push(r.mark.clone()) } } }
+        s.change(.Remove { list: LIKED, marks }, "Убрано из любимых", mut cmds)
+    } else {
+        let rows = [Row { song: n, mark: s.lib.songs.get(n).uri.clone(), added_ms: s.today_ms } for n in real if !s.lib.liked.contains(n)]
+        let first = if s.lib.list(LIKED) is .Some(l) && l.rows.len() > 0 { l.rows[0].mark.clone() } else { "" }
+        s.change(.Add { list: LIKED, rows, before: first }, "Добавлено в любимые", mut cmds)
+    }
+    // The list of an artist's liked songs keeps one that was just unliked, as long as it is open.
+    if s.place is .List(u) && sort_of(u) is .Artist { s.liked_fresh() }
+}
+
+priv fn State.remove_chosen(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    if s.sel.len() == 0 { return }
+    let .Some(l) = s.open_list() else { return }
+    if !l.can_edit { return }
+    let uri = l.uri.clone()
+    let marks = [r.mark.clone() for r in l.rows if s.sel.contains(r.mark)]
+    if marks.is_empty() { return }
+    let n = marks.len()
+    s.change(.Remove { list: uri, marks }, "Removed ${songs(n)}", mut cmds)
+    s.sel = Set.new()
+}
+
+priv fn State.ask_name(mut s: State, which: Vec<u32>, mut cmds: ui.Cmds<Msg>) {
+    s.close_all()
+    s.dialog = .Some(.Make { name: "", songs: which.clone() })
+    cmds.focus(ui.key("window").child("dialog").child("panel").child("in").child("name"))
+}
+
+priv fn State.dialog_ok(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    let .Some(d) = s.dialog.clone() else { return }
+    s.dialog = .None
+    match d {
+        .Make { name, songs: which } => {
+            s.ticket += 1
+            let uri = "bloodplayer:new:${s.ticket}"
+            let called = if name.trim().is_empty() { "New playlist" } else { name.trim() }
+            s.lib.fresh(List { uri: uri.clone(), name: called.clone(), by: "you", made: true, can_edit: true, can_rename: true })
+            s.change(.Enter { side: Side { uri: uri.clone(), name: called.clone(), by: "you", made: true, mine: true }, at: 0 }, "Made $called", mut cmds)
+            if !which.is_empty() {
+                let had = s.undos.len()
+                s.add_to(uri, which, mut cmds)
+                if s.undos.len() > had { s.undos[s.undos.len() - 1].joined = true }
+            } else { s.go(.List(uri)) }
+        }
+        .Words { list, name, about } => if !name.trim().is_empty() { s.change(.Words { list, name: name.trim(), about: about.trim() }, "Saved", mut cmds) }
+        .Delete { list, name } => {
+            if s.place.key() == list { s.go(.Home) }
+            s.change(.Leave { list }, "Deleted $name", mut cmds)
+        }
+        .YouTube { url, save } => {
+            let link = url.trim()
+            if link.is_empty() { return }
+            let dir = if save && !s.folders.is_empty() { s.folders[0].clone() } else { "" }
+            s.wishes.push(.YouTube { url: link, dir, save })
+            s.say(if save { "Скачиваю аудио…" } else { "Подключаю поток…" }, .Plain, mut cmds)
+        }
+        .YtDlpMissing { .. } => {
+            s.wishes.push(.YtDlpInstall)
+            s.say("Скачиваю yt-dlp…", .Plain, mut cmds)
+        }
+        .YmToken { text } => {
+            let tok = text.trim()
+            if tok.is_empty() { return }
+            s.wishes.push(.YmSetToken(tok))
+            s.say("Подключаю Яндекс Музыку…", .Plain, mut cmds)
+        }
+        .Keys | .Credits => {}
+    }
+}
+
+// Small things
+
+/// A message at the bottom, for five seconds.
+pub fn State.say(mut s: State, text: str, tone: Tone, mut cmds: ui.Cmds<Msg>) {
+    s.ticket += 1
+    s.toasts = [Toast { id: s.ticket, text: text.clone(), undo: tone is .Undo, grave: tone is .Grave }]
+    cmds.after(std.time.millis(5000), .Hush(s.ticket))
+}
+
+/// The pointer moved over the visual: the controls show, for as long as it keeps moving and a little longer.
+priv fn State.wake(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    if s.awake && s.sleeping { s.stirred = true }
+    s.awake = true
+    if !s.sleeping {
+        s.sleeping = true
+        cmds.after(std.time.millis(2600), .Quiet)
+    }
+}
+
+priv fn State.choose_look(mut s: State, i: u64) {
+    s.looks.rev += 1
+    s.looks.at = i
+    s.looks.trouble = ""
+}

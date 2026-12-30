@@ -88,10 +88,10 @@ struct Song: Identifiable, Codable, Hashable, Sendable {
 // MARK: - Special Playlist URIs
 
 enum SpecialURI {
-    static let liked = "bloodify:liked"
-    static let wave = "bloodify:wave"
-    static let local = "bloodify:local"
-    static let offline = "bloodify:offline"
+    static let liked = "bloodplayer:liked"
+    static let wave = "bloodplayer:wave"
+    static let local = "bloodplayer:local"
+    static let offline = "bloodplayer:offline"
     static let offlineAlbumPrefix = "offline_album:"
     static let ymLiked = "ym:liked"
     static let ymChart = "ym:chart"

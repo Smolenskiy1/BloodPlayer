@@ -46,8 +46,8 @@
 Требуется macOS 15+ (Apple Silicon), Xcode Command Line Tools и Blood 0.0.23:
 
 ```bash
-chmod +x app/bloodify/build.sh
-./app/bloodify/build.sh
+chmod +x app/bloodplayer/build.sh
+./app/bloodplayer/build.sh
 ```
 
 Сборка использует `--release --opt z --lto full` и создаёт `out/bloodPlayer.app` (с ad-hoc подписью).

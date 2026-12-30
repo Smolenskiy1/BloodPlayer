@@ -1,0 +1,75 @@
+/// `blood_win.c`, as Blood sees it on Windows 11.
+namespace bloodplayer
+
+/// What every thread may call.
+pub shareable extern service WinAny {
+    fn wake() = "bl_wake"
+    fn visible() -> i32 = "bl_visible"
+    fn browse(url: [u8]) = "bl_browse"
+}
+
+/// What only the window's thread may call.
+pub extern service WinWindow {
+    fn host(h: u64) = "bl_host"
+    fn size(mut w: f64, mut h: f64) = "bl_size"
+    fn setup(host: u64) -> i32 = "bl_setup"
+    fn awake() = "bl_awake"
+    fn next(mut value: f64) -> i32 = "bl_next"
+    fn path(mut out: [u8]) -> u64 = "bl_path"
+    fn now(name: [u8], by: [u8], album: [u8], length: f64, at: f64, state: i32) = "bl_now"
+    fn drag(twice: i32) = "bl_drag"
+    fn fullscreen() = "bl_fullscreen"
+    fn minimize() = "bl_minimize"
+    fn maximize() = "bl_maximize"
+    fn hide_pointer() = "bl_hide_pointer"
+    fn copy_text(s: [u8]) = "bl_copy"
+    fn paste(mut out: [u8]) -> u64 = "bl_paste"
+    fn still() -> i32 = "bl_still"
+    fn details(why: [u8]) = "bl_details"
+    fn reveal(s: [u8]) = "bl_reveal"
+    fn folder() = "bl_folder"
+    fn yt_fetch(url: [u8], dir: [u8], save: i32) = "bl_yt_fetch"
+    fn yt_prefetch(url: [u8]) = "bl_yt_prefetch"
+    fn yt_cancel() = "bl_yt_cancel"
+    fn yt_install() = "bl_yt_install"
+    fn thumb(mut out: [u8]) -> u64 = "bl_thumb"
+    fn prefetched(mut out: [u8]) -> u64 = "bl_prefetched"
+    fn ym_has_token() -> i32 = "bl_ym_has_token"
+    fn ym_set_token(tok: [u8]) -> i32 = "bl_ym_set_token"
+    fn ym_logout() = "bl_ym_logout"
+    fn ym_sync() = "bl_ym_sync"
+    fn ym_playlist(kind: [u8]) = "bl_ym_playlist"
+    fn ym_fetch(id: [u8]) = "bl_ym_fetch"
+    fn ym_wave(more: i32) = "bl_ym_wave"
+    fn fetch_lyrics(artist: [u8], title: [u8]) = "bl_fetch_lyrics"
+    fn ym_like(id: [u8], add: i32) = "bl_ym_like"
+    fn ym_result(what: i32, mut out: [u8]) -> u64 = "bl_ym_result"
+    fn resources(mut out: [u8]) -> u64 = "bl_resources"
+    fn memory() -> f64 = "bl_memory"
+    fn cpu() -> f64 = "bl_cpu"
+    fn leave() = "bl_leave"
+}
+
+/// A step of the volume: 3 dB.
+pub const LOUDER: f32 = 0.0545
+
+/// What a number from `next` means.
+pub fn said(what: i32, value: f64, s: State) -> Msg {
+    match what {
+        1 => .Toggle
+        2 => .Next
+        3 => .Previous
+        4 => if s.play.on { .Nothing } else { .Toggle }
+        5 => if s.play.on { .Toggle } else { .Nothing }
+        6 => if s.song_now() is .Some(n) && n.ms > 0 { .Seek((value * 1000.0 / n.ms.to_f64()).to_f32()) } else { .Nothing }
+        7 => .VolumeBy(LOUDER)
+        8 => .VolumeBy(-LOUDER)
+        9 => .Stage(!s.stage)
+        10 => .Mute
+        11 => .Go(.Equalizer)
+        12 => .Go(.Settings)
+        13 => .Palette
+        15 => .Go(.Search)
+        _ => .Nothing
+    }
+}

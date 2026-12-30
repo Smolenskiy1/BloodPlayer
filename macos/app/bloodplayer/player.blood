@@ -1,0 +1,410 @@
+/// Local audio player thread for macOS.
+/// Decodes MP3/FLAC/WAV/AAC/M4A/ALAC/AIFF via CoreAudio / ExtAudioFile (`sound.File`)
+/// and `.ogg` via pure-Blood `vorbis.Decoder`, runs the 10-band EQ (`sound.Eq`),
+/// feeds the visualizer ring buffer, and outputs through CoreAudio (`sound.Speaker`).
+namespace bloodplayer
+
+pub enum ToPlayer {
+    Order { o: Order, nth: u64 }
+    Prime { uri: str, ms: u64 }
+    Warm(str)
+    Quit
+}
+
+@derive(Copy, Eq, Show, bind.Pack) pub enum Refused { No, Account, Now }
+
+pub enum Errand { Open(str) }
+
+@derive(Copy)
+pub struct Now {
+    pub ticket: u64 = 0
+    pub ms: u64 = 0
+    pub playing: bool = false
+    pub heard: u64 = 0
+    pub turn: u64 = 0
+    pub speaker_ms: u64 = 0
+    pub nth: u64 = 0
+    pub at_ns: u64 = 0
+    pub solo: bool = false
+}
+
+pub fn Now.since(n: Now, t: u64) -> u64 {
+    if n.playing && t > n.at_ns { std.num.min(t - n.at_ns, 150_000_000) } else { 0 }
+}
+
+pub struct Ring { priv data: Vec<f32>, pub end: u64 = 0, pub turn: u64 = 0 }
+pub fn Ring.new() -> Ring { Ring { data: Vec.filled(RING * 2, 0.0) } }
+const RING: u64 = 22_050
+
+fn Ring.add(mut r: Ring, xs: [f32]) {
+    let at = r.end % RING * 2
+    for x in xs {
+        r.data[at] = x
+        at += 1
+        if at == RING * 2 { at = 0 }
+    }
+    r.end += xs.len() / 2
+}
+
+pub fn Ring.part(r: Ring, from: u64, to: u64, mut out: Vec<f32>) -> u64 {
+    out.clear()
+    let lo = if r.end > RING { r.end - RING } else { 0 }
+    let a = std.num.max(from, lo)
+    let b = std.num.min(to, r.end)
+    if b <= a { return a }
+    let n = b - a
+    out.reserve(n * 2)
+    let at = a % RING * 2
+    for _ in 0..n * 2 {
+        out.push(r.data[at])
+        at += 1
+        if at == RING * 2 { at = 0 }
+    }
+    a
+}
+
+priv const RATE: u64 = 44_100
+priv const CHUNK: u64 = 2048
+
+priv linear struct Source {
+    file: Vec<sound.File>
+    ogg: Vec<vorbis.Decoder>
+    ogg_buf: Vec<u8>
+    ogg_pos: u64
+    ogg_left: Vec<f32>
+    ogg_off: u64
+    total_frames: u64
+    is_ogg: bool
+}
+
+priv fn Source.open(path: str) -> Source needs { sound.Mac, std.sys.Fs } fails { sound.Error } {
+    let lower = path.lower()
+    if lower.ends_with(".ogg") {
+        let bytes = try { std.sys.Fs.read(path)? } catch { _ => fail sound.Error.Missing }
+        let dec = vorbis.Decoder.new()
+        let len = (bytes.len().to_f64() / 16000.0 * RATE.to_f64()).to_u64()
+        Source { file: [], ogg: [move dec], ogg_buf: bytes, ogg_pos: 0, ogg_left: [], ogg_off: 0, total_frames: len, is_ogg: true }
+    } else {
+        let f = sound.File.open(path)?
+        let len = f.length()
+        Source { file: [move f], ogg: [], ogg_buf: [], ogg_pos: 0, ogg_left: [], ogg_off: 0, total_frames: len, is_ogg: false }
+    }
+}
+
+priv fn Source.read(mut s: Source, mut out: [f32]) -> u64 needs { sound.Mac } fails { sound.Error } {
+    if !s.is_ogg {
+        if s.file.is_empty() { return 0 }
+        return s.file[0].read(mut out)?
+    }
+    if s.ogg.is_empty() { return 0 }
+    let want = out.len()
+    let filled: u64 = 0
+    while filled < want {
+        if s.ogg_off < s.ogg_left.len() {
+            let take = std.num.min(want - filled, s.ogg_left.len() - s.ogg_off)
+            for i in 0..take { out[filled + i] = s.ogg_left[s.ogg_off + i] }
+            s.ogg_off += take
+            filled += take
+            continue
+        }
+        if s.ogg_pos >= s.ogg_buf.len() {
+            s.ogg[0].finish()
+        } else {
+            let step = std.num.min(8192u64, s.ogg_buf.len() - s.ogg_pos)
+            let piece = s.ogg_buf[s.ogg_pos..s.ogg_pos + step]
+            s.ogg_pos += step
+            s.ogg[0].feed(piece)
+        }
+        let decoded: Vec<f32> = []
+        let st = (try { s.ogg[0].next(mut decoded)? }).ok() ?? break
+        match st {
+            .Frames(_) => {
+                if !decoded.is_empty() {
+                    s.ogg_left = decoded
+                    s.ogg_off = 0
+                }
+            }
+            .Started | .NeedMore => {
+                if s.ogg_pos >= s.ogg_buf.len() { break }
+            }
+            .End => break
+        }
+    }
+    filled / 2
+}
+
+priv fn Source.seek(mut s: Source, frame: u64) needs { sound.Mac } fails { sound.Error } {
+    if !s.is_ogg {
+        if !s.file.is_empty() { s.file[0].seek(frame)? }
+        return
+    }
+    // Simple Ogg reset + fast-forward decode for seek
+    s.ogg = [vorbis.Decoder.new()]
+    s.ogg_pos = 0
+    s.ogg_left = []
+    s.ogg_off = 0
+    let skip_left = frame
+    let tmp: [f32; 2048] = [0.0; 2048]
+    while skip_left > 0 {
+        let n = (try s.read(mut tmp)).ok() ?? 0
+        if n == 0 { break }
+        skip_left = if n >= skip_left { 0 } else { skip_left - n }
+    }
+}
+
+priv fn Source.close(move s: Source) needs { sound.Mac } {
+    let Source { file, ogg: _, ogg_buf: _, ogg_pos: _, ogg_left: _, ogg_off: _, total_frames: _, is_ogg: _ } = s
+    for f in move file { f.close() }
+}
+
+priv linear struct Reel {
+    ticket: u64
+    uri: str
+    src: Source
+    from_frame: u64
+    written: u64
+    eof: bool
+}
+
+priv fn close_reels(mut reels: Vec<Reel>) needs { sound.Mac } {
+    let old = std.mem.replace(mut reels, [])
+    for r in move old {
+        let Reel { ticket: _, uri: _, src, from_frame: _, written: _, eof: _ } = r
+        src.close()
+    }
+}
+
+priv fn drop_reels(move reels: Vec<Reel>) needs { sound.Mac } {
+    for r in move reels {
+        let Reel { ticket: _, uri: _, src, from_frame: _, written: _, eof: _ } = r
+        src.close()
+    }
+}
+
+pub fn play_on(
+    silent: bool,
+    inbox: std.sync.Channel<ToPlayer>,
+    _errands: std.sync.Channel<ToLibrary>,
+    told: std.sync.Channel<Told>,
+    now: std.sync.Mutex<Now>,
+    ring: std.sync.Mutex<Ring>,
+    wake: () -> (),
+) needs { sound.Mac, std.sys.Clock, std.sys.Fs } {
+    let spk = if silent {
+        (try sound.Speaker.silent(sound.ROOM)).ok()
+    } else {
+        (try sound.Speaker.open(sound.ROOM)).ok()
+    }
+    let eq = sound.Eq.new()
+    let eq_on = true
+    let reels: Vec<Reel> = []
+    let next_reels: Vec<Reel> = []
+    let block: Vec<f32> = Vec.filled(CHUNK * 2, 0.0)
+    let pending: Vec<f32> = []
+    let pend_off: u64 = 0
+    let playing = false
+    let turn: u64 = 0
+    let last_nth: u64 = 0
+    let cur_ticket: u64 = 0
+    let cur_from_ms: u64 = 0
+    let primed_uri: str = ""
+    let primed_ms: u64 = 0
+    let _ = primed_uri
+    let _ = primed_ms
+    let finished_sent = false
+    let volume: f64 = 0.7
+
+    if spk is .Some(s) { s.volume(volume) }
+
+    loop {
+        let wait_ns: u64 = if playing { 8_000_000 } else { 40_000_000 }
+        let msg = std.Result.ok(inbox.recv_timeout(wait_ns))
+        while msg is .Some(m) {
+            match move m {
+                .Quit => {
+                    drop_reels(move reels)
+                    drop_reels(move next_reels)
+                    if move spk is .Some(s) { s.close() }
+                    return
+                }
+                .Warm(_) => {}
+                .Prime { uri, ms } => {
+                    primed_uri = uri
+                    primed_ms = ms
+                }
+                .Order { o, nth } => {
+                    last_nth = nth
+                    match move o {
+                        .Pause => {
+                            playing = false
+                            if spk is .Some(s) { s.pause() }
+                        }
+                        .Resume => {
+                            if !reels.is_empty() {
+                                playing = true
+                                if spk is .Some(s) { s.resume() }
+                            }
+                        }
+                        .Volume(v) => {
+                            volume = std.f64.clamp(v.to_f64(), 0.0, 1.0)
+                            if spk is .Some(s) { s.volume(volume) }
+                        }
+                        .Eq(curve) => {
+                            eq.set_curve(curve)
+                        }
+                        .Stop => {
+                            playing = false
+                            close_reels(mut reels)
+                            close_reels(mut next_reels)
+                            pending.clear()
+                            pend_off = 0
+                            if spk is .Some(s) { s.pause(); s.flush() }
+                            turn += 1
+                            ring.with { mut r => r.end = 0; r.turn = turn }
+                        }
+                        .NoNext => {
+                            close_reels(mut next_reels)
+                        }
+                        .Ready { ticket, uri } => {
+                            close_reels(mut next_reels)
+                            if uri.starts_with("file:") {
+                                let path = uri.replace("file:", "")
+                                if (try Source.open(path)).ok() is .Some(src) {
+                                    next_reels.push(Reel { ticket, uri, src, from_frame: 0, written: 0, eof: false })
+                                }
+                            }
+                        }
+                        .Seek(ms) => {
+                            if !reels.is_empty() {
+                                let frame = (ms / 1000) * RATE + (ms % 1000) * RATE / 1000
+                                let _ = try { reels[0].src.seek(frame)? }
+                                reels[0].from_frame = frame
+                                reels[0].written = 0
+                                reels[0].eof = false
+                                pending.clear()
+                                pend_off = 0
+                                cur_from_ms = ms
+                                finished_sent = false
+                                if spk is .Some(s) { s.flush() }
+                                turn += 1
+                                ring.with { mut r => r.end = 0; r.turn = turn }
+                            }
+                        }
+                        .Play { ticket, uri, from_ms, paused } => {
+                            close_reels(mut reels)
+                            close_reels(mut next_reels)
+                            pending.clear()
+                            pend_off = 0
+                            finished_sent = false
+                            cur_ticket = ticket
+                            cur_from_ms = from_ms
+                            if spk is .Some(s) { s.flush() }
+                            turn += 1
+                            ring.with { mut r => r.end = 0; r.turn = turn }
+
+                            let is_local = uri.starts_with("file:")
+                            let is_http = uri.starts_with("http://") || uri.starts_with("https://")
+                            if !is_local && !is_http {
+                                let _ = told.try_send(.Failed { ticket, why: "Поддерживаются локальные файлы и прямые аудиопотоки.", passing: false, refused: .No })
+                                wake()
+                                playing = false
+                            } else {
+                                let path = if is_local { uri.replace("file:", "") } else { uri.clone() }
+                                match try { Source.open(path)? } {
+                                    .Ok(src) => {
+                                        let from_frame = (from_ms / 1000) * RATE + (from_ms % 1000) * RATE / 1000
+                                        if from_frame > 0 { let _ = try { src.seek(from_frame)? } }
+                                        reels.push(Reel { ticket, uri, src, from_frame, written: 0, eof: false })
+                                        playing = !paused
+                                        if spk is .Some(s) {
+                                            if playing { s.resume() } else { s.pause() }
+                                        }
+                                        let _ = told.try_send(.Started { ticket, ms: from_ms })
+                                        wake()
+                                    }
+                                    .Err(e) => {
+                                        playing = false
+                                        let _ = told.try_send(.Failed { ticket, why: e.message(), passing: false, refused: .No })
+                                        wake()
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            msg = std.Result.ok(inbox.try_recv())
+        }
+
+        // Fill speaker buffer from active reel
+        if playing && !reels.is_empty() && spk is .Some(s) {
+            if s.state().unplugged {
+                playing = false
+                let _ = told.try_send(.Unplugged)
+                wake()
+            } else {
+                loop {
+                    if pend_off < pending.len() {
+                        let slice = pending[pend_off..pending.len()]
+                        let took = s.write(slice)
+                        if took == 0 { break }
+                        let took_samples = took * 2
+                        ring.with { mut r => r.add(slice[0..took_samples]) }
+                        pend_off += took_samples
+                        reels[0].written += took
+                        if pend_off >= pending.len() {
+                            pending.clear()
+                            pend_off = 0
+                        }
+                        continue
+                    }
+                    if reels[0].eof {
+                        if !next_reels.is_empty() {
+                            // Gapless transition!
+                            let promoted = std.mem.replace(mut next_reels, [])
+                            close_reels(mut reels)
+                            for p in move promoted { reels.push(move p) }
+                            cur_ticket = reels[0].ticket
+                            cur_from_ms = 0
+                            finished_sent = false
+                            let _ = told.try_send(.Followed(cur_ticket))
+                            wake()
+                            continue
+                        }
+                        s.finish()
+                        if s.state().queued == 0 && !finished_sent {
+                            finished_sent = true
+                            playing = false
+                            let _ = told.try_send(.Ended(cur_ticket))
+                            wake()
+                        }
+                        break
+                    }
+                    let got = (try reels[0].src.read(mut block)).ok() ?? 0
+                    if got == 0 {
+                        reels[0].eof = true
+                        continue
+                    }
+                    let n_samples = got * 2
+                    pending.clear()
+                    for i in 0..n_samples { pending.push(block[i]) }
+                    if eq_on { eq.process(mut pending) }
+                    pend_off = 0
+                }
+            }
+        }
+
+        // Publish Now state
+        let t_ns = std.sys.Clock.now()
+        let (heard, spk_ms) = if spk is .Some(s) {
+            let st = s.state()
+            (st.heard, st.latency_ns / 1_000_000)
+        } else { (0u64, 0u64) }
+        let ms = if !reels.is_empty() {
+            cur_from_ms + (heard / RATE) * 1000 + (heard % RATE) * 1000 / RATE
+        } else { 0u64 }
+        now.with { mut n =>
+            n = Now { ticket: cur_ticket, ms, playing, heard, turn, speaker_ms: spk_ms, nth: last_nth, at_ns: t_ns, solo: false }
+        }
+    }
+}

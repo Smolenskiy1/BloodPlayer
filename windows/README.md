@@ -1,6 +1,6 @@
 # bloodPlayer
 
-A local music player for Windows 11, based on [Bloodify](https://github.com/awesamarth/bloodify). It plays music folders on your PC and turns into a full-window D3D11 visualizer.
+A local music player for Windows 11, based on [bloodPlayer](https://github.com/awesamarth/bloodify). It plays music folders on your PC and turns into a full-window D3D11 visualizer.
 
 It is written in [Blood](https://blood-lang.org), including the Ogg Vorbis decoder, with thin C layers for Windows 11 APIs (WASAPI, Media Foundation, Direct3D 11 HLSL shaders, DWM, global media keys, and folder picker).
 
@@ -51,7 +51,7 @@ It is written in [Blood](https://blood-lang.org), including the Ogg Vorbis decod
 
 Outputs `out\bloodPlayer.exe` and copies fonts into `out\fonts\`.
 
-[app/bloodify](app/bloodify/README.md) describes how the app is put together. Packages: [vorbis](vorbis/README.md) (decoder), [sound](sound/README.md) (WASAPI speaker, equalizer, Media Foundation files), and [visuals](visuals/README.md) (audio analysis & shaders).
+[app/bloodplayer](app/bloodplayer/README.md) describes how the app is put together. Packages: [vorbis](vorbis/README.md) (decoder), [sound](sound/README.md) (WASAPI speaker, equalizer, Media Foundation files), and [visuals](visuals/README.md) (audio analysis & shaders).
 
 ## Licence
 

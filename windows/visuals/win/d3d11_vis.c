@@ -1,4 +1,4 @@
-// Direct3D 11 + HLSL audio-reactive visualizer engine for Bloodify on Windows 11.
+// Direct3D 11 + HLSL audio-reactive visualizer engine for bloodPlayer on Windows 11.
 // Supports all 5 built-in looks (melt, light-show, blocks, tunnel, minimal) plus fallback,
 // with ping-pong feedback target (last(uv)), audio FFT/waveform/history texture, and
 // smooth RGBA8 readback into Blood's D3D12 ui.Window external pixel slot.
@@ -20,7 +20,7 @@
 
 typedef struct VwUniforms {
     float res_x, res_y, time, past_part;
-    // 30 audio signals in Bloodify order, padded to 32 floats
+    // 30 audio signals in bloodPlayer order, padded to 32 floats
     float sig[32];
     // 4 RGB colors extracted from cover / params
     float col0[4];

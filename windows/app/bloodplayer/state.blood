@@ -1,0 +1,594 @@
+/// Everything the window shows, and what can happen in it. `on.blood` changes it, `draw/` draws it. It touches nothing
+/// outside: what it wants of the world it leaves in `asks` (the library's thread), `orders` (the player) and `wishes` (Windows).
+namespace bloodplayer
+
+@derive(Eq)
+pub enum Place {
+    Home, Search, List(str), Settings, Equalizer
+    /// All of one shelf of a list's page: an artist's albums, say.
+    Shelf { of: str, name: str }
+}
+
+pub fn Place.key(p: Place) -> str {
+    match p { .Home => "home", .Search => "search", .Settings => "settings", .Equalizer => "equalizer", .List(u) => u.clone(), .Shelf { of, name } => "shelf|$of|$name" }
+}
+
+@derive(Copy, Eq)
+pub enum Right { None, Queue, Lyrics, Now }
+
+/// What a press or a right click fell on.
+@derive(Eq)
+pub enum Spot {
+    Nothing
+    /// Row of the songs on the page.
+    Row(u64)
+    Side(u64)
+    /// An entry in line, by its key.
+    Line(u64)
+    Card(str)
+    Now
+}
+
+pub enum Msg {
+    Nothing
+    /// Once a second while a song is loading.
+    Waited
+    /// The app came to the front again.
+    CameBack
+    Go(Place)
+    Back
+    Ahead
+    Scroll(f32)
+    ScrollToRatio(f32)
+    SideScroll(f32)
+    ChipsScroll { delta: f32, max: f32 }
+    ShelfScroll { key: str, delta: f32, max: f32 }
+    RightScroll(f32)
+    RollEnd(u64)
+    Press { on: Spot, x: f32, y: f32, clicks: u32, mods: ui.Mods }
+    DragTo { x: f32, y: f32 }
+    LetGo { x: f32, y: f32 }
+    DragOff
+    /// What is dragged is held at the edge of a list, which rolls on.
+    DragRoll
+    RightClick { on: Spot, x: f32, y: f32 }
+    Open(Spot)
+    /// Plays a list from its start (or anywhere, when mixed).
+    PlayList { uri: str, mixed: bool }
+    Toggle
+    Next
+    Previous
+    Seek(f32)
+    SeekBy(i64)
+    Volume(f32)
+    /// Louder or quieter by so much of the slider.
+    VolumeBy(f32)
+    /// Everything larger, smaller, or as it was; or as large as this.
+    Zoom(i64)
+    ZoomTo(f32)
+    /// The slider for it is pulled: it takes effect when it is let go, as everything moves then, the slider too.
+    ZoomHold(f32)
+    /// The library's chips, order, form, search; its menu; whether only covers show; a folder opens or closes.
+    SideKind(Kind)
+    SideWhose(Whose)
+    SideBy(By)
+    SideShape(Shape)
+    SideFind(bool)
+    SideText(str)
+    SideMenu
+    SideSmall
+    /// An edge between the parts of the window: 1 the sidebar's, 2 the right panel's; 0 none.
+    EdgeOver(u8)
+    EdgeGrab(u8)
+    EdgeTo(f32)
+    /// The pointer came to, or left, something with a name to tell; the moment to tell it.
+    TipOver { label: str, x: f32, top: f32, bottom: f32 }
+    TipOut(str)
+    TipNow(u64)
+    TipCold(u64)
+    Mute
+    Shuffle
+    Repeat
+    Like(u32)
+    LikeNow
+    Show(Right)
+    Stage(bool)
+    StageWords
+    StageSettings
+    Look(u64)
+    NextLook(bool)
+    Slide { name: str, to: f32 }
+    LookReset
+    Moved
+    Quiet
+    WordsAt(u64)
+    /// The lyrics are scrolled, from where they stood when they followed the song, and left alone for a while; back to the
+    /// line that is sung.
+    WordsScroll { by: f32, from: f32, last: f32 }
+    WordsFollow(u64)
+    WordsBack
+    Equalizer
+    EqOn
+    EqBand { band: u64, db: f32 }
+    EqPreset(u64)
+    Palette
+    /// All of an artist's popular songs, or the first five.
+    Popular
+    /// Every key, or away with them.
+    AllKeys
+    CreditsRoll(f32)
+    PaletteText(str)
+    PaletteMove(bool)
+    PalettePick(u64)
+    Query(str)
+    Filter(str)
+    FilterOpen
+    /// A press on a column's title.
+    SortBy(Col)
+    Select(bool, bool)
+    SelectAll
+    /// Chooses these rows of the page.
+    Pick(Vec<u64>)
+    Enter
+    Delete
+    Undo
+    Redo
+    Close
+    Act(Act)
+    /// Opens what a menu's line has more of.
+    SubOpen(bool)
+    /// The panel that puts songs into playlists, at a place of the window; for the song that plays; its search; a tick.
+    Adder { songs: Vec<u32>, x: f32, y: f32 }
+    AdderNow
+    AdderText(str)
+    AdderTick(str)
+    DialogText(str)
+    DialogAbout(str)
+    DialogPaste
+    DialogOk
+    NewList
+    NewListOf(Vec<u32>)
+    YouTubeOpen
+    YouTubeToggle
+    YtDlpInstall
+    YmToggle
+    YmLogin
+    YmLogout
+    YmSync
+    ToggleLocalTree
+    WaveMode(u64)
+    AddSongs { list: str, songs: Vec<u32> }
+    PlaySong(u32)
+    SearchFor(str)
+    /// Shows all songs that were found, or the first ones again.
+    FoundWhole
+    Hush(u64)
+    Line(u64)
+    SignIn
+    SignOut
+    Guest
+    AddFolder
+    /// The folder with the person's own visuals, in Explorer.
+    OwnVisuals
+    /// Takes the kept songs off the disk.
+    ClearSongs
+    DropFolder(u64)
+    Retry
+    Quit
+    Resized { w: f32, h: f32, focused: bool, scale: f32 }
+    Fullscreen
+    Minimize
+    Maximize
+    Drag(bool)
+    Tick
+}
+
+/// What a menu does with the things it was opened on.
+@derive(Copy, Eq)
+pub enum Act { Play, PlayNext, InLine, Like, AddTo, Pin, OpenFolder, ArtistNo(u64), Remove, Album, Artist, Radio, CopyLink, Rename, DeleteList, Follow, PlayMixed, Unline, Reveal, Credits }
+
+pub struct Choice { pub label: str, pub symbol: str = "", pub act: Act, pub keys: str = "", pub line: bool = false, pub grave: bool = false, pub more: bool = false }
+
+pub struct Menu {
+    pub x: f32
+    pub y: f32
+    pub on: Spot
+    /// The songs it is about, or none when it is about a list.
+    pub songs: Vec<u32> = []
+    pub marks: Vec<str> = []
+    pub uri: str = ""
+    pub items: Vec<Choice> = []
+    /// What stands beside the line that has more to choose, while it is open.
+    pub subs: Vec<Choice> = []
+    pub open: bool = false
+}
+
+/// The panel that puts songs into playlists and takes them out.
+pub struct Adder {
+    pub songs: Vec<u32>
+    /// Where it was opened.
+    pub x: f32
+    pub y: f32
+    pub text: str = ""
+    pub ticket: u64 = 0
+    /// Which of the songs a playlist has, by their places in `songs`; none for one that wasn't looked at yet.
+    pub has: Map<str, Vec<u64>> = Map.new()
+    /// The playlists that had them all when it opened: they stay on top while ticks come and go.
+    pub had: Set<str> = Set.new()
+    /// When something was last added to each.
+    pub changed: Map<str, i64> = Map.new()
+    pub done: bool = false
+}
+
+pub enum Dialog {
+    /// A new playlist, which gets `songs`.
+    Make { name: str, songs: Vec<u32> }
+    Words { list: str, name: str, about: str }
+    Delete { list: str, name: str }
+    YouTube { url: str, save: bool }
+    YtDlpMissing { url: str, save: bool }
+    YmToken { text: str }
+    /// Every key.
+    Keys
+    /// Who made a song; what is known of it is in `credits`.
+    Credits
+}
+
+/// The credits of the song `uri`; no lines and no `trouble` while they are on their way.
+pub struct CreditsView { pub uri: str = "", pub song: str = "", pub lines: Vec<CreditLine> = [], pub trouble: str = "", pub off: f32 = 0.0 }
+
+pub struct Palette {
+    pub text: str = ""
+    pub at: u64 = 0
+    /// Choosing a playlist for these songs, not a command.
+    pub adding: Vec<u32> = []
+    pub found: Vec<Hit> = []
+}
+
+/// One line of the palette.
+pub struct Hit { pub label: str, pub note: str = "", pub symbol: str = "", pub cover: str = "", pub keys: str = "", pub msg: Msg }
+
+pub struct Drag {
+    pub songs: Vec<u32> = []
+    /// Their rows in the list or their keys in line, when they come from there.
+    pub from: str = ""
+    pub marks: Vec<str> = []
+    pub keys: Vec<u64> = []
+    /// A list from the sidebar or a card.
+    pub list: str = ""
+    pub label: str = ""
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    /// It has moved far enough to be one.
+    pub live: bool = false
+    /// What was pressed, for when it was a click after all.
+    pub on: Spot = .Nothing
+    pub clicks: u32 = 1
+    pub x0: f32 = 0.0
+    pub y0: f32 = 0.0
+}
+
+/// Where dragged things would land.
+@derive(Eq)
+pub enum Target { Nowhere, List(str), Shelf { put: Put, row: u64 }, Before { list: str, mark: str, row: u64 }, Line(u64), LineEnd }
+
+/// How a message is said: just so, with a way to take the thing back, or as trouble.
+@derive(Copy, Eq)
+pub enum Tone { Plain, Undo, Grave }
+
+/// The name of a button under the pointer. It shows after a moment, and at once when another one showed just before.
+pub struct Tip { pub label: str = "", pub x: f32 = 0.0, pub top: f32 = 0.0, pub bottom: f32 = 0.0, pub ticket: u64 = 0, pub shown: bool = false, pub warm: bool = false }
+
+pub struct Toast { pub id: u64, pub text: str, pub undo: bool = false, pub grave: bool = false }
+
+pub struct Found {
+    pub text: str = ""
+    pub songs: Vec<u32> = []
+    pub shelves: Vec<Shelf> = []
+    pub busy: bool = false
+    pub trouble: str = ""
+    /// Every song of the answer, not only the first ones.
+    pub whole: bool = false
+}
+
+@derive(bind.Pack)
+pub struct Verse { pub ms: u64, pub words: str }
+
+@derive(bind.Pack)
+pub enum Words { None, Loading, Missing, Plain(Vec<str>), Timed(Vec<Verse>) }
+
+pub enum Who {
+    /// Not known yet: the app has just started.
+    Asking
+    Out
+    /// Without Spotify: the files on this PC only.
+    Guest
+    /// The browser is open.
+    Waiting
+    In { name: str }
+}
+
+pub struct Play {
+    /// The song in the player, which may still be on its way.
+    pub song: Option<u32> = .None
+    pub on: bool = false
+    pub loading: bool = false
+    pub at_ms: u64 = 0
+    /// Set while the person drags the line.
+    pub held: Option<f32> = .None
+    pub trouble: str = ""
+    /// So many seconds it has been loading.
+    pub waited: u64 = 0
+}
+
+/// A visual to choose. `sliders` are as its file has them.
+pub struct Looks {
+    pub all: Vec<LookInfo> = []
+    pub at: u64 = 0
+    /// Of each visual, the sliders that were moved.
+    pub set: Map<str, f32> = Map.new()
+    pub trouble: str = ""
+    /// Goes up when anything of this changes.
+    pub rev: u64 = 1
+}
+
+@derive(bind.Pack)
+pub struct LookInfo { pub id: str, pub name: str, pub about: str = "", pub own: bool = false, pub sliders: Vec<Slider> = [], pub trouble: str = "" }
+/// One control of a visual. With `options` it steps through those, and its number is the place among them.
+@derive(bind.Pack)
+pub struct Slider { pub name: str, pub label: str, pub min: f32, pub max: f32, pub step: f32, pub usual: f32, pub options: Vec<str> = [] }
+/// The control that every visual with colours has: they come from the cover.
+pub const FROM_COVER: str = "~cover"
+
+pub struct State {
+    pub lib: Library = Library {}
+    pub queue: Queue = Queue {}
+    pub who: Who = .In { name: "Local" }
+    /// The person chose to go without Spotify; it holds from one time to the next.
+    pub guest: bool = false
+    /// Why the last sign-in failed, for the page that asks for one.
+    pub no_entry: str = ""
+    pub offline: bool = false
+    pub place: Place = .Home
+    /// How many songs of the artist whose page is open are liked.
+    pub liked_here: u64 = 0
+    pub credits: CreditsView = CreditsView {}
+    /// Whether all of an artist's popular songs show, or the first five.
+    pub popular_all: bool = false
+    pub back: Vec<Place> = []
+    /// The lists that were opened, the last one last, each once.
+    pub seen: Vec<str> = []
+    pub ahead: Vec<Place> = []
+    pub scroll: Map<str, f32> = Map.new()
+    pub side_scroll: f32 = 0.0
+    pub chips_scroll: f32 = 0.0
+    pub shelf_scroll: Map<str, f32> = Map.new()
+    pub shelf_rev: u64 = 0
+    pub browse: Browse = Browse {}
+    /// What of the library shows, and of which state of it that is true.
+    pub shelf: Vec<Shown> = []
+    pub shelf_of: u64 = 0
+    pub browse_rev: u64 = 1
+    pub side_find: bool = false
+    pub side_menu: bool = false
+    pub side_small: bool = false
+    pub side_wide: f32 = 320.0
+    pub right_wide: f32 = 372.0
+    /// The edge under the pointer, and the one that is dragged.
+    pub edge: u8 = 0
+    pub grabbed: u8 = 0
+    /// A list rolls under what is dragged.
+    pub edging: bool = false
+    pub right_scroll: f32 = 0.0
+    /// Where the lyrics stand while the person looks through them; none while they follow the song.
+    pub words_off: Option<f32> = .None
+    pub words_turn: u64 = 0
+    pub right: Right = .Now
+    /// Whether the song's panel comes back when the queue or the lyrics go.
+    pub panel: bool = true
+    pub home: Vec<Shelf> = []
+    pub recent: Vec<Card> = []
+    pub query: str = ""
+    /// The keyboard is in the search field, and nothing is written there yet: what was searched before shows.
+    pub asking: bool = false
+    pub found: Found = Found {}
+    /// Searches from which something was opened, the last first.
+    pub searches: Vec<str> = []
+    /// A list that could not be read, and why.
+    pub no_list: str = ""
+    pub no_list_why: str = ""
+    pub filter: str = ""
+    pub filtering: bool = false
+    /// The rows that the filter leaves.
+    pub matches: Vec<u64> = []
+    /// How each list is sorted, where it isn't in its own order.
+    pub sorts: Map<str, Sorted> = Map.new()
+    /// The rows of the open list in that order; none while it shows its own.
+    pub order: Vec<u32> = []
+    pub sel: Set<str> = Set.new()
+    /// The row the keyboard stands on.
+    pub cursor: Option<u64> = .None
+    pub play: Play = Play {}
+    /// The slider's place; `loudness` tells what it does.
+    pub volume: f32 = 0.85
+    /// How much larger than usual everything is.
+    pub zoom: f32 = 1.0
+    pub zoom_held: Option<f32> = .None
+    /// Drawn on a page inside another program, which keeps most keys with ⌘ for itself.
+    pub in_panel: bool = false
+    pub tip: Tip = Tip {}
+    pub muted: bool = false
+    pub eq: sound.Curve = sound.Curve { preamp: 0.0, bands: [0.0; 10] }
+    pub eq_on: bool = true
+    pub preset: u64 = 0
+    pub eq_open: bool = false
+    pub words: Words = .None
+    pub words_of: Option<u32> = .None
+    pub stage: bool = false
+    pub stage_words: bool = false
+    pub stage_settings: bool = false
+    /// Whether the controls over the visual show: for a while after the pointer moves.
+    pub awake: bool = true
+    pub stirred: bool = false
+    pub sleeping: bool = false
+    pub looks: Looks = Looks {}
+    /// The visual of the last time, until the list of them is here.
+    pub look_wanted: str = "melt"
+    pub menu: Option<Menu> = .None
+    pub dialog: Option<Dialog> = .None
+    pub palette: Option<Palette> = .None
+    pub adder: Option<Adder> = .None
+    pub drag: Option<Drag> = .None
+    pub toasts: Vec<Toast> = []
+    /// Of the account that gets song keys, and of the one that was told it gets none: a number made of its name.
+    pub keys_for: u64 = 0
+    pub told_for: u64 = 0
+    /// What is known of the page's list before it is read: its name and picture, from where it was opened.
+    pub early: Option<List> = .None
+    pub undos: Vec<Done> = []
+    pub redos: Vec<Done> = []
+    pub folders: Vec<str> = []
+    /// Optional Yandex Music integration module (off by default).
+    pub ym_enabled: bool = false
+    pub ym_user: str = ""
+    /// Remembered state for API playlists so deleted/unpinned items don't reset on sync.
+    pub ym_hidden: Vec<str> = []
+    pub ym_unpinned: Vec<str> = []
+    /// Active source mode for the "Волна" playlist: 0 = link parser (yt-dlp), 1 = Yandex Music My Wave.
+    pub wave_mode: u64 = 0
+    pub ticket: u64 = 1
+    /// The playing whose song is in the player, and the one that is loaded to follow it.
+    pub playing: u64 = 0
+    pub ready: Option<(u64, u64)> = .None
+    /// A list to play as soon as it is here, and whether mixed.
+    pub when_here: Option<(str, bool)> = .None
+    pub w: f32 = 1280.0
+    pub h: f32 = 820.0
+    pub focused: bool = true
+    /// The moment, for "3 days ago" and the greeting.
+    pub today_ms: i64 = 0
+    pub hour: u64 = 20
+    /// Pixels to a point.
+    pub scale: f32 = 2.0
+    pub asks: Vec<Ask> = []
+    pub orders: Vec<Order> = []
+    pub wishes: Vec<Wish> = []
+    /// A song that was pressed and may be played next moment.
+    pub warm: str = ""
+    /// How long the last song took from the click to the first sound, in ms.
+    pub took_ms: u64 = 0
+    /// How this start went, in ms: signed in, the last song ready, both since the start; then for the first song that was
+    /// played, from Play to its samples, and from there until the output sounded.
+    pub went: [u64; 4] = [0, 0, 0, 0]
+    /// Bytes of songs on the disk, once they were asked for.
+    pub kept: Option<u64> = .None
+    /// Goes up with everything that happens and may be worth writing down.
+    pub stirs: u64 = 0
+    /// While the wheel turns, and a moment longer. `roll` counts the times, `rolled` the turns.
+    pub rolling: bool = false
+    pub roll: u64 = 0
+    pub rolled: u64 = 0
+    pub side_asked_ms: i64 = 0
+    /// Songs in a row that would not play.
+    pub refused: u64 = 0
+}
+
+/// A change that can be taken back: what does so here, and its ticket for the library's thread.
+/// With `joined` it is one step with the change that was made just before it.
+pub struct Done { pub ticket: u64, pub label: str, pub back: Edit, pub joined: bool = false }
+
+/// Questions and changes for the library's thread.
+@derive(bind.Pack)
+pub enum Ask {
+    SignIn
+    SignOut
+    Library
+    /// The sidebar only: nobody tells when something was pinned on another device.
+    Side
+    /// Pictures for these playlists, which have none of their own.
+    Dress(Vec<str>)
+    Home
+    List(str)
+    /// More of an artist's shelf than their page asks for.
+    Shelf { of: str, name: str }
+    Find { text: str }
+    Words(str)
+    Credits(str)
+    Change { ticket: u64, edit: Edit, songs: Vec<str> }
+    TakeBack { ticket: u64, of: u64 }
+    Folders(Vec<str>)
+    Radio(str)
+    /// Whether Spotify gives this account song keys, when there is nothing else to do.
+    TryKeys
+    /// How much the kept songs take, after clearing them or not.
+    Kept { clear: bool }
+    /// In which of the person's playlists these songs are.
+    Where { ticket: u64, songs: Vec<str> }
+}
+
+/// What the library's thread answers.
+@derive(bind.Pack)
+pub enum News {
+    SignedIn { name: str }
+    SignedOut
+    SignInFailed(str)
+    Offline(bool)
+    Songs(Vec<Song>)
+    /// The library: only its playlists and folders at first, `whole` with everything and its days and pins.
+    Side { side: Vec<Side>, whole: bool }
+    /// A list as it is now; its rows name songs by their place in `songs`.
+    List { list: List, songs: Vec<Song> }
+    More { uri: str, rows: Vec<Row>, songs: Vec<Song> }
+    ListFailed { uri: str, why: str }
+    Shelf { of: str, shelf: Shelf }
+    Home { recent: Vec<Card>, shelves: Vec<Shelf> }
+    Found { text: str, songs: Vec<Song>, shelves: Vec<Shelf>, trouble: str }
+    Words { uri: str, words: Words }
+    Credits { uri: str, lines: Vec<CreditLine>, trouble: str }
+    /// The change is made. `marks` are ours and Spotify's for each new row; `made` is ours and Spotify's address of a new list.
+    Made { ticket: u64, marks: Vec<(str, str)>, made: Option<(str, str)> }
+    Failed { ticket: u64, why: str }
+    /// Pictures for playlists that have none of their own, and of which state of them they are made.
+    Dressed(Vec<(str, str, str)>)
+    /// Bytes of songs on the disk.
+    Kept(u64)
+    /// Playlists that were looked at: which of the songs each has, and when something was last added to it.
+    Where { ticket: u64, lists: Vec<(str, Vec<u64>, i64)>, done: bool }
+    Looks(Vec<LookInfo>)
+    LookTrouble(str)
+}
+
+/// What the player tells.
+@derive(Eq)
+pub enum Told {
+    Started { ticket: u64, ms: u64 }
+    /// The song that was ready has followed the one before.
+    Followed(u64)
+    Ended(u64)
+    Failed { ticket: u64, why: str, passing: bool, refused: Refused }
+    /// The headphones are gone; it has paused.
+    Unplugged
+    /// Paused, or played on, from another device.
+    Elsewhere(bool)
+    Thin(bool)
+    /// The song from the last time waits ready.
+    Primed
+}
+
+/// For the player. A `ticket` names one playing of a song; answers carry it.
+pub enum Order {
+    Play { ticket: u64, uri: str, from_ms: u64, paused: bool }
+    /// Loads the song that comes next, so that it follows without a gap.
+    Ready { ticket: u64, uri: str }
+    NoNext
+    Pause
+    Resume
+    Seek(u64)
+    Volume(f32)
+    Eq(sound.Curve)
+    Stop
+}
+
+/// For the Windows window shell.
+@derive(Eq)
+pub enum Wish { Fullscreen, Minimize, Maximize, Copy(str), PasteDialog, Folder, DragWindow, ZoomWindow, Reveal(str), Say(str), Browse(str), Details, YouTube { url: str, dir: str, save: bool }, YtDlpInstall, YmSetToken(str), YmLogout, YmSync, YmPlaylist(str), YmFetch(str), YmWave, YmLike { id: str, add: bool } }

@@ -1,0 +1,272 @@
+/// Local library indexer: groups tracks on this PC by Albums, Artists (authors), and Playlists,
+/// populates Home shelves, and provides instant local search across tracks, albums, artists, and playlists.
+namespace bloodplayer
+
+priv fn norm_key(s: str) -> str {
+    let t = std.text.lower(s.trim())
+    if t.is_empty() { "unknown" } else { t }
+}
+
+priv fn split_artists(by: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if by.trim().is_empty() { return out }
+    // Split common multi-artist tags cleanly while keeping single names intact.
+    for part in by.split(";") {
+        let p = part.trim()
+        if !p.is_empty() && !out.contains(p) { out.push(p) }
+    }
+    if out.len() <= 1 && by.contains(", ") {
+        let sub: Vec<str> = []
+        for part in by.split(", ") {
+            let p = part.trim()
+            if !p.is_empty() && !sub.contains(p) { sub.push(p) }
+        }
+        if sub.len() > 1 { return sub }
+    }
+    out
+}
+
+/// Rebuilds `local:album:*` and `local:artist:*` pages, updates track links (`album_uri`, `by_uris`),
+/// refreshes the sidebar (keeping Liked Songs, user playlists, and On This PC), and fills Home shelves.
+pub fn State.index_local(mut s: State) {
+    let local_rows = if s.lib.list(LOCAL) is .Some(l) { l.rows.clone() } else { return }
+
+    // Preserve user playlists & non-generated entries.
+    let kept_side: Vec<Side> = []
+    for x in s.lib.side {
+        if x.uri.starts_with("local:album:") || x.uri.starts_with("local:artist:") { continue }
+        let item = x.clone()
+        if item.uri == LOCAL { item.name = "На этом Mac" }
+        if item.uri == LIKED && item.name == "Liked Songs" { item.name = "Любимые треки" }
+        kept_side.push(item)
+    }
+    if !kept_side.any({ x => x.uri == LIKED }) {
+        kept_side.insert(0, Side { uri: LIKED, name: "Любимые треки", cover: LIKED, mine: true, pinned: 1 }) ?? {}
+    }
+    if !kept_side.any({ x => x.uri == LOCAL }) {
+        kept_side.push(Side { uri: LOCAL, name: "На этом Mac", cover: LOCAL, length: local_rows.len() })
+    } else {
+        for x in mut kept_side { if x.uri == LOCAL { x.length = local_rows.len() } }
+    }
+
+    // Track album & artist buckets preserving insertion order.
+    let album_order: Vec<str> = []
+    let album_idx: Map<str, u64> = Map.new()
+    let album_names: Vec<str> = []
+    let album_bys: Vec<str> = []
+    let album_by_uris: Vec<str> = []
+    let album_covers: Vec<str> = []
+    let album_rows: Vec<Vec<Row>> = []
+
+    let artist_order: Vec<str> = []
+    let artist_idx: Map<str, u64> = Map.new()
+    let artist_names: Vec<str> = []
+    let artist_covers: Vec<str> = []
+    let artist_rows: Vec<Vec<Row>> = []
+    let artist_albums: Vec<Vec<str>> = []
+
+    for r in local_rows {
+        let song = s.lib.songs.get(r.song).to_owned()
+        if !song.is_local() { continue }
+
+        let artists = split_artists(song.by)
+        let primary_artist = if !artists.is_empty() { artists[0].clone() } else { "" }
+        let primary_artist_uri = if !primary_artist.is_empty() { "local:artist:${norm_key(primary_artist)}" } else { "" }
+
+        let by_uris: Vec<str> = []
+        for a_name in artists {
+            let a_uri = "local:artist:${norm_key(a_name)}"
+            by_uris.push(a_uri.clone())
+            let ai = artist_idx.get_cloned(a_uri) ?? {
+                let k = artist_order.len()
+                artist_idx.insert(a_uri.clone(), k)
+                artist_order.push(a_uri.clone())
+                artist_names.push(a_name.clone())
+                artist_covers.push(song.cover.clone())
+                artist_rows.push([])
+                artist_albums.push([])
+                k
+            }
+            if artist_covers[ai].is_empty() && !song.cover.is_empty() { artist_covers[ai] = song.cover.clone() }
+            artist_rows[ai].push(Row { song: r.song, mark: r.mark.clone(), added_ms: r.added_ms })
+        }
+
+        let al_name = song.album.trim()
+        let al_uri = if !al_name.is_empty() {
+            "local:album:${norm_key(primary_artist)}|${norm_key(al_name)}"
+        } else { "" }
+
+        if !al_uri.is_empty() {
+            let li = album_idx.get_cloned(al_uri) ?? {
+                let k = album_order.len()
+                album_idx.insert(al_uri.clone(), k)
+                album_order.push(al_uri.clone())
+                album_names.push(al_name.clone())
+                album_bys.push(primary_artist.clone())
+                album_by_uris.push(primary_artist_uri.clone())
+                album_covers.push(song.cover.clone())
+                album_rows.push([])
+                k
+            }
+            if album_covers[li].is_empty() && !song.cover.is_empty() { album_covers[li] = song.cover.clone() }
+            album_rows[li].push(Row { song: r.song, mark: r.mark.clone(), added_ms: r.added_ms })
+
+            for a_uri in by_uris {
+                if artist_idx.get_cloned(a_uri) is .Some(ai) {
+                    if !artist_albums[ai].contains(al_uri) { artist_albums[ai].push(al_uri.clone()) }
+                }
+            }
+        }
+
+        // Write clickable album_uri & by_uris back onto the song record.
+        let _ = s.lib.songs.put(Song {
+            album_uri: al_uri,
+            by_uris,
+            ..song
+        })
+    }
+
+    // Store Album List pages + sidebar items.
+    let album_cards: Vec<Card> = []
+    for i in 0..album_order.len() {
+        let uri = album_order[i].clone()
+        let n = album_rows[i].len()
+        s.lib.fresh(List {
+            uri: uri.clone(),
+            name: album_names[i].clone(),
+            by: album_bys[i].clone(),
+            by_uri: album_by_uris[i].clone(),
+            note: "Альбом",
+            cover: album_covers[i].clone(),
+            rows: album_rows[i].clone(),
+            total: n,
+        })
+        kept_side.push(Side {
+            uri: uri.clone(),
+            name: album_names[i].clone(),
+            by: album_bys[i].clone(),
+            cover: album_covers[i].clone(),
+            note: "Альбом",
+            length: n,
+            depth: 1,
+            inside: LOCAL,
+        })
+        album_cards.push(Card {
+            uri,
+            name: album_names[i].clone(),
+            by: album_bys[i].clone(),
+            note: "${n} треков",
+            cover: album_covers[i].clone(),
+        })
+    }
+
+    // Store Artist List pages (with Albums shelf!) + sidebar items.
+    let artist_cards: Vec<Card> = []
+    for i in 0..artist_order.len() {
+        let uri = artist_order[i].clone()
+        let n = artist_rows[i].len()
+        let al_cards: Vec<Card> = []
+        for al_uri in artist_albums[i] {
+            if album_idx.get_cloned(al_uri) is .Some(li) {
+                al_cards.push(Card {
+                    uri: al_uri.clone(),
+                    name: album_names[li].clone(),
+                    by: album_bys[li].clone(),
+                    note: "Альбом",
+                    cover: album_covers[li].clone(),
+                })
+            }
+        }
+        let shelves: Vec<Shelf> = if !al_cards.is_empty() { [Shelf { name: "Альбомы", cards: al_cards }] } else { [] }
+        s.lib.fresh(List {
+            uri: uri.clone(),
+            name: artist_names[i].clone(),
+            cover: artist_covers[i].clone(),
+            banner: "none",
+            rows: artist_rows[i].clone(),
+            total: n,
+            shelves,
+        })
+        kept_side.push(Side {
+            uri: uri.clone(),
+            name: artist_names[i].clone(),
+            cover: artist_covers[i].clone(),
+            length: n,
+            depth: 1,
+            inside: LOCAL,
+        })
+        artist_cards.push(Card {
+            uri,
+            name: artist_names[i].clone(),
+            by: "",
+            note: "${n} треков",
+            cover: artist_covers[i].clone(),
+        })
+    }
+
+    // Playlist cards for Home shelf.
+    let pl_cards: Vec<Card> = []
+    for x in kept_side {
+        if !x.folder && (sort_of(x.uri) is .Playlist | .Liked | .Local) {
+            pl_cards.push(Card {
+                uri: x.uri.clone(),
+                name: x.name.clone(),
+                by: if x.uri == LOCAL { "Локальные файлы" } else if x.uri == LIKED { "Избранное" } else { "Плейлист" },
+                cover: x.cover.clone(),
+            })
+        }
+    }
+
+    // Refresh sidebar.
+    let _ = s.lib.fresh_side(kept_side)
+
+    // Populate Home screen recent tiles + shelves.
+    let recent: Vec<Card> = []
+    for c in pl_cards { if recent.len() < 4 { recent.push(c.clone()) } }
+    for c in album_cards { if recent.len() < 8 { recent.push(c.clone()) } }
+    let home: Vec<Shelf> = []
+    if !album_cards.is_empty() { home.push(Shelf { name: "Альбомы", cards: album_cards }) }
+    if !artist_cards.is_empty() { home.push(Shelf { name: "Авторы", cards: artist_cards }) }
+    if !pl_cards.is_empty() { home.push(Shelf { name: "Плейлисты", cards: pl_cards }) }
+    s.recent = recent
+    s.home = home
+}
+
+/// Instant local search across songs, artists, albums, and playlists.
+pub fn State.find_local(mut s: State, text: str) {
+    let q = std.text.lower(text.trim())
+    if q.is_empty() {
+        s.found = Found {}
+        return
+    }
+    let songs: Vec<u32> = []
+    if s.lib.list(LOCAL) is .Some(l) {
+        for r in l.rows {
+            if songs.len() >= 60 { break }
+            let x = s.lib.songs.get(r.song)
+            if std.text.lower(x.name).contains(q) || std.text.lower(x.by).contains(q) || std.text.lower(x.album).contains(q) {
+                if !songs.contains(r.song) { songs.push(r.song) }
+            }
+        }
+    }
+    let artists: Vec<Card> = []
+    let albums: Vec<Card> = []
+    let playlists: Vec<Card> = []
+    for x in s.lib.side {
+        if x.folder { continue }
+        let hit = std.text.lower(x.name).contains(q) || std.text.lower(x.by).contains(q)
+        if !hit { continue }
+        let card = Card { uri: x.uri.clone(), name: x.name.clone(), by: x.by.clone(), cover: x.cover.clone() }
+        match sort_of(x.uri) {
+            .Artist => if artists.len() < 12 { artists.push(card) }
+            .Album => if albums.len() < 12 { albums.push(card) }
+            .Playlist | .Liked | .Local => if playlists.len() < 12 { playlists.push(card) }
+            _ => {}
+        }
+    }
+    let shelves: Vec<Shelf> = []
+    if !artists.is_empty() { shelves.push(Shelf { name: "Авторы", cards: artists }) }
+    if !albums.is_empty() { shelves.push(Shelf { name: "Альбомы", cards: albums }) }
+    if !playlists.is_empty() { shelves.push(Shelf { name: "Плейлисты", cards: playlists }) }
+    s.found = Found { text: text.trim(), songs, shelves, busy: false }
+}

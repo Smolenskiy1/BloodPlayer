@@ -1,0 +1,1037 @@
+/// bloodPlayer: the window on this thread, the player, the library, the visuals, pictures and files on theirs.
+namespace bloodplayer
+
+/// How it is run. The app itself uses the plain one; the others are for tests without a window or a sound.
+pub struct Mode {
+    /// No window, no menus, no speaker.
+    pub quiet: bool = false
+    /// Where its files go; "" for the usual place.
+    pub home: str = ""
+    /// Messages to send at these milliseconds, and when to end; for `quiet`.
+    pub script: Vec<(u64, Msg)> = []
+    pub until_ms: u64 = 0
+    pub shot: str = ""
+    /// Measure the processor from this moment to the end.
+    pub from_ms: u64 = 0
+    /// As if another window lay over it.
+    pub hidden: bool = false
+    /// With `quiet`: a real window all the same, for a test that keeps it out of sight and presses real buttons.
+    pub window: bool = false
+    /// How often `each` is called at least, in ms.
+    pub beat: u64 = 16
+    /// For a test: the player hears of everything this many ms late.
+    pub lag: u64 = 0
+    pub w: f32 = 1280.0
+    pub h: f32 = 820.0
+}
+
+struct Dirs { state: str, cache: str, visuals: str, covers: str, fonts: str }
+
+priv fn dirs(m: Mode) -> Dirs needs { std.sys.Env, std.sys.Fs, WinWindow } {
+    let appdata = std.sys.Env.var("APPDATA") ?? std.sys.Env.var("USERPROFILE") ?? "."
+    let local = std.sys.Env.var("LOCALAPPDATA") ?? appdata.clone()
+    let (state, cache) = if m.home.is_empty() { ("$appdata\\bloodPlayer", "$local\\bloodPlayer\\cache") } else { (m.home.clone(), "${m.home}\\cache") }
+    let b: [u8; 1024] = [0; 1024]
+    let n = WinWindow.resources(mut b)
+    let res = std.text.from_utf8_lossy(b[0..n])
+    let fonts = if !res.is_empty() && ((try std.sys.Fs.exists("$res\\fonts\\geist-regular.ttf")).ok() ?? false) { "$res\\fonts" } else { "app/bloodplayer/fonts" }
+    let d = Dirs { visuals: "$state\\Visuals", covers: "$cache\\covers", fonts, state, cache }
+    for x in [d.visuals.clone(), d.covers.clone()] { std.sys.Fs.make_dir_all(x) ?? {} }
+    d
+}
+
+/// Everything between the window and the other threads.
+struct Lines {
+    seen_frame: u64 = 0
+    verse: u64 = 0
+    hands: Hands
+    keeper: Keeper
+    forgetter: Forgetter = Forgetter {}
+    /// What the visuals' thread was told last.
+    size: (u64, u64)
+    look: str = ""
+    look_rev: u64 = 0
+    set: Vec<shader.Setting> = []
+    tokens_of: str = ""
+    lights: bool = true
+    pointer: bool = true
+    /// What the window title shows: the playing and whether it runs.
+    shown: (u64, bool, u32)
+    shown_at: i64 = 0
+    shown_since: u64 = 0
+    /// Much came in, and what it was made from is free again.
+    loose: bool = false
+    loose_at: u64 = 0
+    level: f32 = 0.0
+}
+
+/// `each` is called in every round with the milliseconds since the start and answers whether to go on; tests use it.
+pub fn run_app(move mode: Mode, each: (u64, State) -> bool) -> u8 needs { WinAny, WinWindow, ui.WindowHost, visuals.win.WinGpu, sound.Win, std.tasks.Tasks, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let began = std.sys.Clock.now()
+    let d = dirs(mode)
+    let news: std.sync.Channel<News> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move news)
+    let told: std.sync.Channel<Told> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move told)
+    let deck: std.sync.Channel<ToPlayer> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move deck)
+    let late: std.sync.Channel<ToPlayer> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move late)
+    let library: std.sync.Channel<ToLibrary> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move library)
+    let chores: std.sync.Channel<Chore> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move chores)
+    let painted: std.sync.Channel<Painted> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move painted)
+    let screen: std.sync.Channel<ToScreen> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move screen)
+    let now = std.sync.Mutex.new(Now {})
+    defer { let _ = std.sync.Mutex.into_inner(move now) }
+    let ring = std.sync.Mutex.new(Ring.new())
+    defer { let _ = std.sync.Mutex.into_inner(move ring) }
+    let frame = std.sync.Mutex.new(Frame {})
+    defer { let _ = std.sync.Mutex.into_inner(move frame) }
+    let out: u8 = 0
+
+    scope {
+        let quiet = mode.quiet
+        let t0 = fork { if mode.lag > 0 { pass_late(mode.lag, late, deck) } }
+        let t1 = fork { provide { sound.Win } { play_on(quiet, deck, library, told, now, ring) { WinAny.wake() } } }
+        // Read first: the session is opened with the song from the last time.
+        let s = State.started(d.state)
+        // Asked for before anything else, so that it is the first thing the session does.
+        if s.restored() is .Some((uri, ms)) { let _ = deck.try_send(.Prime { uri, ms }) }
+        let first = if s.restored() is .Some((uri, _)) { uri } else { "" }
+        let t2 = fork { library_on(first, library, news, deck, { url => if quiet { std.sys.Fs.write_atomic("${d.state}/browse", url) ?? {} } else { WinAny.browse(url) } }) { WinAny.wake() } }
+        let t3 = fork { provide { std.tasks.PoolTasks } { work_on(d.covers, chores, painted, news) { WinAny.wake() } } }
+        let t4 = fork { provide { std.tasks.PoolTasks } { work_on(d.covers, chores, painted, news) { WinAny.wake() } } }
+        let t7 = fork { provide { visuals.win.WinGpu } { screen_on(screen, news, now, ring, frame) { WinAny.wake() } } }
+
+        if s.place is .List(u) { let _ = library.try_send(.Ask(.List(u.clone()))) }
+        s.tell_volume()
+        s.tell_eq()
+        let _ = chores.try_send(.Files(.Folders(s.folders.clone())))
+
+        out = window_loop(mode, d, mut s, began, news, told, deck, late, library, chores, painted, screen, now, frame, each)
+
+        s.ended(d.state)
+        // Nobody waits for the network when the person has said goodbye.
+        if !mode.quiet { WinWindow.leave() }
+        let _ = deck.try_send(.Quit)
+        let _ = library.try_send(.Quit)
+        let _ = screen.try_send(.Quit)
+        std.sync.Channel.close(chores)
+        std.sync.Channel.close(late)
+        let _ = t0.join()
+        let _ = t1.join()
+        let _ = t2.join()
+        let _ = t3.join()
+        let _ = t4.join()
+        let _ = t7.join()
+    }
+    out
+}
+
+priv fn window_loop(
+    mode: Mode, d: Dirs, mut s: State, began: u64, news: std.sync.Channel<News>, told: std.sync.Channel<Told>, deck: std.sync.Channel<ToPlayer>, late: std.sync.Channel<ToPlayer>, library: std.sync.Channel<ToLibrary>, chores: std.sync.Channel<Chore>,
+    painted: std.sync.Channel<Painted>, screen: std.sync.Channel<ToScreen>, now: std.sync.Mutex<Now>, frame: std.sync.Mutex<Frame>, each: (u64, State) -> bool,
+) -> u8 needs { WinAny, WinWindow, ui.WindowHost, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    let bare = mode.quiet && !mode.window
+    let r = if bare { ui.app.Runner.open_headless<ui.app.Main, Msg>() } else { ui.app.Runner.open<ui.app.Main, Msg>() }
+    defer r.close()
+    let kind: Type = .SerifGeist
+    let look = Look { covers: Covers.new(), visual: ui.ImageId.none(), level: 0.0, title: kind.title_scale() }
+    defer look.close()
+    let l = Lines { hands: Hands.new(), keeper: Keeper.new(s), size: (0, 0), shown: (0, false, 0) }
+    let dressed = false
+    let turns: u64 = 0
+    let script: u64 = 0
+    let slot = ui.ExternalSlot { raw: 1 }
+    let told_time = false
+    let owed = false
+    let pulled = false
+    let ticked = false
+    let zoomed: f32 = 1.0
+    let base: (u64, f64, u64) = (0, 0.0, 0)
+    let yt_pending_url: str = ""
+    let yt_pending_dir: str = ""
+    let yt_pending_save: bool = false
+    let ym_wave_busy: bool = false
+    let ym_wave_autoplay: bool = false
+    let ym_wave_seen: Set<str> = Set.new()
+    let lrc_tried_for: u32 = 0
+    if s.queue.from == WAVE && s.queue.context.any({ n => let u = s.lib.songs.get(n).uri; u.starts_with("ym:") || (u.contains("ym_") && u.ends_with(".mp3")) }) {
+        s.wave_mode = 1
+        s.filter = ""
+        s.filtering = false
+        let _ = s.sorts.remove(WAVE)
+        s.queue.shuffle = false
+        s.lib.fresh(List { uri: WAVE, name: "Волна", about: "Моя волна · Яндекс Музыка", cover: WAVE, rows: [], total: 0, can_edit: false })
+        s.queue.start(WAVE, "Волна", [], .None)
+        s.play = Play {}
+    }
+    if s.place is .List(u) && u == WAVE && s.lib.list(WAVE) is .None {
+        s.place = .Home
+    }
+    if s.ym_enabled && WinWindow.ym_has_token() != 0 {
+        WinWindow.ym_sync()
+        if s.wave_mode == 1 {
+            ym_wave_busy = true
+            ym_wave_autoplay = false
+            WinWindow.ym_wave(0)
+        }
+    }
+    loop {
+        if dressed && !bare {
+            let (w, h) = (0.0f64, 0.0f64)
+            WinWindow.size(mut w, mut h)
+            let (w, h) = ((w / s.zoom.to_f64()).to_f32(), (h / s.zoom.to_f64()).to_f32())
+            if w >= 1.0 && (w != s.w || h != s.h) { on(mut s, .Resized { w, h, focused: s.focused, scale: s.scale }, mut ui.Cmds.new<Msg>()) }
+        }
+        let t = std.sys.Clock.now()
+        let n = now.with { mut x => x }
+        s.place_told(n, l.hands.nth, t)
+        if n.speaker_ms > 0 && s.went[3] == 0 {
+            s.went[2] = s.took_ms
+            s.went[3] = n.speaker_ms
+        }
+        if look.fade_since > 0 {
+            look.fade = std.f32.min(((t - look.fade_since) / 1_000_000).to_f32() / 150.0, 1.0)
+            if look.fade >= 1.0 { look.fade_since = 0 }
+            r.invalidate(ui.app.MAIN)
+        }
+        look.covers.scale = s.scale * s.zoom
+        look.k = s.scale * s.zoom
+        // The window has to be there for it.
+        if s.zoom != zoomed && r.is_open(ui.app.MAIN) {
+            zoomed = s.zoom
+            let _ = r.with_window(ui.app.MAIN) { mut w => let _ = w.set_ui_scale((s.zoom * 1000.0 + 0.5).to_u64()) }
+            r.invalidate(ui.app.MAIN)
+        }
+        s.today_ms = std.time.wall_ns() / 1_000_000
+        s.hour = if (try std.time.local(std.time.Timestamp { ns: std.time.wall_ns() })).ok() is .Some(z) { z.time.hour.to_u64() } else { 20 }
+        // On Windows, the UI renders the progress bar and clock directly — tick smoothly while playing.
+        let ticking = s.play.on && !s.play.loading && !s.stage && !mode.hidden && WinAny.visible() != 0
+        if look.wide_since > 0 {
+            look.wide = std.f32.min(((t - look.wide_since) / 1_000_000).to_f32() / 220.0, 1.0)
+            if look.wide >= 1.0 { look.wide_since = 0 }
+            r.invalidate(ui.app.MAIN)
+        }
+        let fading = look.fade_since > 0 || look.wide_since > 0
+        let scripted = script < mode.script.len()
+        // The first round doesn't wait: the window is dressed after it.
+        if turns < 3 { r.wake_now() }
+        let on_ = r.next(
+            mut s,
+            { s, mut sh =>
+                sh.window_with(ui.app.MAIN, "bloodPlayer", ui.app.WindowSpec { kind: .Standard { initial_size: ui.app.Size.new(mode.w, mode.h), min: .Some(ui.app.Size.new(960.0, 620.0)), visible: !mode.window }, capacity: 1024 })
+                sh.on_change { i => .Resized { w: i.w, h: i.h, focused: i.focused, scale: i.scale } }
+                if scripted { sh.every("script", std.time.millis(mode.beat.to_i64()), .Nothing) }
+                if fading { sh.every("fade", std.time.millis(8), .Nothing) }
+                if s.play.loading { sh.every("load", std.time.seconds(1), .Waited) }
+                if ticking { sh.every("clock", std.time.millis(100), .Tick) }
+            },
+            { _id, s, mut v => draw(mut v, look, s) },
+            { mut s, move m, mut c => on(mut s, move m, mut c) },
+        )
+        if !on_ { break }
+        turns += 1
+        if !dressed && r.is_open(ui.app.MAIN) {
+            dressed = true
+            let _ = r.with_window(ui.app.MAIN) { mut w => set_type(mut w, kind, d.fonts) }
+            WinWindow.host(r.window_handle(ui.app.MAIN))
+            if !bare {
+                if WinWindow.setup(r.window_handle(ui.app.MAIN)) == 0 { return 2 }
+            }
+            r.invalidate(ui.app.MAIN)
+            if mode.quiet { std.sys.Stdio.eprintln("window ${(std.sys.Clock.now() - began) / 1_000_000} ms") }
+        }
+        let over = if s.grabbed != 0 { s.grabbed } else { s.edge }
+        if (over != 0) != pulled {
+            pulled = over != 0
+            let _ = r.with_window(ui.app.MAIN) { mut w => let _ = w.set_cursor(if pulled { .ResizeEW } else { .Default }) }
+        }
+        WinWindow.awake()
+
+        // What came from outside, in the order in which it matters.
+        let changed = false
+        let cmds = ui.Cmds.new<Msg>()
+        let q: Vec<Msg> = []
+        let menu: Vec<Msg> = []
+        let value: f64 = 0.0
+        loop {
+            let what = WinWindow.next(mut value)
+            if what == 0 { break }
+            if what == 40 {
+                let b: [u8; 4096] = [0; 4096]
+                let k = WinWindow.path(mut b)
+                let dir = std.text.from_utf8_lossy(b[0..k])
+                if k > 0 && !s.folders.contains(dir) {
+                    s.folders.push(dir)
+                    s.asks.push(.Folders(s.folders.clone()))
+                    s.stirs += 1
+                    s.go(.List(LOCAL))
+                    changed = true
+                }
+            } else if what == 41 {
+                if value == 0.0 {
+                    let b: [u8; 4096] = [0; 4096]
+                    let k = WinWindow.path(mut b)
+                    let dir = std.text.from_utf8_lossy(b[0..k])
+                    if k > 0 && !s.folders.contains(dir) {
+                        s.folders.push(dir)
+                    }
+                    s.asks.push(.Folders(s.folders.clone()))
+                    s.stirs += 1
+                    s.say("Аудио сохранено в медиатеку", .Plain, mut cmds)
+                } else if value == 2.0 {
+                    s.dialog = .Some(.YtDlpMissing { url: yt_pending_url.clone(), save: yt_pending_save })
+                } else {
+                    s.say("Не удалось скачать (проверьте ссылку)", .Grave, mut cmds)
+                }
+                changed = true
+            } else if what == 42 {
+                if value == 0.0 {
+                    let b: [u8; 4096] = [0; 4096]
+                    let k = WinWindow.path(mut b)
+                    let payload = std.text.from_utf8_lossy(b[0..k])
+                    let parts = payload.split("\n")
+                    if parts.len() >= 4 {
+                        let title = parts[0].clone()
+                        let by = parts[1].clone()
+                        let dur_s = std.num.parse_f64(parts[2]) ?? 0.0
+                        let stream_url = parts[3].clone()
+                        let cover = if parts.len() >= 5 && !parts[4].is_empty() { parts[4].clone() } else { stream_url.clone() }
+                        let in_pl = if s.queue.now is .Some(cur) { s.lib.songs.get(cur.song).uri.starts_with("yt:") } else { false }
+                        let idx: u32 = if in_pl {
+                            let cur_song = if s.queue.now is .Some(cur) { cur.song } else { 0 }
+                            s.lib.songs.resolve(cur_song, stream_url.clone(), cover.clone())
+                            cur_song
+                        } else {
+                            s.wave_mode = 0
+                            let n = s.lib.songs.put(Song { uri: stream_url.clone(), name: title, by, cover: cover.clone(), ms: (dur_s * 1000.0).to_u64() })
+                            s.queue.start(WAVE, "Волна", [n], .Some(0))
+                            set_wave(mut s, [n])
+                            n
+                        }
+                        s.ticket += 1
+                        s.playing = s.ticket
+                        s.ready = .None
+                        s.play = Play { song: .Some(idx), on: true, loading: true }
+                        s.orders.push(.Play { ticket: s.playing, uri: stream_url, from_ms: 0, paused: false })
+                        s.stirs += 1
+                        s.say(if in_pl { "Трек загружен" } else { "Поток запущен" }, .Plain, mut cmds)
+                    } else {
+                        s.say("Не удалось получить аудиопоток", .Grave, mut cmds)
+                    }
+                } else if value == 2.0 {
+                    s.dialog = .Some(.YtDlpMissing { url: yt_pending_url.clone(), save: yt_pending_save })
+                } else {
+                    if s.queue.from == WAVE && s.queue.peek(false) is .Some(_) {
+                        s.say("Трек недоступен — пропускаю…", .Grave, mut cmds)
+                        s.skip(false, mut cmds)
+                    } else {
+                        s.say("Не удалось получить аудиопоток", .Grave, mut cmds)
+                    }
+                }
+                changed = true
+            } else if what == 44 {
+                if value == 0.0 {
+                    let b: [u8; 4096] = [0; 4096]
+                    let k = WinWindow.path(mut b)
+                    let tsv_path = std.text.from_utf8_lossy(b[0..k])
+                    let raw = (try std.sys.Fs.read_text(tsv_path)).ok() ?? ""
+                    let idxs: Vec<u32> = []
+                    let first_url: str = ""
+                    for line in raw.split("\n") {
+                        let ln = line.trim()
+                        if ln.is_empty() { continue }
+                        let cols = ln.split("\t")
+                        if cols.len() < 4 { continue }
+                        let url = cols[3].trim()
+                        if url.is_empty() || url == "NA" { continue }
+                        let title = if cols[0].trim().is_empty() || cols[0].trim() == "NA" { "Трек" } else { cols[0].trim() }
+                        let by = if cols[1].trim() == "NA" { "" } else { cols[1].trim() }
+                        let dur_s = std.num.parse_f64(cols[2].trim()) ?? 0.0
+                        let idx = s.lib.songs.put(Song { uri: "yt:$url", name: title, by, ms: (dur_s * 1000.0).to_u64() })
+                        if idxs.is_empty() { first_url = url.clone() }
+                        idxs.push(idx)
+                    }
+                    if !idxs.is_empty() && !first_url.is_empty() {
+                        s.wave_mode = 0
+                        s.queue.start(WAVE, "Волна", idxs.clone(), .Some(0))
+                        set_wave(mut s, idxs.clone())
+                        s.ticket += 1
+                        s.playing = s.ticket
+                        s.ready = .None
+                        s.play = Play { song: .Some(idxs[0]), on: true, loading: true }
+                        s.orders.push(.Stop)
+                        yt_pending_url = first_url.clone()
+                        yt_pending_dir = ""
+                        yt_pending_save = false
+                        WinWindow.yt_fetch(first_url, "", 0)
+                        s.stirs += 1
+                        s.say("Плейлист загружен (${idxs.len()} треков)", .Plain, mut cmds)
+                    } else {
+                        s.say("Плейлист пуст или недоступен", .Grave, mut cmds)
+                    }
+                } else if value == 2.0 {
+                    s.dialog = .Some(.YtDlpMissing { url: yt_pending_url.clone(), save: yt_pending_save })
+                } else {
+                    s.say("Не удалось загрузить плейлист", .Grave, mut cmds)
+                }
+                changed = true
+            } else if what == 45 {
+                let b: [u8; 1024] = [0; 1024]
+                loop {
+                    let k = WinWindow.thumb(mut b)
+                    if k == 0 { break }
+                    let payload = std.text.from_utf8_lossy(b[0..k])
+                    let parts = payload.split("\n")
+                    if parts.len() >= 2 {
+                        let key = if parts[0].starts_with("ym:") { parts[0].clone() } else { "yt:${parts[0]}" }
+                        let cover = parts[1].clone()
+                        if s.lib.songs.find(key) is .Some(idx) {
+                            let old = s.lib.songs.get(idx).to_owned()
+                            let _ = s.lib.songs.put(Song { cover: cover.clone(), ..old })
+                            s.stirs += 1
+                            changed = true
+                        }
+                        if key.starts_with("ym:") {
+                            let touched = false
+                            for sh in mut s.home {
+                                for c in mut sh.cards {
+                                    if c.cover == key {
+                                        c.cover = cover.clone()
+                                        touched = true
+                                    }
+                                }
+                            }
+                            if touched {
+                                s.shelf_rev += 1
+                                s.stirs += 1
+                                changed = true
+                            }
+                        }
+                    }
+                }
+            } else if what == 46 {
+                let b: [u8; 1536] = [0; 1536]
+                loop {
+                    let k = WinWindow.prefetched(mut b)
+                    if k == 0 { break }
+                    let payload = std.text.from_utf8_lossy(b[0..k])
+                    let parts = payload.split("\n")
+                    if parts.len() >= 2 {
+                        let key = "yt:${parts[0]}"
+                        let local_uri = parts[1].clone()
+                        if s.lib.songs.find(key) is .Some(idx) {
+                            s.lib.songs.resolve(idx, local_uri, "")
+                            s.stirs += 1
+                            changed = true
+                        }
+                    }
+                }
+            } else if what == 51 {
+                if value == 0.0 {
+                    let b: [u8; 8192] = [0; 8192]
+                    let k = WinWindow.ym_result(51, mut b)
+                    let payload = std.text.from_utf8_lossy(b[0..k])
+                    let parts = payload.split("\n")
+                    if parts.len() >= 2 {
+                        s.ym_user = parts[0].clone()
+                        let cdir = parts[1].clone()
+                        // Load Liked tracks
+                        let liked_raw = (try std.sys.Fs.read_text("$cdir\\ym_liked.tsv")).ok() ?? ""
+                        let lrows: Vec<Row> = []
+                        for ln in liked_raw.split("\n") {
+                            let t = ln.trim()
+                            if t.is_empty() { continue }
+                            let c = t.split("\t")
+                            if c.len() < 4 { continue }
+                            let id = c[0].trim()
+                            let title = c[1].trim()
+                            let by = c[2].trim()
+                            let ms = std.num.parse_u64(c[3].trim()) ?? 0
+                            let idx = s.lib.songs.put(Song { uri: "ym:$id", name: title, by, ms })
+                            lrows.push(Row { mark: "yml:$id", song: idx })
+                        }
+                        s.lib.fresh(List { uri: YM_LIKED, name: "Мне нравится (Яндекс)", about: "Яндекс Музыка", cover: YM_LIKED, rows: lrows.clone(), total: lrows.len(), can_edit: false })
+                        let side: Vec<Side> = []
+                        let prev_pins: Map<str, u64> = Map.new()
+                        for x in s.lib.side {
+                            if x.uri.starts_with("ym:") {
+                                prev_pins.insert(x.uri.clone(), x.pinned)
+                            } else {
+                                side.push(x.clone())
+                            }
+                        }
+                        let next_pin: u64 = 100
+                        if !s.ym_hidden.contains(YM_LIKED) {
+                            let lp = if s.ym_unpinned.contains(YM_LIKED) { 0u64 } else { prev_pins.get_cloned(YM_LIKED) ?? next_pin }
+                            next_pin += 1
+                            side.insert(0, Side { uri: YM_LIKED, name: "Мне нравится (Яндекс)", by: "Яндекс Музыка", cover: YM_LIKED, mine: true, pinned: lp }) ?? {}
+                        }
+                        // Load playlists list
+                        let pls_raw = (try std.sys.Fs.read_text("$cdir\\ym_playlists.tsv")).ok() ?? ""
+                        for ln in pls_raw.split("\n") {
+                            let t = ln.trim()
+                            if t.is_empty() { continue }
+                            let c = t.split("\t")
+                            if c.len() < 2 { continue }
+                            let kind = c[0].trim()
+                            let pname = c[1].trim()
+                            let u = "$YM_PL$kind"
+                            if s.ym_hidden.contains(u) { continue }
+                            let pp = if s.ym_unpinned.contains(u) { 0u64 } else { prev_pins.get_cloned(u) ?? next_pin }
+                            next_pin += 1
+                            side.push(Side { uri: u.clone(), name: pname, by: "Яндекс Музыка", cover: u, mine: true, pinned: pp })
+                        }
+                        s.lib.side = side
+                        // Build Home shelves for Yandex Music playlists and chart/new tracks
+                        let home: Vec<Shelf> = []
+                        for sh in s.home { if !sh.name.starts_with("Яндекс Музыка") { home.push(sh.clone()) } }
+                        let ym_pl_cards: Vec<Card> = []
+                        for x in s.lib.side {
+                            if x.uri.starts_with("ym:") {
+                                ym_pl_cards.push(Card { uri: x.uri.clone(), name: x.name.clone(), by: "Яндекс Музыка", cover: x.cover.clone() })
+                            }
+                        }
+                        if !ym_pl_cards.is_empty() {
+                            home.push(Shelf { name: "Яндекс Музыка · Плейлисты", cards: ym_pl_cards })
+                        }
+                        let new_raw = (try std.sys.Fs.read_text("$cdir\\ym_new.tsv")).ok() ?? ""
+                        let new_rows: Vec<Row> = []
+                        let new_cards: Vec<Card> = []
+                        let seen_ar: Set<str> = Set.new()
+                        let ar_cards: Vec<Card> = []
+                        for ln in new_raw.split("\n") {
+                            let t = ln.trim()
+                            if t.is_empty() { continue }
+                            let c = t.split("\t")
+                            if c.len() < 4 { continue }
+                            let id = c[0].trim()
+                            let title = c[1].trim()
+                            let by = c[2].trim()
+                            let ms = std.num.parse_u64(c[3].trim()) ?? 0
+                            let idx = s.lib.songs.put(Song { uri: "ym:$id", name: title.clone(), by: by.clone(), ms })
+                            new_rows.push(Row { mark: "ymc:$id", song: idx })
+                            if new_cards.len() < 24 {
+                                new_cards.push(Card { uri: "ym:chart", name: title, by: by.clone(), cover: "ym:$id" })
+                            }
+                            if !by.is_empty() && !seen_ar.contains(by) && ar_cards.len() < 24 {
+                                seen_ar.insert(by.clone())
+                                ar_cards.push(Card { uri: "ym:chart", name: by, by: "Автор", cover: "ym:$id" })
+                            }
+                        }
+                        if !new_rows.is_empty() {
+                            s.lib.fresh(List { uri: "ym:chart", name: "Чарт Яндекс Музыки", about: "Популярные и новые треки", cover: YM_LIKED, rows: new_rows.clone(), total: new_rows.len(), can_edit: false })
+                            home.push(Shelf { name: "Яндекс Музыка · Новое и популярное", cards: new_cards })
+                        }
+                        if !ar_cards.is_empty() {
+                            home.push(Shelf { name: "Яндекс Музыка · Авторы", cards: ar_cards })
+                        }
+                        s.home = home
+                        s.lib.rev += 1
+                        s.stirs += 1
+                        s.say("Яндекс Музыка подключена (${s.ym_user})", .Plain, mut cmds)
+                    }
+                } else {
+                    s.say("Не удалось подключиться к Яндекс Музыке (проверьте токен)", .Grave, mut cmds)
+                }
+                changed = true
+            } else if what == 52 {
+                if value == 0.0 {
+                    let b: [u8; 8192] = [0; 8192]
+                    let k = WinWindow.ym_result(52, mut b)
+                    let payload = std.text.from_utf8_lossy(b[0..k])
+                    let parts = payload.split("\n")
+                    if parts.len() >= 3 {
+                        let kind = parts[0].trim()
+                        let pname = parts[1].trim()
+                        let tsv = parts[2].trim()
+                        let raw = (try std.sys.Fs.read_text(tsv)).ok() ?? ""
+                        let rows: Vec<Row> = []
+                        for ln in raw.split("\n") {
+                            let t = ln.trim()
+                            if t.is_empty() { continue }
+                            let c = t.split("\t")
+                            if c.len() < 4 { continue }
+                            let id = c[0].trim()
+                            let title = c[1].trim()
+                            let by = c[2].trim()
+                            let ms = std.num.parse_u64(c[3].trim()) ?? 0
+                            let idx = s.lib.songs.put(Song { uri: "ym:$id", name: title, by, ms })
+                            rows.push(Row { mark: "ymp:$kind:$id", song: idx })
+                        }
+                        let u = "$YM_PL$kind"
+                        s.lib.fresh(List { uri: u.clone(), name: pname.clone(), about: "Яндекс Музыка", cover: u.clone(), rows: rows.clone(), total: rows.len(), can_edit: false })
+                        s.lib.rev += 1
+                        s.stirs += 1
+                        if s.when_here is .Some((want_u, mixed)) && want_u == u && !rows.is_empty() {
+                            s.when_here = .None
+                            let first_idx = rows[0].song
+                            let first_uri = s.lib.songs.get(first_idx).uri.clone()
+                            let idxs = [r.song for r in rows]
+                            s.queue.shuffle = mixed
+                            s.queue.start(u, pname, idxs, .Some(0))
+                            s.ticket += 1
+                            s.playing = s.ticket
+                            s.ready = .None
+                            s.play = Play { song: .Some(first_idx), on: true, loading: true }
+                            if first_uri.starts_with("ym:") {
+                                s.orders.push(.Stop)
+                                WinWindow.ym_fetch(first_uri.replace("ym:", ""))
+                            } else {
+                                s.orders.push(.Play { ticket: s.playing, uri: first_uri, from_ms: 0, paused: false })
+                            }
+                        }
+                    }
+                } else {
+                    s.say("Не удалось загрузить плейлист Яндекс Музыки", .Grave, mut cmds)
+                }
+                changed = true
+            } else if what == 53 {
+                if value == 0.0 {
+                    let b: [u8; 2048] = [0; 2048]
+                    loop {
+                        let k = WinWindow.ym_result(53, mut b)
+                        if k == 0 { break }
+                        let payload = std.text.from_utf8_lossy(b[0..k])
+                        let parts = payload.split("\n")
+                        if parts.len() >= 2 {
+                            let tid = parts[0].trim()
+                            let file_uri = parts[1].trim()
+                            if s.queue.now is .Some(cur) && s.lib.songs.get(cur.song).uri == "ym:$tid" {
+                                s.lib.songs.resolve(cur.song, file_uri.clone(), "")
+                                s.ticket += 1
+                                s.playing = s.ticket
+                                s.ready = .None
+                                s.play = Play { song: .Some(cur.song), on: true, loading: true }
+                                s.orders.push(.Play { ticket: s.playing, uri: file_uri, from_ms: 0, paused: false })
+                                s.stirs += 1
+                            } else if s.lib.songs.find("ym:$tid") is .Some(idx) {
+                                s.lib.songs.resolve(idx, file_uri, "")
+                                s.prepare()
+                            }
+                        }
+                    }
+                } else {
+                    s.say("Не удалось загрузить трек из Яндекс Музыки", .Grave, mut cmds)
+                }
+                changed = true
+            } else if what == 54 {
+                ym_wave_busy = false
+                // Ignore stale My Wave response if user already switched back to link mode.
+                if s.wave_mode != 1 { continue }
+                if value == 0.0 || value == 2.0 {
+                    let append = value == 2.0
+                    if !append { ym_wave_seen.clear() }
+                    let b: [u8; 8192] = [0; 8192]
+                    let k = WinWindow.ym_result(54, mut b)
+                    let tsv = std.text.from_utf8_lossy(b[0..k]).trim()
+                    let raw = (try std.sys.Fs.read_text(tsv)).ok() ?? ""
+                    let idxs: Vec<u32> = []
+                    let first_id: str = ""
+                    for ln in raw.split("\n") {
+                        let t = ln.trim()
+                        if t.is_empty() { continue }
+                        let c = t.split("\t")
+                        if c.len() < 4 { continue }
+                        let id = c[0].trim()
+                        if id.is_empty() || ym_wave_seen.contains(id) { continue }
+                        ym_wave_seen.insert(id.clone())
+                        let title = c[1].trim()
+                        let by = c[2].trim()
+                        let ms = std.num.parse_u64(c[3].trim()) ?? 0
+                        let idx = s.lib.songs.put(Song { uri: "ym:$id", name: title, by, ms })
+                        if idxs.is_empty() { first_id = id }
+                        idxs.push(idx)
+                    }
+                    if !idxs.is_empty() {
+                        if append {
+                            s.queue.shuffle = false
+                            for idx in idxs {
+                                if !s.queue.context.contains(idx) {
+                                    s.queue.context.push(idx)
+                                    let p = s.queue.context.len() - 1
+                                    s.ticket += 1
+                                    s.queue.rest.push(Entry { key: s.ticket, song: idx, place: p })
+                                }
+                            }
+                            set_wave(mut s, s.queue.context.clone())
+                            s.stirs += 1
+                        } else if !first_id.is_empty() {
+                            s.wave_mode = 1
+                            s.filter = ""
+                            s.filtering = false
+                            let _ = s.sorts.remove(WAVE)
+                            s.queue.shuffle = false
+                            s.queue.start(WAVE, "Волна", idxs.clone(), .Some(0))
+                            set_wave(mut s, idxs.clone())
+                            s.ticket += 1
+                            s.playing = s.ticket
+                            s.ready = .None
+                            if ym_wave_autoplay {
+                                s.play = Play { song: .Some(idxs[0]), on: true, loading: true }
+                                s.orders.push(.Stop)
+                                WinWindow.ym_fetch(first_id)
+                                s.say("Моя волна запущена (${idxs.len()} треков)", .Plain, mut cmds)
+                            } else {
+                                s.play = Play { song: .Some(idxs[0]), on: false, loading: false }
+                            }
+                            ym_wave_autoplay = false
+                            s.stirs += 1
+                        }
+                    } else if !append {
+                        s.say("Моя волна пуста", .Grave, mut cmds)
+                    }
+                } else {
+                    s.say("Не удалось загрузить Мою волну", .Grave, mut cmds)
+                }
+                changed = true
+            } else if what == 55 {
+                if value == 0.0 {
+                    let b: [u8; 8192] = [0; 8192]
+                    let k = WinWindow.ym_result(55, mut b)
+                    let path = std.text.from_utf8_lossy(b[0..k]).trim()
+                    let raw = (try std.sys.Fs.read_text(path)).ok() ?? ""
+                    if !raw.is_empty() {
+                        let ls = sound.parse_lrc(raw)
+                        if !ls.is_empty() {
+                            s.words = .Timed([Verse { ms: l.ms, words: l.text.clone() } for l in ls])
+                        } else {
+                            s.words = .Plain(raw.lines())
+                        }
+                        s.stirs += 1
+                        changed = true
+                    } else {
+                        s.words = .Missing
+                        s.stirs += 1
+                        changed = true
+                    }
+                } else {
+                    s.words = .Missing
+                    s.stirs += 1
+                    changed = true
+                }
+            } else if what == 43 {
+                if value == 0.0 {
+                    s.say("yt-dlp установлен", .Plain, mut cmds)
+                    if !yt_pending_url.is_empty() {
+                        WinWindow.yt_fetch(yt_pending_url, yt_pending_dir, if yt_pending_save { 1 } else { 0 })
+                    }
+                } else {
+                    s.say("Не удалось установить yt-dlp", .Grave, mut cmds)
+                }
+                changed = true
+            } else if what >= 20 { menu.push(said(what, value, s)) } else { q.push(said(what, value, s)) }
+        }
+        while script < mode.script.len() && (std.sys.Clock.now() - began) / 1_000_000 >= mode.script[script].0 {
+            q.push(mode.script[script].1.clone())
+            script += 1
+        }
+        for m in q {
+            let _ = r.send(mut s, ui.app.MAIN, m.clone(), { mut s, move m, mut c => on(mut s, move m, mut c) })
+            changed = true
+        }
+        // The menus' go round once more, as keys do: a field that opens gets the keyboard only once it is drawn.
+        for m in menu { let _ = r.send(mut s, ui.app.MAIN, .Nothing, { mut _s, move _m, mut c => c.after(std.time.nanos(0), m.clone()) }) }
+        let ts: Vec<Told> = []
+        let _ = told.drain(mut ts)
+        for x in ts {
+            if x is .Primed && s.went[1] == 0 { s.went[1] = (t - began) / 1_000_000 }
+            s.told(x, mut cmds)
+            changed = true
+        }
+        let ns: Vec<News> = []
+        let _ = news.drain(mut ns)
+        if !ns.is_empty() {
+            l.loose = true
+            l.loose_at = t
+        }
+        for x in move ns {
+            if x is .SignedIn { .. } && s.went[0] == 0 { s.went[0] = (t - began) / 1_000_000 }
+            s.news(move x, mut cmds)
+            if (s.words is .Missing) && s.play.song is .Some(n) && n != lrc_tried_for {
+                lrc_tried_for = n
+                let song = s.lib.songs.get(n)
+                if !song.name.is_empty() {
+                    s.words = .Loading
+                    WinWindow.fetch_lyrics(song.by, song.name)
+                }
+            }
+            changed = true
+        }
+        // Messages that these want later go the usual way.
+        while cmds.pop() is .Some(e) {
+            if e is .After { delay_ns, msg } {
+                let _ = r.send(mut s, ui.app.MAIN, .Nothing, { mut _s, move _m, mut c => c.after(std.time.nanos(delay_ns), msg.clone()) })
+            }
+        }
+
+        // The song's panel and the lyrics show the line that is sung.
+        let verse = if (s.right is .Now | .Lyrics) && s.words is .Timed(vs) && verse_at(vs, s.play.at_ms) is .Some(i) { i + 1 } else { 0 }
+        if verse != l.verse {
+            l.verse = verse
+            changed = true
+        }
+
+        // Pictures
+        let ps: Vec<Painted> = []
+        let _ = painted.drain(mut ps)
+        for p in move ps {
+            match move p {
+                .Missing(w) => look.covers.missing(w)
+                .Here(x) => {
+                    if look.covers.has(x.want) { continue }
+                    // The open page's picture comes out softly when there was none before.
+                    if s.place is .List(_) && x.want.url == first_of(s.page_cover(look)) && look.covers.tint(x.want.url) is .None && WinWindow.still() == 0 {
+                        look.fade = 0.0
+                        look.fade_since = t
+                    }
+                    let tall = if x.tall > 0 { x.tall } else { x.side }
+                    if x.want.wide() && WinWindow.still() == 0 {
+                        look.wide = 0.0
+                        look.wide_since = t
+                    }
+                    let id = ui.ImageId.none()
+                    let _ = r.with_window(ui.app.MAIN) { mut w => id = w.upload_image(x.pixels, x.side.to_u64(), tall.to_u64()) }
+                    look.covers.put(x.want, id, tint_of(x.tokens), x.tokens, tall.to_f32() / x.side.to_f32())
+                    changed = true
+                }
+            }
+        }
+        for gone in look.covers.trim() { let _ = r.with_window(ui.app.MAIN) { mut w => w.release_image(gone) } }
+        // The page's own picture goes before the rest.
+        let page = first_of(s.page_cover(look))
+        let wants = look.covers.take_wanted()
+        for its in [true, false] { for w in wants { if (w.url == page) == its { let _ = chores.try_send(.Paint(w.clone())) } } }
+
+        // What the state wants of the others
+        if s.asks.any({ a => a is .Library }) { look.covers.forget_missing() }
+        if mode.lag > 0 { l.hands.pass(mut s, library, late, chores) } else { l.hands.pass(mut s, library, deck, chores) }
+        for w in std.mem.replace(mut s.wishes, []) {
+            if mode.quiet { continue }
+            match w {
+                .Fullscreen => WinWindow.fullscreen()
+                .Minimize => WinWindow.minimize()
+                .Maximize => WinWindow.maximize()
+                .Copy(x) => WinWindow.copy_text(x)
+                .PasteDialog => {
+                    let b: [u8; 4096] = [0; 4096]
+                    let k = WinWindow.paste(mut b)
+                    if k > 0 {
+                        let pasted = std.text.from_utf8_lossy(b[0..k]).trim()
+                        if !pasted.is_empty() {
+                            match s.dialog {
+                                .Some(.YouTube { save, .. }) => s.dialog = .Some(.YouTube { url: pasted, save })
+                                .Some(.YmToken { .. }) => s.dialog = .Some(.YmToken { text: pasted })
+                                .Some(.Make { songs, .. }) => s.dialog = .Some(.Make { name: pasted, songs: songs.clone() })
+                                .Some(.Words { list, about, .. }) => s.dialog = .Some(.Words { list: list.clone(), name: pasted, about: about.clone() })
+                                _ => {}
+                            }
+                            s.stirs += 1
+                            changed = true
+                        }
+                    }
+                }
+                .Folder => WinWindow.folder()
+                .DragWindow => WinWindow.drag(0)
+                .ZoomWindow => WinWindow.drag(1)
+                .Reveal(x) => WinWindow.reveal(if x.is_empty() { d.visuals } else { x })
+                .Say(_) => {}
+                .Browse(url) => WinAny.browse(url)
+                .Details => WinWindow.details("")
+                .YouTube { url, dir, save } => {
+                    if !save { s.wave_mode = 0 }
+                    yt_pending_url = url.clone()
+                    yt_pending_dir = dir.clone()
+                    yt_pending_save = save
+                    WinWindow.yt_fetch(url, dir, if save { 1 } else { 0 })
+                }
+                .YtDlpInstall => WinWindow.yt_install()
+                .YmSetToken(tok) => { let _ = WinWindow.ym_set_token(tok) }
+                .YmLogout => WinWindow.ym_logout()
+                .YmSync => WinWindow.ym_sync()
+                .YmPlaylist(kind) => WinWindow.ym_playlist(kind)
+                .YmFetch(id) => WinWindow.ym_fetch(id)
+                .YmWave => {
+                    WinWindow.yt_cancel()
+                    ym_wave_seen.clear()
+                    ym_wave_busy = true
+                    ym_wave_autoplay = true
+                    WinWindow.ym_wave(0)
+                }
+                .YmLike { id, add } => WinWindow.ym_like(id, if add { 1 } else { 0 })
+            }
+        }
+        l.follow(mut s, look, screen, mode.quiet)
+        if s.wave_mode == 1 && s.queue.from == WAVE && !ym_wave_busy && s.queue.rest.len() <= 2 && s.ym_enabled && !s.ym_user.is_empty() {
+            ym_wave_busy = true
+            WinWindow.ym_wave(1)
+        }
+
+        // The visual's newest picture (D3D11 -> RGBA8 -> Blood D3D12 external texture slot)
+        if s.stage {
+            let new = frame.with { mut f =>
+                if f.n != l.seen_frame && f.w > 0 && f.h > 0 && f.pixels.len() >= f.w * f.h * 4 {
+                    let _ = r.with_window(ui.app.MAIN) { mut w => let _ = w.upload_external(slot, f.pixels, f.w, f.h, .Rgba8) }
+                    l.seen_frame = f.n
+                    true
+                } else { false }
+            }
+            if new {
+                look.visual = ui.ImageId.external(slot)
+                changed = true
+            }
+        } else if !look.visual.is_none() {
+            // The window would hold on to the last picture, as large as itself.
+            look.visual = ui.ImageId.none()
+            let _ = r.with_window(ui.app.MAIN) { mut w => let _ = w.clear_external(slot) }
+        }
+
+        if !mode.quiet { l.tell_window(s, t) }
+        l.keeper.turn(s, d.state, chores, t)
+        if l.keeper.is_quiet(t) && l.forgetter.turn(mut s) is .Some((lists, songs)) {
+            let _ = library.try_send(.Forget { lists, songs })
+            l.loose = true
+            l.loose_at = t
+        }
+        if l.loose && t - l.loose_at > 1_500_000_000 && l.keeper.is_quiet(t) {
+            l.loose = false
+            let _ = chores.try_send(.Rest)
+        }
+        // Nothing is drawn for a window that nobody sees; it is drawn once when it is seen again.
+        // The clock's wish is only heard when the window is drawn.
+        let wants_ticks = s.play.on && !s.play.loading && !s.stage && !mode.hidden && WinAny.visible() != 0
+        if wants_ticks != ticked {
+            ticked = wants_ticks
+            r.invalidate(ui.app.MAIN)
+        }
+        if changed { owed = true }
+        if owed && (bare && !mode.hidden || !bare && WinAny.visible() != 0) {
+            owed = false
+            r.invalidate(ui.app.MAIN)
+        }
+
+        if !each((std.sys.Clock.now() - began) / 1_000_000, s) { break }
+        if mode.quiet {
+            if !told_time && s.lib.side.len() > 0 {
+                told_time = true
+                std.sys.Stdio.eprintln("library ${(std.sys.Clock.now() - began) / 1_000_000} ms")
+            }
+            if mode.from_ms > 0 && base.0 == 0 && (std.sys.Clock.now() - began) / 1_000_000 > mode.from_ms { base = (std.sys.Clock.now(), WinWindow.cpu(), turns) }
+            if mode.until_ms > 0 && (std.sys.Clock.now() - began) / 1_000_000 > mode.until_ms {
+                let _ = r.with_window(ui.app.MAIN) { mut w => if !mode.shot.is_empty() { let _ = w.screenshot(mode.shot) } }
+                let (fn_, fw, fh, fms) = frame.with { mut f => (f.n, f.w, f.h, f.gpu_ms) }
+                std.sys.Stdio.eprintln("song ${if s.song_now() is .Some(x) { x.name.clone() } else { "-" }} at ${s.play.at_ms} ms, on ${s.play.on}, started after ${s.took_ms} ms; $turns turns; pictures $fn_, ${fw}x${fh}, ${fms.to_f32()} ms; memory ${WinWindow.memory().to_u64()} MB, cpu ${(WinWindow.cpu() * 1000.0).to_u64()} ms; trouble: ${s.play.trouble} ${s.looks.trouble}")
+                if base.0 != 0 {
+                    let sec = (std.sys.Clock.now() - base.0).to_f64() / 1e9
+                    std.sys.Stdio.eprintln("of one core: ${((WinWindow.cpu() - base.1) / sec * 100.0).to_f32()} %, ${((turns - base.2).to_f64() / sec).to_f32()} turns a second")
+                }
+                for x in s.toasts { std.sys.Stdio.eprintln("says: ${x.text}") }
+                break
+            }
+        }
+    }
+    0
+}
+
+/// Creates or updates the temporary "Волна" playlist pinned above "Любимые треки".
+priv fn set_wave(mut s: State, idxs: Vec<u32>) {
+    let rows: Vec<Row> = []
+    for i in 0..idxs.len() { rows.push(Row { mark: "wave:$i", song: idxs[i] }) }
+    let total = rows.len()
+    s.lib.fresh(List { uri: WAVE, name: "Волна", about: "Временный плейлист по ссылке", cover: WAVE, rows, total, can_edit: false })
+    let had = s.lib.side.any({ x => x.uri == WAVE })
+    if !had {
+        for x in mut s.lib.side {
+            if x.pinned > 0 { x.pinned += 1 }
+        }
+        s.lib.side.insert(0, Side { uri: WAVE, name: "Волна", by: "По ссылке", cover: WAVE, mine: true, pinned: 1 }) ?? {}
+    }
+    s.lib.rev += 1
+}
+
+/// Tells the visuals' thread what it needs to know when it changes.
+priv fn Lines.follow(mut l: Lines, mut s: State, look: Look, screen: std.sync.Channel<ToScreen>, quiet: bool) needs { WinWindow } {
+    let size: (u64, u64) = if s.stage { ((s.w * s.scale * s.zoom + 0.5).to_u64(), (s.h * s.scale * s.zoom + 0.5).to_u64()) } else { (0, 0) }
+    if size != l.size {
+        l.size = size
+        let _ = screen.try_send(if s.stage { .On { w: size.0, h: size.1, look: if s.looks.at < s.looks.all.len() { s.looks.all[s.looks.at].id.clone() } else { s.look_wanted.clone() } } } else { .Off })
+    }
+    if s.looks.at < s.looks.all.len() && s.looks.rev != l.look_rev {
+        l.look_rev = s.looks.rev
+        let id = s.looks.all[s.looks.at].id.clone()
+        let set = s.look_settings()
+        if id != l.look {
+            l.look = id.clone()
+            let _ = screen.try_send(.Pick(id))
+        }
+        if set.len() != l.set.len() || (for i in 0..set.len() { if set[i].name != l.set[i].name || set[i].value != l.set[i].value { break true } } else { false }) {
+            l.set = set.clone()
+            let _ = screen.try_send(.Set(set))
+        }
+    }
+    if s.song_now() is .Some(x) && l.tokens_of != x.cover {
+        let ts = look.covers.tokens(x.cover)
+        if !ts.is_empty() || x.cover.is_empty() {
+            l.tokens_of = x.cover.clone()
+            let _ = screen.try_send(.Tokens(ts))
+        }
+    }
+    if quiet { return }
+    let lights = !s.stage || s.awake
+    if lights != l.lights {
+        l.lights = lights
+        if !lights { WinWindow.hide_pointer() }
+    }
+}
+
+/// A slow player, for tests.
+priv fn pass_late(ms: u64, from: std.sync.Channel<ToPlayer>, to: std.sync.Channel<ToPlayer>) needs { std.sys.Clock } {
+    loop {
+        let m = (try from.recv()).ok() ?? return
+        std.sys.Clock.sleep(std.time.millis(ms.to_i64()))
+        let _ = to.try_send(m)
+    }
+}
+
+/// How the sliders of the visual that shows stand, as it is packed: only those that were moved.
+pub fn State.look_settings(s: State) -> Vec<shader.Setting> {
+    if s.looks.at >= s.looks.all.len() { return [] }
+    let id = s.looks.all[s.looks.at].id.clone()
+    let set: Vec<shader.Setting> = []
+    for k in s.looks.all[s.looks.at].sliders { if s.looks.set.get_cloned("$id/${k.name}") is .Some(x) {
+        // Options go by their names, switches by true and false, the rest as a number.
+        let at = std.f32.max(x, 0.0).to_u64()
+        let value = if k.name == FROM_COVER { "$at" } else if k.options.is_empty() { "$x" } else if k.options.len() == 2 && k.options[1] == "on" { if at == 1 { "true" } else { "false" } } else if at < k.options.len() { k.options[at].clone() } else { continue }
+        set.push(shader.Setting { name: k.name.clone(), value })
+    } }
+    set
+}
+
+/// Updates the window title to reflect the current track.
+priv fn Lines.tell_window(mut l: Lines, s: State, t: u64) needs { WinWindow } {
+    let is: (u64, bool, u32) = if s.play.song is .Some(n) { (s.playing + 1, s.play.on, n) } else { (0, false, 0) }
+    let at = s.play.at_ms.to_i64()
+    let ought = l.shown_at + (if s.play.on { ((t - l.shown_since) / 1_000_000).to_i64() } else { 0 })
+    let jumped = (at - ought).abs() > 1500
+    if is == l.shown && !jumped { return }
+    if s.song_now() is .Some(x) {
+        WinWindow.now(x.name, x.by, x.album, x.ms.to_f64() / 1000.0, at.to_f64() / 1000.0, if s.play.on { 1 } else { 2 })
+    } else { WinWindow.now("", "", "", 0.0, 0.0, 0) }
+    l.shown = is
+    l.shown_at = at
+    l.shown_since = t
+}
+
+/// Unused on Windows local player (kept for compatibility with settings layout).
+pub const KEEP_SONGS: u64 = 0
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, sound.Win, ui.WindowHost, WinAny, WinWindow, visuals.win.WinGpu } {
+        run_app(Mode {}, { _ms, _s => true })
+    }
+}

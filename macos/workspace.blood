@@ -1,4 +1,4 @@
 Workspace {
-    members: ["app/bloodify", "vorbis", "sound", "visuals", "visuals/metal"]
+    members: ["app/bloodplayer", "vorbis", "sound", "visuals", "visuals/metal"]
     toolchain: "0.0.23"
 }
