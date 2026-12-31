@@ -250,6 +250,7 @@ priv fn window_loop(
         let scripted = script < mode.script.len()
         // The first round doesn't wait: the window is dressed after it.
         if turns < 3 { r.wake_now() }
+        s.shelve()
         let on_ = r.next(
             mut s,
             { s, mut sh =>
@@ -1419,6 +1420,7 @@ priv fn sync_offline_list(mut s: State) needs { MacWindow } {
     if rows.is_empty() {
         s.lib.side.retain { x => x.uri != OFFLINE }
         s.lib.rev += 1
+        s.shelve()
         return
     }
     let total = rows.len()
@@ -1435,6 +1437,7 @@ priv fn sync_offline_list(mut s: State) needs { MacWindow } {
         s.lib.side.insert(0, Side { uri: OFFLINE, name: "Скачанные треки", by: "Офлайн", cover: OFFLINE, mine: true, pinned: 2, length: total }) ?? {}
     }
     s.lib.rev += 1
+    s.shelve()
 }
 
 /// Updates the internal Wave list without pinning it into the Library sidebar (Wave lives on Home).
@@ -1445,6 +1448,7 @@ priv fn set_wave(mut s: State, idxs: Vec<u32>) {
     s.lib.fresh(List { uri: WAVE, name: "Волна", about: "Моя волна", cover: WAVE, rows, total, can_edit: false })
     s.lib.side.retain { x => x.uri != WAVE }
     s.lib.rev += 1
+    s.shelve()
 }
 
 /// Tells the visuals' thread what it needs to know when it changes.

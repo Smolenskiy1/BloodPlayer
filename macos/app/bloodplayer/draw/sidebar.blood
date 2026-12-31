@@ -115,6 +115,7 @@ fn draw_sidebar(mut v: ui.View<Msg>, look: Look, s: State) {
 /// The thing `k` of the library as it shows: a line of words, a line with its cover, or a cover.
 fn draw_thing(mut v: ui.View<Msg>, look: Look, s: State, k: u64, c: Cells, small: bool, here: str, goal: Target) {
     let i = s.shelf[k].i
+    if i >= s.lib.side.len() { return }
     let x = s.lib.side[i]
     let on = !x.folder && here == x.uri
     let playing = !x.uri.is_empty() && s.queue.from == x.uri
