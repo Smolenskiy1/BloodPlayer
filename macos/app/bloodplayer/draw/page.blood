@@ -253,7 +253,13 @@ fn draw_head(mut v: ui.View<Msg>, look: Look, s: State, w: f32, l: List, early: 
                 let size = fit(mut v, look, l.name, room)
                 v.text_box("name", l.name, .Fill, px(size * 1.24), v.style(type_of(size, TITLES, 0xffffff)))
                 v.describe_heading()
-                if !l.about.is_empty() { line(mut v, "about", l.about, .Fill, type_of(14.5, REGULAR, 0xb9adaf)) }
+                if !l.about.is_empty() {
+                    if round {
+                        v.text("about", l.about, v.style(type_of(14.5, REGULAR, 0xb9adaf)))
+                    } else {
+                        line(mut v, "about", l.about, .Fill, type_of(14.5, REGULAR, 0xb9adaf))
+                    }
+                }
                 v.spacer("s", .Fill, px(4.0))
                 if !round { v.row("facts", ui.Box { gap: 6.0, align: .Center }) { v =>
                     if !l.by.is_empty() && !round { words_button(mut v, "by", l.by, type_of(14.5, HALF, TEXT), .Open(.Card(l.by_uri.clone()))) }

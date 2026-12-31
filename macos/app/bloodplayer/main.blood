@@ -477,6 +477,22 @@ priv fn window_loop(
                                 s.lib.lists.insert(key.clone(), lst)
                                 side_touched = true
                             }
+                            let open_key = s.place.key()
+                            if (try s.lib.lists.get(open_key)).ok() is .Some(ol) {
+                                let ol_touched = false
+                                for sh in mut ol.shelves {
+                                    for c in mut sh.cards {
+                                        if c.cover == key || c.uri == key {
+                                            c.cover = cover.clone()
+                                            ol_touched = true
+                                        }
+                                    }
+                                }
+                                if ol_touched {
+                                    s.lib.lists.insert(open_key, ol)
+                                    side_touched = true
+                                }
+                            }
                             if touched || side_touched {
                                 if side_touched { s.lib.rev += 1 }
                                 s.shelf_rev += 1
@@ -882,12 +898,14 @@ priv fn window_loop(
                     let k = MacWindow.ym_result(68, mut b)
                     let payload = std.text.from_utf8_lossy(b[0..k])
                     let parts = payload.split("\n")
-                    if parts.len() >= 5 {
+                    if parts.len() >= 7 {
                         let auri = parts[0].trim()
                         let aname = parts[1].trim()
                         let avcov = parts[2].trim()
-                        let tr_tsv = parts[3].trim()
-                        let al_tsv = parts[4].trim()
+                        let bncov = parts[3].trim()
+                        let adesc = parts[4].trim()
+                        let tr_tsv = parts[5].trim()
+                        let al_tsv = parts[6].trim()
                         let rows: Vec<Row> = []
                         let tr_raw = (try std.sys.Fs.read_text(tr_tsv)).ok() ?? ""
                         for ln in tr_raw.split("\n") {
@@ -916,11 +934,12 @@ priv fn window_loop(
                             let aid = c[0].trim()
                             let atitle = c[1].trim()
                             let ayear = if c.len() >= 3 { c[2].trim() } else { "" }
-                            al_cards.push(Card { uri: "ym:album:$aid", name: atitle, by: aname.clone(), note: ayear, cover: "ym:album:$aid" })
+                            let al_cov = if c.len() >= 5 && !c[4].trim().is_empty() { c[4].trim() } else { "ym:album:$aid" }
+                            al_cards.push(Card { uri: "ym:album:$aid", name: atitle, by: aname.clone(), note: ayear, cover: al_cov })
                         }
                         let shelves: Vec<Shelf> = if !al_cards.is_empty() { [Shelf { name: "Альбомы", cards: al_cards }] } else { [] }
                         let total = rows.len()
-                        s.lib.fresh(List { uri: auri.clone(), name: aname, about: "Яндекс Музыка", cover: avcov.clone(), rows, total, shelves, can_edit: false })
+                        s.lib.fresh(List { uri: auri.clone(), name: aname, about: adesc, cover: avcov.clone(), banner: bncov, rows, total, shelves, can_edit: false })
                         if !avcov.is_empty() {
                             for sh in mut s.home {
                                 for c in mut sh.cards {

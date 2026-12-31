@@ -77,7 +77,7 @@ pub fn Covers.get(c: Covers, url: str, big: bool) -> ui.ImageId {
 
 /// An artist's wide picture.
 pub fn Covers.wide(c: Covers, url: str) -> Option<view Cover> from { c } {
-    if !url.starts_with("https://") && !url.starts_with("pretend:") { return .None }
+    if !url.starts_with("https://") && !url.starts_with("file:") && !url.starts_with("pretend:") { return .None }
     let key = Want { url: url.clone(), side: WIDE }
     if c.all.get_view(key) is .Some(x) {
         x.used.set(c.frame)

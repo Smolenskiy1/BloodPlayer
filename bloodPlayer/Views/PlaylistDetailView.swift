@@ -225,8 +225,22 @@ struct PlaylistDetailView: View {
                         .padding(.horizontal, 4)
                     }
 
-                    // Yandex Music Artist Page: Discography & Similar Artists shelves
+                    // Yandex Music Artist Page: Bio, Discography & Similar Artists shelves
                     if let artistInfo = store.ymArtistPages[playlistURI] {
+                        if !artistInfo.description.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text("Об авторе")
+                                    .font(.system(size: 20, weight: .bold, design: .rounded))
+                                    .foregroundStyle(.white)
+                                Text(artistInfo.description)
+                                    .font(.system(size: 14))
+                                    .foregroundStyle(Palette.dim)
+                                    .lineSpacing(3)
+                            }
+                            .padding(.horizontal, 16)
+                            .padding(.top, 20)
+                        }
+
                         if !artistInfo.albums.isEmpty {
                             VStack(alignment: .leading, spacing: 12) {
                                 Text("Альбомы")
@@ -302,9 +316,25 @@ struct PlaylistDetailView: View {
         .background(
             ZStack(alignment: .top) {
                 Palette.background
-                Palette.pageHeaderGradient(tint: effectiveTint)
-                    .frame(height: 460)
-                    .animation(.easeInOut(duration: 0.35), value: store.waveMode)
+                if let pl = playlist, pl.kind == .localArtist, let cover = pl.coverRef, !cover.isEmpty {
+                    ZStack(alignment: .bottom) {
+                        CoverView(coverRef: cover, placeholder: .track, cornerRadius: 0)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 300)
+                            .clipped()
+                            .opacity(0.42)
+                        LinearGradient(
+                            colors: [.black.opacity(0.2), Palette.background.opacity(0.85), Palette.background],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                        .frame(height: 300)
+                    }
+                } else {
+                    Palette.pageHeaderGradient(tint: effectiveTint)
+                        .frame(height: 460)
+                        .animation(.easeInOut(duration: 0.35), value: store.waveMode)
+                }
             }
             .ignoresSafeArea()
         )

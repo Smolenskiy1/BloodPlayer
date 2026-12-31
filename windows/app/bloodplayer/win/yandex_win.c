@@ -557,21 +557,45 @@ static void url_encode_utf8(const char *in, char *out, size_t cap) {
     out[o] = '\0';
 }
 
-static void format_cover_url(const char *cover_uri, char *out, size_t cap) {
+static void format_cover_url_size(const char *cover_uri, const char *size_str, char *out, size_t cap) {
     out[0] = '\0';
     if (!cover_uri || !cover_uri[0]) return;
     char tmp[512];
     const char *pct = strstr(cover_uri, "%%");
     if (pct) {
         size_t pre = (size_t)(pct - cover_uri);
-        if (pre >= sizeof(tmp) - 16) return;
+        if (pre >= sizeof(tmp) - 24) return;
         memcpy(tmp, cover_uri, pre);
-        snprintf(tmp + pre, sizeof(tmp) - pre, "400x400%s", pct + 2);
+        snprintf(tmp + pre, sizeof(tmp) - pre, "%s%s", size_str, pct + 2);
     } else {
         strncpy(tmp, cover_uri, sizeof(tmp) - 1);
         tmp[sizeof(tmp) - 1] = '\0';
     }
     snprintf(out, cap, "https://%s", tmp);
+}
+
+static void format_cover_url(const char *cover_uri, char *out, size_t cap) {
+    format_cover_url_size(cover_uri, "400x400", out, cap);
+}
+
+static const char *find_obj_end(const char *open_brace, const char *limit) {
+    int depth = 0;
+    bool in_str = false, esc = false;
+    for (const char *q = open_brace; q < limit && *q; q++) {
+        if (in_str) {
+            if (esc) esc = false;
+            else if (*q == '\\') esc = true;
+            else if (*q == '"') in_str = false;
+        } else {
+            if (*q == '"') in_str = true;
+            else if (*q == '{') depth++;
+            else if (*q == '}') {
+                depth--;
+                if (depth == 0) return q + 1;
+            }
+        }
+    }
+    return limit;
 }
 
 static bool range_has_explicit(const char *start, const char *end) {
@@ -2067,7 +2091,7 @@ static DWORD WINAPI ym_artist_thread(LPVOID param) {
     DeleteFileW(tmp);
     if (!js) { free(waid); bl_push_event_ext(58, 1.0); return 0; }
 
-    char aname[256] = {0}, acov[512] = {0}, acurl[600] = {0}, av_uri[1024] = {0};
+    char aname[256] = {0}, acov[512] = {0}, acurl[600] = {0}, ogcov[512] = {0}, ogurl[600] = {0}, adesc[512] = {0}, listeners[64] = {0}, av_uri[1024] = {0}, bg_uri[1024] = {0};
     const char *ar_obj = strstr(js, "\"artist\"");
     const char *pop_sec = strstr(js, "\"popularTracks\"");
     const char *alb_sec = strstr(js, "\"albums\"");
@@ -2079,12 +2103,34 @@ static DWORD WINAPI ym_artist_thread(LPVOID param) {
             const char *up = strstr(cp, "\"uri\"");
             if (up && up < ar_end) json_str(up, "uri", acov, sizeof(acov));
         }
+        const char *ogp = strstr(ar_obj, "\"ogImage\"");
+        if (ogp && ogp < ar_end) json_str(ogp, "ogImage", ogcov, sizeof(ogcov));
+        const char *dp = strstr(ar_obj, "\"description\"");
+        if (dp && dp < ar_end) {
+            const char *tp = strstr(dp, "\"text\"");
+            if (tp && tp < ar_end) json_str(tp, "text", adesc, sizeof(adesc));
+            else json_str(dp, "description", adesc, sizeof(adesc));
+        }
+        const char *st = strstr(ar_obj, "\"lastMonthListeners\"");
+        if (st && st < ar_end) json_num(st, "lastMonthListeners", listeners, sizeof(listeners));
     }
-    format_cover_url(acov, acurl, sizeof(acurl));
+    for (char *q = adesc; *q; q++) {
+        if (*q == '\r' || *q == '\n' || *q == '\t') *q = ' ';
+    }
+    if (!adesc[0] && listeners[0] && strcmp(listeners, "0") != 0) {
+        snprintf(adesc, sizeof(adesc), "Слушателей за месяц: %s", listeners);
+    }
+    format_cover_url_size(acov, "600x600", acurl, sizeof(acurl));
+    format_cover_url_size(ogcov[0] ? ogcov : acov, "1000x1000", ogurl, sizeof(ogurl));
     if (acurl[0]) {
         char av_fname[96];
         snprintf(av_fname, sizeof(av_fname), "ym_ar_p_%s.jpg", artist_id);
         ym_download_and_push_cover(cache_dir, uri_str, av_fname, acurl, av_uri, sizeof(av_uri));
+    }
+    if (ogurl[0]) {
+        char bg_fname[96];
+        snprintf(bg_fname, sizeof(bg_fname), "ym_ar_bg_%s.jpg", artist_id);
+        ym_download_and_push_cover(cache_dir, "", bg_fname, ogurl, bg_uri, sizeof(bg_uri));
     }
 
     wchar_t tr_tsv[MAX_PATH], al_tsv[MAX_PATH];
@@ -2106,35 +2152,39 @@ static DWORD WINAPI ym_artist_thread(LPVOID param) {
     FILE *af = _wfopen(al_tsv, L"wb");
     if (af) {
         if (alb_sec) {
-            const char *sec_end = strstr(alb_sec, "\"alsoAlbums\"");
-            if (!sec_end) sec_end = strstr(alb_sec, "\"similarArtists\"");
-            if (!sec_end) sec_end = alb_sec + strlen(alb_sec);
-            const char *p = alb_sec;
+            const char *arr_start = strchr(alb_sec, '[');
+            const char *sec_end = alb_sec + strlen(alb_sec);
+            const char *p = arr_start ? arr_start + 1 : alb_sec;
             int al_cnt = 0;
-            while (al_cnt < 24 && (p = strstr(p, "\"id\"")) != NULL && p < sec_end) {
-                char aid[64] = {0}, atitle[512] = {0}, ayear[32] = {0}, alcov[512] = {0}, alurl[600] = {0};
-                const char *nx = json_num(p, "id", aid, sizeof(aid));
-                if (!nx || nx >= sec_end) break;
-                const char *next_id = strstr(nx, "\"id\"");
-                const char *obj_end = (next_id && next_id < sec_end) ? next_id : sec_end;
-                const char *tp = strstr(nx, "\"title\"");
+            while (al_cnt < 24 && p < sec_end) {
+                while (p < sec_end && (*p == ' ' || *p == '\n' || *p == '\r' || *p == '\t' || *p == ',')) p++;
+                if (p >= sec_end || *p == ']') break;
+                if (*p != '{') { p++; continue; }
+                const char *obj_end = find_obj_end(p, sec_end);
+                char aid[64] = {0}, atitle[512] = {0}, ayear[32] = {0}, alcov[512] = {0}, alurl[600] = {0}, al_local[1024] = {0};
+                json_num(p, "id", aid, sizeof(aid));
+                const char *tp = strstr(p, "\"title\"");
                 if (tp && tp < obj_end) json_str(tp, "title", atitle, sizeof(atitle));
-                const char *yp = strstr(nx, "\"year\"");
+                const char *yp = strstr(p, "\"year\"");
                 if (yp && yp < obj_end) json_num(yp, "year", ayear, sizeof(ayear));
-                const char *cp = strstr(nx, "\"coverUri\"");
+                const char *cp = strstr(p, "\"coverUri\"");
                 if (cp && cp < obj_end) json_str(cp, "coverUri", alcov, sizeof(alcov));
+                if (!alcov[0]) {
+                    const char *ogp = strstr(p, "\"ogImage\"");
+                    if (ogp && ogp < obj_end) json_str(ogp, "ogImage", alcov, sizeof(alcov));
+                }
                 format_cover_url(alcov, alurl, sizeof(alurl));
                 if (aid[0] && atitle[0]) {
-                    fprintf(af, "%s\t%s\t%s\t%s\n", aid, atitle, ayear, alurl);
                     if (alurl[0]) {
                         char ak[96], afn[96];
                         snprintf(ak, sizeof(ak), "ym:album:%s", aid);
                         snprintf(afn, sizeof(afn), "ym_al_%s.jpg", aid);
-                        ym_download_and_push_cover(cache_dir, ak, afn, alurl, NULL, 0);
+                        ym_download_and_push_cover(cache_dir, ak, afn, alurl, al_local, sizeof(al_local));
                     }
+                    fprintf(af, "%s\t%s\t%s\t%s\t%s\n", aid, atitle, ayear, alurl, al_local);
                     al_cnt++;
                 }
-                p = nx;
+                p = obj_end;
             }
         }
         fclose(af);
@@ -2144,7 +2194,7 @@ static DWORD WINAPI ym_artist_thread(LPVOID param) {
     char tr_u8[MAX_PATH * 3], al_u8[MAX_PATH * 3], res[4096];
     WideCharToMultiByte(CP_UTF8, 0, tr_tsv, -1, tr_u8, (int)sizeof(tr_u8) - 1, NULL, NULL);
     WideCharToMultiByte(CP_UTF8, 0, al_tsv, -1, al_u8, (int)sizeof(al_u8) - 1, NULL, NULL);
-    int rn = snprintf(res, sizeof(res), "%s\n%s\n%s\n%s\n%s", uri_str, aname[0] ? aname : artist_name, av_uri, tr_u8, al_u8);
+    int rn = snprintf(res, sizeof(res), "%s\n%s\n%s\n%s\n%s\n%s\n%s", uri_str, aname[0] ? aname : artist_name, av_uri, bg_uri, adesc, tr_u8, al_u8);
     ym_set_buf(g_ym_artist_res, &g_ym_artist_len, sizeof(g_ym_artist_res), res, (rn > 0) ? (size_t)rn : 0);
     bl_push_event_ext(58, 0.0);
     ym_spawn_covers(tr_tsv);

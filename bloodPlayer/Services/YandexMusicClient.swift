@@ -507,7 +507,8 @@ actor YandexMusicClient {
 
         let name = artistDict["name"] as? String ?? "Автор"
         let coverRef = Self.extractCoverURI(from: artistDict["cover"] as? [String: Any])
-            ?? (artistDict["ogImage"] as? String).map { "https://" + $0.replacingOccurrences(of: "%%", with: "600x600") }
+            .map { $0.replacingOccurrences(of: "400x400", with: "600x600") }
+            ?? (artistDict["ogImage"] as? String).flatMap { $0.isEmpty ? nil : "https://" + $0.replacingOccurrences(of: "%%", with: "1000x1000") }
 
         let descText: String
         if let descDict = artistDict["description"] as? [String: Any] {
@@ -534,7 +535,9 @@ actor YandexMusicClient {
             let aName = artistNames.isEmpty ? name : artistNames.joined(separator: ", ")
             let year = dict["year"] as? Int
             let trackCount = dict["trackCount"] as? Int ?? 0
-            let aCover = (dict["coverUri"] as? String).map { "https://" + $0.replacingOccurrences(of: "%%", with: "400x400") }
+            let aCover = (dict["coverUri"] as? String).flatMap { $0.isEmpty ? nil : "https://" + $0.replacingOccurrences(of: "%%", with: "400x400") }
+                ?? Self.extractCoverURI(from: dict["cover"] as? [String: Any])
+                ?? (dict["ogImage"] as? String).flatMap { $0.isEmpty ? nil : "https://" + $0.replacingOccurrences(of: "%%", with: "400x400") }
             return YMAlbumSummary(
                 id: id,
                 title: title,
