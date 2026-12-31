@@ -7,26 +7,38 @@ fn draw_home_head(mut v: ui.View<Msg>, look: Look, s: State) {
         v.text_box("hello", hello, .Fill, px(60.0), v.style(type_of(50.0 * look.title, TITLES, 0xffffff)))
         v.describe_heading()
         v.spacer("s", .Fill, px(16.0))
-        if s.recent.is_empty() && s.home.is_empty() {
-            let local_n = if s.lib.list(LOCAL) is .Some(l) { l.rows.len() } else { 0 }
-            if local_n == 0 {
-                nothing(mut v, s.way(), "guest", "music.note.list", "Добавьте папку с музыкой (MP3, FLAC, OGG, WAV, M4A, AAC), чтобы начать.") { v =>
-                    pill(mut v, "add", "Добавить папку", "", true, .AddFolder)
+        let use_ym = s.ym_enabled && !s.ym_user.is_empty() && !s.offline
+        let local_n = if s.lib.list(LOCAL) is .Some(l) { l.rows.len() } else { 0 }
+        let wave_on = s.play.on && (if use_ym { s.queue.from == WAVE && s.wave_mode == 1 } else { s.queue.from == LOCAL || (s.queue.from == WAVE && s.wave_mode == 0) })
+        let card_grad = if use_ym {
+            ui.Gradient { from: ink(0xffc928), to: ink(0xff5214), vertical: false }
+        } else {
+            ui.Gradient { from: ink(0x7c3aed), to: ink(0x2563eb), vertical: false }
+        }
+        v.stack("wave_card", ui.Box { w: .Fill, h: px(228.0), style: v.style(ui.Style { radius: 22.0, gradient: .Some(card_grad), border_w: 1.0, border: .Some(white(0.18)), clip_children: true }) }) { v =>
+            v.row("top_row", ui.Box { h: .Hug, align: .Center, pad: ui.Insets.all(16.0) }) { v =>
+                v.row("badge", ui.Box { w: .Hug, h: px(26.0), gap: 6.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0), style: v.style(ui.Style { corners: .Capsule, bg: .Some(ink(0x000000, 0.24)) }) }) { v =>
+                    symbol(mut v, s.way(), "bi", if use_ym { "waveform" } else { "arrow.down.circle.fill" }, 14.0, 11.0, 2, ink(0xffffff))
+                    v.text("bt", if use_ym { "Я.Музыка" } else { "Офлайн" }, v.style(type_of(12.0, HALF, 0xffffff)))
                 }
-            } else {
-                nothing(mut v, s.way(), "ready", "music.note.list", "На этом ПК ${count(local_n)} треков, готовых к воспроизведению.") { v =>
-                    pill(mut v, "local", "Открыть «На этом ПК»", "", true, .Go(.List(LOCAL)))
+                v.space()
+                if !use_ym && local_n == 0 {
+                    pill(mut v, "add", "Добавить папку", "", false, .AddFolder)
                 }
             }
-            return
-        }
-        let k = s.tiles()
-        let n = std.num.min(s.recent.len(), 2 * k)
-        let w = (s.inner_w() - 12.0 * (k - 1).to_f32()) / k.to_f32()
-        let i: u64 = 0
-        while i < n {
-            v.row_ix(i, ui.Box { h: px(76.0), gap: 12.0 }) { v => for j in i..std.num.min(i + k, n) { draw_tile(mut v, look, s, j, s.recent[j], w) } }
-            i += k
+            v.col("center", ui.Box { w: .Fill, h: .Fill, gap: 12.0, align: .Center, justify: .Center }) { v =>
+                let click_msg: Msg = if wave_on { .Toggle } else if use_ym { .WaveMode(1) } else { .PlayList { uri: LOCAL, mixed: true } }
+                let btn_st = v.style(ui.Style { corners: .Circle, bg: .Some(ink(0x000000, 0.26)), hover_bg: .Some(ink(0x000000, 0.36)), border_w: 1.5, border: .Some(white(0.45)), shadow_blur: 24.0, shadow_dy: 6.0, shadow_alpha: 0.35 })
+                v.stack("play_wave", ui.Box { w: px(74.0), h: px(74.0), style: btn_st }) { v =>
+                    unseen(mut v, "b", if wave_on { "Пауза" } else { "Запустить волну" }, ui.Style { corners: .Circle, bg: .Some(ui.Color.clear()) }, click_msg)
+                    sign(mut v, look, "i", if wave_on { "pause" } else { "play" }, 74.0, 30.0, 0xffffff, true)
+                }
+                v.col("meta", ui.Box { gap: 2.0, align: .Center }) { v =>
+                    v.text("wt", if use_ym { "Моя волна" } else { "Локальная волна" }, v.style(type_of(24.0, BOLD, 0xffffff)))
+                    let sub = if use_ym { "Подстраивается под ваш вкус" } else if local_n > 0 { "${count(local_n)} треков · на этом ПК" } else { "Добавьте папку с музыкой" }
+                    v.text("ws", sub, v.style(ui.Style { color: .Some(white(0.84)), font: ui.Font.sized(13.5, MEDIUM) }))
+                }
+            }
         }
     }
 }

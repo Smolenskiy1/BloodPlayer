@@ -234,12 +234,8 @@ pub fn State.page(s: State) -> Page {
     }
 }
 
-/// The head of Home: a greeting, and what was heard last in two lines of tiles.
-pub fn State.home_hero(s: State) -> f32 {
-    if s.recent.is_empty() { return if s.home.is_empty() { 488.0 } else { 178.0 } }
-    let n = std.num.min(s.recent.len(), 2 * s.tiles())
-    160.0 + ((n + s.tiles() - 1) / s.tiles()).to_f32() * 76.0 + 20.0
-}
+/// The head of Home: a greeting and the centered Wave hero card.
+pub fn State.home_hero(_s: State) -> f32 { 392.0 }
 pub fn State.tiles(s: State) -> u64 { if s.inner_w() > 860.0 { 4 } else if s.inner_w() > 620.0 { 3 } else { 2 } }
 
 pub fn State.off(s: State) -> f32 { s.scroll.get_cloned(s.place.key()) ?? 0.0 }

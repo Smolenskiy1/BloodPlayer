@@ -18,7 +18,7 @@ fn State.light_before(s: State, look: Look) -> ui.Color {
         .List(u) => if u == LIKED { return ink(0x8a0a1e) } else if u == WAVE { return if s.wave_mode == 1 { ink(0xd9480f) } else { ink(0x1e40af) } } else { s.page_cover(look) }
         .Search | .Settings | .Equalizer => return ink(0x1a1012)
         .Shelf { of, .. } => if s.lib.list(of) is .Some(l) { l.cover.clone() } else { "" }
-        .Home => if s.song_now() is .Some(n) { n.cover.clone() } else { "" }
+        .Home => return if s.ym_enabled && !s.ym_user.is_empty() && !s.offline { ink(0xb45309) } else { ink(0x3730a3) }
     }
     if look.covers.tint(url) is .Some(t) { if look.fade < 1.0 && (s.place is .List(_)) { mix(ink(0x4a0d18), ink(t), look.fade) } else { ink(t) } } else { ink(0x4a0d18) }
 }
