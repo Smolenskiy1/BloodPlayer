@@ -1313,8 +1313,13 @@ final class PlayerStore {
             }
         }
 
-        // Load lyrics in background (fast early-abort LRCLIB)
-        fetchLyricsForCurrentSong()
+        // Reset stale lyrics; fetch lazily only when the Lyrics tab is open
+        lyricsGeneration &+= 1
+        currentLyrics = nil
+        isLoadingLyrics = false
+        if fullscreenMode == .lyrics || (fullscreenMode == .visualizer && visualizerShowLyrics) {
+            fetchLyricsForCurrentSong()
+        }
 
         // Fast path: play local or already-downloaded offline file immediately (0 network latency)
         if let localOffline = offlineFileURL(for: song) {
@@ -1656,7 +1661,12 @@ final class PlayerStore {
                     )
                 }
             }
-            fetchLyricsForCurrentSong()
+            lyricsGeneration &+= 1
+            currentLyrics = nil
+            isLoadingLyrics = false
+            if fullscreenMode == .lyrics || (fullscreenMode == .visualizer && visualizerShowLyrics) {
+                fetchLyricsForCurrentSong()
+            }
             maybeLoadMoreYMWave()
             return
         }

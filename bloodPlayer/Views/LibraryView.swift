@@ -500,21 +500,6 @@ struct LibraryView: View {
 
                         Button {
                             #if canImport(UIKit)
-                            DocumentPickerPresenter.shared.presentFolderPicker { url in
-                                store.addLocalFolder(url: url)
-                            }
-                            #endif
-                        } label: {
-                            Label("Добавить папку", systemImage: "folder.badge.plus")
-                                .font(.system(size: 14, weight: .medium))
-                                .foregroundStyle(Palette.bright)
-                                .padding(.leading, activeFilter == .all ? 18 : 0)
-                        }
-                        .listRowSeparator(.hidden)
-                        .listRowBackground(Palette.background)
-
-                        Button {
-                            #if canImport(UIKit)
                             DocumentPickerPresenter.shared.presentAudioFilesPicker { urls in
                                 store.importAudioFiles(urls: urls)
                             }

@@ -61,24 +61,11 @@ struct SettingsView: View {
                 }
             } header: {
                 Text("Яндекс Музыка")
-            } footer: {
-                Text("Токен хранится исключительно в iOS Keychain (kSecAttrAccessibleAfterFirstUnlock). При выключении модуля элементы Яндекс Музыки полностью скрываются, а токен сохраняется — удалить его можно кнопкой «Выйти». «Анти-цензура» автоматически подставляет Explicit-версию из каталога ЯМ, если она доступна.")
             }
             .listRowBackground(Palette.surface)
 
             // Local Library
             Section {
-                Button {
-                    #if canImport(UIKit)
-                    DocumentPickerPresenter.shared.presentFolderPicker { url in
-                        store.addLocalFolder(url: url)
-                    }
-                    #endif
-                } label: {
-                    Label("Добавить папку с музыкой", systemImage: "folder.badge.plus")
-                        .foregroundStyle(Palette.text)
-                }
-
                 Button {
                     #if canImport(UIKit)
                     DocumentPickerPresenter.shared.presentAudioFilesPicker { urls in
@@ -130,8 +117,6 @@ struct SettingsView: View {
                 }
             } header: {
                 Text("Локальная медиатека")
-            } footer: {
-                Text("Если кнопка «Открыть» для папки не срабатывает на вашем iPhone (ограничение sideload-подписи), используйте «Импортировать аудиофайлы» или просто скопируйте треки в Файлы → На iPhone → bloodPlayer и нажмите «Пересканировать».")
             }
             .listRowBackground(Palette.surface)
 
@@ -173,8 +158,6 @@ struct SettingsView: View {
                 }
             } header: {
                 Text("Звук и визуализаторы")
-            } footer: {
-                Text("Отключение шейдеров полностью выключает GPU-рендеринг и FFT-анализ — заметно снижает нагрев и расход батареи.")
             }
             .listRowBackground(Palette.surface)
         }

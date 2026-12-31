@@ -524,10 +524,10 @@ struct PlaylistDetailView: View {
                 }
 
                 if pl.kind == .localLibrary {
-                    PillButton(title: "Добавить папку", systemImage: "folder.badge.plus") {
+                    PillButton(title: "Импортировать", systemImage: "doc.badge.plus") {
                         #if canImport(UIKit)
-                        DocumentPickerPresenter.shared.presentFolderPicker { url in
-                            store.addLocalFolder(url: url)
+                        DocumentPickerPresenter.shared.presentAudioFilesPicker { urls in
+                            store.importAudioFiles(urls: urls)
                         }
                         #endif
                     }

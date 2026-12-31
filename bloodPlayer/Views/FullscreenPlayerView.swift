@@ -129,6 +129,11 @@ struct FullscreenPlayerView: View {
                         artworkView
                     case .lyrics:
                         lyricsView
+                            .task(id: store.currentSongID) {
+                                if store.currentLyrics == nil && !store.isLoadingLyrics {
+                                    store.fetchLyricsForCurrentSong()
+                                }
+                            }
                     case .queue:
                         queueView
                     case .visualizer:
@@ -167,6 +172,11 @@ struct FullscreenPlayerView: View {
         .onChange(of: store.currentTime) { _, newValue in
             if !isDraggingSlider {
                 sliderValue = newValue
+            }
+        }
+        .onChange(of: store.visualizerShowLyrics) { _, show in
+            if show && store.currentLyrics == nil && !store.isLoadingLyrics {
+                store.fetchLyricsForCurrentSong()
             }
         }
         .onAppear {

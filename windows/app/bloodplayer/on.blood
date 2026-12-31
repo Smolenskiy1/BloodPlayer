@@ -960,7 +960,7 @@ priv fn State.play_list(mut s: State, uri: str, at: Option<u64>, mixed: bool, mu
 }
 
 pub fn State.want_words(mut s: State) {
-    if !(s.right is .Lyrics | .Now) && !(s.stage && s.stage_words) { return }
+    if !(s.right is .Lyrics) && !(s.stage && s.stage_words) { return }
     let .Some(n) = s.play.song else { return }
     if s.words_of == .Some(n) { return }
     s.words_of = .Some(n)
