@@ -282,8 +282,19 @@ fn draw_settings(mut v: ui.View<Msg>, look: Look, s: State) {
             }
         }
         v.rect("l_cache", ui.Box { h: px(1.0), style: v.style(ui.Style { bg: .Some(white(0.07)) }) })
+        v.row("offline", ui.Box { h: px(68.0), gap: 12.0, align: .Center }) { v =>
+            setting(mut v, "s", "Офлайн-режим", if s.offline { "Включён — играют только локальные и скачанные треки" } else { "Выключен — доступны потоковые и локальные треки" })
+            v.row("off_sw", ui.Box { w: px(44.0), h: px(24.0), pad: ui.Insets.all(2.0), align: .Center, justify: if s.offline { .End } else { .Start }, style: v.style(ui.Style { corners: .Capsule, bg: .Some(if s.offline { ink(BLOOD) } else { white(0.18) }) }) }) { v =>
+                v.on_click(.OfflineToggle)
+                v.rect("k", ui.Box { w: px(20.0), h: px(20.0), style: v.style(ui.Style { corners: .Circle, bg: .Some(ink(0xffffff)) }) })
+            }
+        }
+        v.rect("l_cache2", ui.Box { h: px(1.0), style: v.style(ui.Style { bg: .Some(white(0.07)) }) })
         v.row("cache", ui.Box { h: px(68.0), gap: 12.0, align: .Center }) { v =>
-            setting(mut v, "s", "Кэш и офлайн-треки", "Кэш: ${fmt_mb(s.cache_bytes)} · Офлайн-треки: ${fmt_mb(s.offline_bytes)}")
+            setting(mut v, "s", "Кэш и офлайн-треки", "Кэш: ${fmt_mb(s.cache_bytes)} · Офлайн: ${s.offline_ids.len()} треков (${fmt_mb(s.offline_bytes)})")
+            if s.offline_ids.len() > 0 {
+                pill(mut v, "off_open", "Скачанные", "", false, .Go(.List(OFFLINE)))
+            }
             pill(mut v, "clr", "Очистить кэш", "", false, .ClearCache)
         }
         v.rect("l_upd", ui.Box { h: px(1.0), style: v.style(ui.Style { bg: .Some(white(0.07)) }) })

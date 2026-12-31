@@ -1639,6 +1639,63 @@ void bl_clear_cache(void) {
     }
 }
 
+void bl_ym_remove_offline(const uint8_t *track_id, uint64_t n) {
+    if (!track_id || n == 0) return;
+    wchar_t dir[MAX_PATH];
+    if (!ym_offline_dir(dir, MAX_PATH)) return;
+    wchar_t *wid = ym_utf8_to_wide((const char *)track_id, (size_t)n);
+    if (!wid || !wid[0]) { free(wid); return; }
+    const wchar_t *exts[3] = { L"flac", L"m4a", L"mp3" };
+    for (int i = 0; i < 3; i++) {
+        wchar_t path[MAX_PATH];
+        _snwprintf_s(path, MAX_PATH, _TRUNCATE, L"%s\\ym_%s.%s", dir, wid, exts[i]);
+        DeleteFileW(path);
+    }
+    free(wid);
+}
+
+uint64_t bl_ym_offline_list(uint8_t *out, uint64_t cap) {
+    if (!out || cap == 0) return 0;
+    wchar_t dir[MAX_PATH];
+    if (!ym_offline_dir(dir, MAX_PATH)) return 0;
+    wchar_t pattern[MAX_PATH];
+    _snwprintf_s(pattern, MAX_PATH, _TRUNCATE, L"%s\\ym_*.*", dir);
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW(pattern, &fd);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    uint64_t written = 0;
+    do {
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+        if (fd.nFileSizeHigh == 0 && fd.nFileSizeLow == 0) continue;
+        const wchar_t *name = fd.cFileName;
+        if (_wcsnicmp(name, L"ym_", 3) != 0) continue;
+        const wchar_t *dot = wcsrchr(name, L'.');
+        if (!dot || dot <= name + 3) continue;
+        int is_flac = 0;
+        if (_wcsicmp(dot, L".flac") == 0) { is_flac = 1; }
+        else if (_wcsicmp(dot, L".m4a") != 0 && _wcsicmp(dot, L".mp3") != 0) { continue; }
+        size_t id_wlen = (size_t)(dot - (name + 3));
+        wchar_t tid_w[128];
+        if (id_wlen == 0 || id_wlen >= 127) continue;
+        memcpy(tid_w, name + 3, id_wlen * sizeof(wchar_t));
+        tid_w[id_wlen] = L'\0';
+        wchar_t full_w[MAX_PATH];
+        _snwprintf_s(full_w, MAX_PATH, _TRUNCATE, L"%s\\%s", dir, name);
+        char tid_u8[256];
+        char full_u8[MAX_PATH * 3];
+        if (WideCharToMultiByte(CP_UTF8, 0, tid_w, -1, tid_u8, (int)sizeof(tid_u8) - 1, NULL, NULL) <= 1) continue;
+        if (WideCharToMultiByte(CP_UTF8, 0, full_w, -1, full_u8, (int)sizeof(full_u8) - 1, NULL, NULL) <= 1) continue;
+        char line[MAX_PATH * 3 + 300];
+        int ln = snprintf(line, sizeof(line), "%s\tfile:%s\t%d\n", tid_u8, full_u8, is_flac);
+        if (ln <= 0) continue;
+        if (written + (uint64_t)ln > cap) break;
+        memcpy(out + written, line, (size_t)ln);
+        written += (uint64_t)ln;
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+    return written;
+}
+
 // ---- My Wave
 
 static char g_ym_wave_last[64];

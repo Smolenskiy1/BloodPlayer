@@ -156,7 +156,10 @@ pub enum Msg {
     YmLogin
     YmLogout
     YmSync
+    OfflineToggle
     DownloadOffline(u32)
+    RemoveOffline(u32)
+    DownloadList(str)
     ClearCache
     UpdateCheck
     UpdateInstall
@@ -188,7 +191,7 @@ pub enum Msg {
 
 /// What a menu does with the things it was opened on.
 @derive(Copy, Eq)
-pub enum Act { Play, PlayNext, InLine, Like, DownloadOffline, AddTo, Pin, OpenFolder, ArtistNo(u64), Remove, Album, Artist, Radio, CopyLink, Rename, DeleteList, Follow, PlayMixed, Unline, Reveal, Credits }
+pub enum Act { Play, PlayNext, InLine, Like, DownloadOffline, RemoveOffline, AddTo, Pin, OpenFolder, ArtistNo(u64), Remove, Album, Artist, Radio, CopyLink, Rename, DeleteList, Follow, PlayMixed, Unline, Reveal, Credits }
 
 pub struct Choice { pub label: str, pub symbol: str = "", pub act: Act, pub keys: str = "", pub line: bool = false, pub grave: bool = false, pub more: bool = false }
 
@@ -458,6 +461,9 @@ pub struct State {
     /// Cache & offline storage sizes (bytes), refreshed on Settings open and after downloads/clear.
     pub cache_bytes: u64 = 0
     pub offline_bytes: u64 = 0
+    /// Yandex Music track IDs downloaded into `offline/`, and those currently downloading.
+    pub offline_ids: Set<str> = Set.new()
+    pub downloading_ids: Set<str> = Set.new()
     /// GitHub Releases auto-updater state.
     pub update_ver: str = ""
     pub update_url: str = ""
@@ -603,4 +609,4 @@ pub enum Order {
 
 /// For macOS.
 @derive(Eq)
-pub enum Wish { Fullscreen, Copy(str), PasteDialog, Folder, DragWindow, ZoomWindow, Reveal(str), Say(str), Browse(str), Details, YouTube { url: str, dir: str, save: bool }, YtDlpInstall, YmSetToken(str), YmAntiCensor(bool), YmLogout, YmSync, YmPlaylist(str), YmArtist(str), YmAlbum(str), YmFetch(str), YmDownloadOffline(str), YmSearch(str), YmWave, YmLike { id: str, add: bool }, YmLikePlaylist { owner: str, kind: str, add: bool }, ClearCache, RefreshCacheSize, UpdateCheck(bool), UpdateInstall(str) }
+pub enum Wish { Fullscreen, Copy(str), PasteDialog, Folder, DragWindow, ZoomWindow, Reveal(str), Say(str), Browse(str), Details, YouTube { url: str, dir: str, save: bool }, YtDlpInstall, YmSetToken(str), YmAntiCensor(bool), YmLogout, YmSync, YmPlaylist(str), YmArtist(str), YmAlbum(str), YmFetch(str), YmDownloadOffline(str), YmRemoveOffline(str), YmSearch(str), YmWave, YmLike { id: str, add: bool }, YmLikePlaylist { owner: str, kind: str, add: bool }, ClearCache, RefreshCacheSize, UpdateCheck(bool), UpdateInstall(str) }

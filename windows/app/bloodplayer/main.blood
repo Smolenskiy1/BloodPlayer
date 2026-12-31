@@ -707,6 +707,10 @@ priv fn window_loop(
                             let file_uri = parts[1].trim()
                             let is_ll = parts.len() >= 3 && parts[2].trim() == "1"
                             let is_ex = parts.len() >= 4 && parts[3].trim() == "1"
+                            let _ = s.downloading_ids.remove(tid)
+                            if is_offline_dl {
+                                s.offline_ids.insert(tid.clone())
+                            }
                             if !is_offline_dl && s.queue.now is .Some(cur) && s.lib.songs.get(cur.song).uri == "ym:$tid" {
                                 s.lib.songs.resolve(cur.song, file_uri.clone(), "")
                                 s.lib.songs.mark_quality(cur.song, is_ll, is_ex)
@@ -729,9 +733,14 @@ priv fn window_loop(
                         if cb2 >= 0 { s.cache_bytes = cb2.to_u64() }
                         let ob2 = WinWindow.cache_size(1)
                         if ob2 >= 0 { s.offline_bytes = ob2.to_u64() }
-                        s.say("Трек сохранён офлайн", .Plain, mut cmds)
+                        if s.downloading_ids.is_empty() {
+                            s.say("Загрузка офлайн завершена", .Plain, mut cmds)
+                        } else {
+                            s.say("Трек сохранён офлайн", .Plain, mut cmds)
+                        }
                     }
                 } else {
+                    s.downloading_ids.clear()
                     s.play.loading = false
                     s.play.on = false
                     s.say("Трек недоступен без сети", .Grave, mut cmds)
@@ -1176,6 +1185,12 @@ priv fn window_loop(
                 .YmAlbum(id) => WinWindow.ym_album(id)
                 .YmFetch(id) => WinWindow.ym_fetch(id)
                 .YmDownloadOffline(id) => WinWindow.ym_download_offline(id)
+                .YmRemoveOffline(id) => {
+                    WinWindow.ym_remove_offline(id)
+                    sync_offline_list(mut s)
+                    s.stirs += 1
+                    changed = true
+                }
                 .YmSearch(q) => WinWindow.ym_search(q)
                 .YmWave => {
                     WinWindow.yt_cancel()
@@ -1280,11 +1295,37 @@ priv fn window_loop(
 }
 
 /// Rebuilds the pinned "Скачанные треки" (`bloodplayer:offline`) list from tracks stored in `offline/`.
-priv fn sync_offline_list(mut s: State) {
+priv fn sync_offline_list(mut s: State) needs { WinWindow } {
+    let ids: Set<str> = Set.new()
+    let b: [u8; 65536] = [0; 65536]
+    let k = WinWindow.ym_offline_list(mut b)
+    if k > 0 {
+        let raw = std.text.from_utf8_lossy(b[0..k])
+        for ln in raw.split("\n") {
+            let t = ln.trim()
+            if t.is_empty() { continue }
+            let c = t.split("\t")
+            if c.len() < 2 { continue }
+            let tid = c[0].trim()
+            let file_uri = c[1].trim()
+            let is_ll = c.len() >= 3 && c[2].trim() == "1"
+            if !tid.is_empty() {
+                ids.insert(tid.clone())
+                if s.lib.songs.find("ym:$tid") is .Some(idx) {
+                    s.lib.songs.resolve(idx, file_uri, "")
+                    if is_ll { s.lib.songs.mark_quality(idx, true, false) }
+                }
+            }
+        }
+    }
+    s.offline_ids = ids
+    let ob2 = WinWindow.cache_size(1)
+    s.offline_bytes = if ob2 > 0 { ob2.to_u64() } else { 0 }
     let rows: Vec<Row> = []
     for i in 0..s.lib.songs.len() {
         let u = s.lib.songs.get(i.to_u32()).uri.clone()
-        if !u.is_empty() && (u.contains("/offline/") || u.contains("\\offline\\")) {
+        let yid = ym_id_of(u.clone())
+        if !u.is_empty() && (u.contains("/offline/") || u.contains("\\offline\\") || (!yid.is_empty() && s.offline_ids.contains(yid))) {
             rows.push(Row { mark: "off:$i", song: i.to_u32() })
         }
     }

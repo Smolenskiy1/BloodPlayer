@@ -143,7 +143,7 @@ fn draw_parts(mut v: ui.View<Msg>, look: Look, s: State, side: f32) {
                     }
                 }
                 tip(mut v, "Визуализатор", art_hot && !s.rolling)
-                v.col("w", ui.Box { w: .Hug, max_w: std.f32.max(side - if s.slim() { 134.0 } else { 190.0 }, 60.0) }) { v =>
+                v.col("w", ui.Box { w: .Hug, max_w: std.f32.max(side - if s.slim() { 134.0 } else { 226.0 }, 60.0) }) { v =>
                     v.row("trow", ui.Box { w: .Hug, gap: 6.0, align: .Center }) { v =>
                         words_button(mut v, "t", song.name, type_of(16.0, MEDIUM, TEXT), .Act(.Album))
                         if song.explicit {
@@ -156,14 +156,27 @@ fn draw_parts(mut v: ui.View<Msg>, look: Look, s: State, side: f32) {
                     if s.play.loading && s.play.waited >= WAIT_LONG && !song.uri.starts_with("file:") {
                         line(mut v, "b", if s.play.waited < 12 { "Загрузка трека…" } else { "Всё ещё загружается…" }, .Hug, type_of(14.0, REGULAR, DIM))
                     } else if s.play.trouble.is_empty() {
-                        artists(mut v, "b", song, type_of(14.0, REGULAR, DIM), std.f32.max(side - if s.slim() { 134.0 } else { 190.0 }, 60.0))
+                        artists(mut v, "b", song, type_of(14.0, REGULAR, DIM), std.f32.max(side - if s.slim() { 134.0 } else { 226.0 }, 60.0))
                     } else {
                         line(mut v, "b", s.play.trouble, .Hug, type_of(14.0, REGULAR, BRIGHT))
                     }
                 }
+                let cur_n = s.play.song ?? 0
                 let on = if s.play.song is .Some(n) { s.lib.liked.contains(n) } else { false }
                 heart(mut v, look, s, "like", on, 36.0, 20.0, .LikeNow)
-                if !s.slim() { icon(mut v, s.way(), "add", "plus.circle", "Добавить в плейлист", 36.0, 19.0, DIM, .Adder { songs: [s.play.song ?? 0], x: side - 60.0, y: s.h - BAR_H }) }
+                if !s.slim() {
+                    icon(mut v, s.way(), "add", "plus.circle", "Добавить в плейлист", 36.0, 19.0, DIM, .Adder { songs: [cur_n], x: side - 60.0, y: s.h - BAR_H })
+                    let cur_ym = ym_id_of(song.uri.clone())
+                    if !cur_ym.is_empty() && s.queue.from != WAVE {
+                        if s.downloading_ids.contains(cur_ym) {
+                            v.col("dl_sp_box", ui.Box { w: px(34.0), h: px(34.0), align: .Center, justify: .Center }) { v => spinner(mut v, "dl_sp", 24.0, ink(BLOOD)) }
+                        } else if s.offline_ids.contains(cur_ym) {
+                            icon(mut v, s.way(), "dl", "checkmark.circle.fill", "Скачано офлайн (нажмите, чтобы удалить)", 34.0, 18.0, 0x22c55e, .RemoveOffline(cur_n))
+                        } else if !s.offline {
+                            icon(mut v, s.way(), "dl", "arrow.down.circle", "Скачать офлайн", 34.0, 18.0, DIM, .DownloadOffline(cur_n))
+                        }
+                    }
+                }
             } else {
                 line(mut v, "none", "Ничего не играет", .Fill, type_of(14.5, REGULAR, FAINT))
             }

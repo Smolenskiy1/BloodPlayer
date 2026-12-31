@@ -1348,6 +1348,54 @@ void bl_clear_cache(void) {
     }
 }
 
+void bl_ym_remove_offline(const uint8_t *track_id, uint64_t n) {
+    if (!track_id || n == 0) return;
+    @autoreleasepool {
+        NSString *tid = [[NSString alloc] initWithBytes:track_id length:(NSUInteger)n encoding:NSUTF8StringEncoding];
+        if (!tid || tid.length == 0) return;
+        NSFileManager *fm = [NSFileManager defaultManager];
+        NSString *dir = ym_offline_dir();
+        NSArray<NSString *> *exts = @[@"flac", @"m4a", @"mp3"];
+        for (NSString *ext in exts) {
+            NSString *path = [dir stringByAppendingPathComponent:[NSString stringWithFormat:@"ym_%@.%@", tid, ext]];
+            if ([fm fileExistsAtPath:path]) {
+                [fm removeItemAtPath:path error:nil];
+            }
+        }
+    }
+}
+
+uint64_t bl_ym_offline_list(uint8_t *out, uint64_t cap) {
+    if (!out || cap == 0) return 0;
+    @autoreleasepool {
+        NSFileManager *fm = [NSFileManager defaultManager];
+        NSString *dir = ym_offline_dir();
+        NSArray<NSString *> *items = [fm contentsOfDirectoryAtPath:dir error:nil];
+        uint64_t written = 0;
+        for (NSString *name in items) {
+            if (![name hasPrefix:@"ym_"]) continue;
+            NSString *ext = [[name pathExtension] lowercaseString];
+            int is_flac = 0;
+            if ([ext isEqualToString:@"flac"]) { is_flac = 1; }
+            else if (![ext isEqualToString:@"m4a"] && ![ext isEqualToString:@"mp3"]) { continue; }
+            NSString *stem = [name stringByDeletingPathExtension];
+            if (stem.length <= 3) continue;
+            NSString *tid = [stem substringFromIndex:3];
+            if (tid.length == 0) continue;
+            NSString *full = [dir stringByAppendingPathComponent:name];
+            if (!ym_file_nonempty(full)) continue;
+            NSString *line = [NSString stringWithFormat:@"%@\tfile:%@\t%d\n", tid, full, is_flac];
+            const char *u = line.UTF8String;
+            if (!u) continue;
+            uint64_t len = (uint64_t)strlen(u);
+            if (written + len > cap) break;
+            memcpy(out + written, u, (size_t)len);
+            written += len;
+        }
+        return written;
+    }
+}
+
 // ---- LRCLIB fast lyrics fetcher with early abort and persistent disk cache
 
 static bool json_str_multiline_all(const char *from, const char *key, char *out, size_t cap) {

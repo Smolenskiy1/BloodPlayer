@@ -184,9 +184,10 @@ fn draw_top(mut v: ui.View<Msg>, look: Look, s: State, off: f32, light: ui.Color
         draw_ask(mut v, s)
         v.space()
         if s.offline {
-            v.row("off", ui.Box { w: .Hug, h: px(28.0), gap: 7.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0), style: v.style(ui.Style { corners: .Capsule, bg: .Some(ink(BLOOD, 0.22)) }) }) { v =>
+            v.row("off", ui.Box { w: .Hug, h: px(28.0), gap: 7.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0), style: v.style(ui.Style { corners: .Capsule, bg: .Some(ink(BLOOD, 0.22)), hover_bg: .Some(ink(BLOOD, 0.34)) }) }) { v =>
+                v.on_click(.OfflineToggle)
                 symbol(mut v, s.way(), "i", "wifi.slash", 14.0, 11.0, 2, ink(BRIGHT))
-                v.text("t", "Offline", v.style(type_of(14.0, HALF, BRIGHT)))
+                v.text("t", "Офлайн", v.style(type_of(14.0, HALF, BRIGHT)))
             }
         }
         icon(mut v, s.way(), "cmd", "command", "Команды", 32.0, 13.0, DIM, .Palette)
@@ -283,6 +284,24 @@ fn draw_head(mut v: ui.View<Msg>, look: Look, s: State, w: f32, l: List, early: 
                 let have = s.lib.side.any({ x => x.uri == l.uri })
                 icon(mut v, s.way(), "follow", if have { "checkmark.circle.fill" } else { "plus.circle" }, if have { "В медиатеке" } else { "Добавить в медиатеку" }, 40.0, 20.0, if have { BLOOD } else { DIM }, .Act(.Follow))
             }
+            if l.uri != WAVE && l.uri != OFFLINE && l.uri != LOCAL && !l.rows.is_empty() {
+                let ym_total: u64 = 0
+                let ym_done: u64 = 0
+                for r in l.rows {
+                    let yid = ym_id_of(s.lib.songs.get(r.song).uri.clone())
+                    if !yid.is_empty() {
+                        ym_total += 1
+                        if s.offline_ids.contains(yid) { ym_done += 1 }
+                    }
+                }
+                if ym_total > 0 {
+                    if ym_done == ym_total {
+                        icon(mut v, s.way(), "dl_all", "checkmark.circle.fill", "Все треки скачаны офлайн", 40.0, 20.0, 0x22c55e, .Nothing)
+                    } else if !s.offline {
+                        icon(mut v, s.way(), "dl_all", "arrow.down.circle", "Скачать все треки офлайн ($ym_done/$ym_total)", 40.0, 20.0, DIM, .DownloadList(l.uri.clone()))
+                    }
+                }
+            }
             if sort is .Local { pill(mut v, "folder", "Добавить папку", "folder.badge.plus", false, .AddFolder) }
             if l.uri == WAVE && s.ym_enabled && !s.ym_user.is_empty() {
                 let w_loc_st = v.style(ui.Style { corners: .Capsule, bg: .Some(if s.wave_mode == 0 { ink(0x2563eb) } else { white(0.09) }), hover_bg: .Some(if s.wave_mode == 0 { ink(0x3b82f6) } else { white(0.15) }) })
@@ -348,7 +367,7 @@ fn draw_titles(mut v: ui.View<Msg>, s: State) {
             draw_title(mut v, s, "t", if by_artist { "Автор" } else { "Название" }, .Fill, if by_artist { .Artist } else { .Title })
             if wide { draw_title(mut v, s, "a", "Альбом", px(s.main_w() * 0.26), .Album) }
             if wide && s.dated() { draw_title(mut v, s, "d", "Добавлено", px(108.0), .Added) }
-            v.spacer("s", px(if tight { 34.0 } else { 80.0 }), px(1.0))
+            v.spacer("s", px(if tight { 34.0 } else { 110.0 }), px(1.0))
             draw_title(mut v, s, "c", "Duration", px(if tight { 40.0 } else { 56.0 }), .Length)
             if !tight { v.spacer("e", px(26.0), px(1.0)) }
         }
@@ -408,6 +427,10 @@ fn draw_song(mut v: ui.View<Msg>, look: Look, s: State, i: u64, w: f32) {
     let id = v.id_at("song", i)
     let hot = (!s.rolling && v.hover_within(id))
     let dead = !song.blocked.is_empty()
+    let ym_id = ym_id_of(song.uri.clone())
+    let in_wave = s.place.key() == WAVE
+    let unavail = s.offline && !s.is_offline_ready(song)
+    let dimmed = dead || unavail
     let tight = w < 520.0
     v.row_at("song", i, ui.Box { h: px(ROW), pad: ui.Insets.xy(if tight { 8.0 } else { 20.0 }, 1.0) }) { v =>
         let st = v.style(ui.Style { radius: 8.0, bg: .Some(if chosen { white(0.13) } else if hot { white(0.06) } else { ui.Color.clear() }) })
@@ -426,20 +449,33 @@ fn draw_song(mut v: ui.View<Msg>, look: Look, s: State, i: u64, w: f32) {
             }
             if !album { cover(mut v, look, "c", song.cover, song.album, 44.0, 4.0) }
             v.col("w", ui.Box { gap: 0.0 }) { v =>
-                line(mut v, "t", song.name, .Fill, type_of(16.0, REGULAR, if dead { FAINT } else if playing { BRIGHT } else { TEXT }))
+                line(mut v, "t", song.name, .Fill, type_of(16.0, REGULAR, if dimmed { FAINT } else if playing { BRIGHT } else { TEXT }))
                 v.row("b", ui.Box { gap: 6.0, align: .Center }) { v =>
                     if song.explicit {
-                        v.col("e", ui.Box { w: px(16.0), h: px(16.0), align: .Center, justify: .Center, style: v.style(ui.Style { radius: 3.0, bg: .Some(white(if dead { 0.10 } else { 0.24 })) }) }) { v => v.text("e", "E", v.style(ui.Style { color: .Some(ink(if dead { DIM } else { TEXT })), font: ui.Font.aligned(10.0, BOLD, .Center) })) }
+                        v.col("e", ui.Box { w: px(16.0), h: px(16.0), align: .Center, justify: .Center, style: v.style(ui.Style { radius: 3.0, bg: .Some(white(if dimmed { 0.10 } else { 0.24 })) }) }) { v => v.text("e", "E", v.style(ui.Style { color: .Some(ink(if dimmed { DIM } else { TEXT })), font: ui.Font.aligned(10.0, BOLD, .Center) })) }
                     }
                     if song.lossless || song.uri.lower().ends_with(".flac") {
-                        v.col("fl", ui.Box { w: px(36.0), h: px(16.0), align: .Center, justify: .Center, style: v.style(ui.Style { radius: 3.0, bg: .Some(ink(0x16a34a, if dead { 0.35 } else { 0.80 })) }) }) { v => v.text("fl", "FLAC", v.style(ui.Style { color: .Some(ink(0xd8ffe6)), font: ui.Font.aligned(9.0, BOLD, .Center) })) }
+                        v.col("fl", ui.Box { w: px(36.0), h: px(16.0), align: .Center, justify: .Center, style: v.style(ui.Style { radius: 3.0, bg: .Some(ink(0x16a34a, if dimmed { 0.35 } else { 0.80 })) }) }) { v => v.text("fl", "FLAC", v.style(ui.Style { color: .Some(ink(0xd8ffe6)), font: ui.Font.aligned(9.0, BOLD, .Center) })) }
                     }
                     // While the page rolls a row stays one line of text.
-                    if !s.rolling && !dead { artists(mut v, "a", song, type_of(14.0, REGULAR, DIM), 0.0) } else { line(mut v, "a", if dead { song.blocked } else { song.by }, .Fill, type_of(14.0, REGULAR, if dead { FAINT } else { DIM })) }
+                    if !s.rolling && !dead { artists(mut v, "a", song, type_of(14.0, REGULAR, if dimmed { FAINT } else { DIM }), 0.0) } else { line(mut v, "a", if dead { song.blocked } else { song.by }, .Fill, type_of(14.0, REGULAR, if dimmed { FAINT } else { DIM })) }
                 }
             }
             if wide { v.row("al", ui.Box { w: px(w * 0.26) }) { v => words_button(mut v, "a", song.album, type_of(14.5, REGULAR, DIM), .Go(.List(song.album_uri.clone()))) } }
             if wide && added > 0 { line(mut v, "d", ago(added, s.today_ms), px(108.0), type_of(14.0, REGULAR, FAINT)) }
+            if tight {} else if !in_wave && !ym_id.is_empty() {
+                if s.downloading_ids.contains(ym_id) {
+                    v.col("dl_sp_box", ui.Box { w: px(30.0), h: px(30.0), align: .Center, justify: .Center }) { v => spinner(mut v, "dl_sp", 22.0, ink(BLOOD)) }
+                } else if s.offline_ids.contains(ym_id) {
+                    icon(mut v, s.way(), "dl", "checkmark.circle.fill", "Скачано офлайн (нажмите, чтобы удалить)", 30.0, 16.0, 0x22c55e, .RemoveOffline(n))
+                } else if hot && !s.offline {
+                    icon(mut v, s.way(), "dl", "arrow.down.circle", "Скачать офлайн", 30.0, 16.0, DIM, .DownloadOffline(n))
+                } else {
+                    v.spacer("dl", px(30.0), px(1.0))
+                }
+            } else {
+                v.spacer("dl", px(30.0), px(1.0))
+            }
             if tight {} else if hot { icon(mut v, s.way(), "add", "plus.circle", "Добавить в плейлист", 32.0, 17.0, DIM, .Adder { songs: [n], x: s.side_w() + w - 260.0, y: s.page().top_of_row(i) - s.off() + 40.0 }) } else { v.spacer("add", px(32.0), px(1.0)) }
             let on = s.lib.liked.contains(n)
             if on || hot {
