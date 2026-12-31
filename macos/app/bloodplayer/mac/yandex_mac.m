@@ -44,8 +44,10 @@ static char g_ym_upd_res[4096];
 static size_t g_ym_upd_len = 0;
 static char g_ym_artist_res[4096];
 static size_t g_ym_artist_len = 0;
-static char g_ym_album_res[4096];
-static size_t g_ym_album_len = 0;
+
+#define YM_ALBUM_Q_CAP 16
+static char g_ym_album_q[YM_ALBUM_Q_CAP][4096];
+static int g_ym_album_head = 0, g_ym_album_tail = 0;
 
 #define YM_TR_Q_CAP 32
 static char g_ym_tr_q[YM_TR_Q_CAP][2048];
@@ -86,6 +88,18 @@ static void ym_push_track(const char *s, size_t n) {
     [ym_lock() unlock];
 }
 
+static void ym_push_album(const char *s, size_t n) {
+    [ym_lock() lock];
+    int next = (g_ym_album_tail + 1) % YM_ALBUM_Q_CAP;
+    if (next != g_ym_album_head) {
+        size_t c = (n < sizeof(g_ym_album_q[0]) - 1) ? n : sizeof(g_ym_album_q[0]) - 1;
+        if (c > 0) memcpy(g_ym_album_q[g_ym_album_tail], s, c);
+        g_ym_album_q[g_ym_album_tail][c] = '\0';
+        g_ym_album_tail = next;
+    }
+    [ym_lock() unlock];
+}
+
 uint64_t bl_ym_result(int32_t what, uint8_t *out, uint64_t cap) {
     if (!out || cap == 0) return 0;
     uint64_t n = 0;
@@ -98,6 +112,14 @@ uint64_t bl_ym_result(int32_t what, uint8_t *out, uint64_t cap) {
             if (n > 0) memcpy(out, s, (size_t)n);
             g_ym_tr_head = (g_ym_tr_head + 1) % YM_TR_Q_CAP;
         }
+    } else if (what == 69) {
+        if (g_ym_album_head != g_ym_album_tail) {
+            const char *s = g_ym_album_q[g_ym_album_head];
+            size_t len = strlen(s);
+            n = (len < cap) ? (uint64_t)len : cap;
+            if (n > 0) memcpy(out, s, (size_t)n);
+            g_ym_album_head = (g_ym_album_head + 1) % YM_ALBUM_Q_CAP;
+        }
     } else {
         char *src = NULL;
         size_t *slen = NULL;
@@ -108,7 +130,6 @@ uint64_t bl_ym_result(int32_t what, uint8_t *out, uint64_t cap) {
         else if (what == 66) { src = g_ym_search_res; slen = &g_ym_search_len; }
         else if (what == 67) { src = g_ym_upd_res; slen = &g_ym_upd_len; }
         else if (what == 68) { src = g_ym_artist_res; slen = &g_ym_artist_len; }
-        else if (what == 69) { src = g_ym_album_res; slen = &g_ym_album_len; }
         if (src && slen && *slen > 0) {
             n = (*slen < cap) ? (uint64_t)*slen : cap;
             memcpy(out, src, (size_t)n);
@@ -283,6 +304,58 @@ static int64_t ym_dir_size(NSString *dir) {
     return total;
 }
 
+static int hex_val(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+static bool parse_hex4(const char *p, uint32_t *out) {
+    int h0 = hex_val(p[0]), h1 = hex_val(p[1]), h2 = hex_val(p[2]), h3 = hex_val(p[3]);
+    if (h0 < 0 || h1 < 0 || h2 < 0 || h3 < 0) return false;
+    *out = (uint32_t)((h0 << 12) | (h1 << 8) | (h2 << 4) | h3);
+    return true;
+}
+
+static void append_utf8(char *out, size_t *o, size_t cap, uint32_t cp) {
+    if (cp < 0x80) {
+        if (*o + 1 < cap) out[(*o)++] = (char)cp;
+    } else if (cp < 0x800) {
+        if (*o + 2 < cap) {
+            out[(*o)++] = (char)(0xC0 | (cp >> 6));
+            out[(*o)++] = (char)(0x80 | (cp & 0x3F));
+        }
+    } else if (cp < 0x10000) {
+        if (*o + 3 < cap) {
+            out[(*o)++] = (char)(0xE0 | (cp >> 12));
+            out[(*o)++] = (char)(0x80 | ((cp >> 6) & 0x3F));
+            out[(*o)++] = (char)(0x80 | (cp & 0x3F));
+        }
+    } else if (cp <= 0x10FFFF) {
+        if (*o + 4 < cap) {
+            out[(*o)++] = (char)(0xF0 | (cp >> 18));
+            out[(*o)++] = (char)(0x80 | ((cp >> 12) & 0x3F));
+            out[(*o)++] = (char)(0x80 | ((cp >> 6) & 0x3F));
+            out[(*o)++] = (char)(0x80 | (cp & 0x3F));
+        }
+    }
+}
+
+static void trim_incomplete_utf8(char *out, size_t *o) {
+    size_t n = *o;
+    if (n == 0) return;
+    size_t back = 0;
+    while (back < n && ((unsigned char)out[n - 1 - back] & 0xC0) == 0x80) back++;
+    if (back == n) { *o = 0; return; }
+    unsigned char lead = (unsigned char)out[n - 1 - back];
+    size_t need = 1;
+    if ((lead & 0xE0) == 0xC0) need = 2;
+    else if ((lead & 0xF0) == 0xE0) need = 3;
+    else if ((lead & 0xF8) == 0xF0) need = 4;
+    if (back + 1 < need) *o = n - 1 - back;
+}
+
 static const char *json_str(const char *from, const char *key, char *out, size_t cap) {
     out[0] = '\0';
     char pat[128];
@@ -300,13 +373,31 @@ static const char *json_str(const char *from, const char *key, char *out, size_t
         while (*p && *p != '"' && o < cap - 1) {
             if (*p == '\\' && p[1]) {
                 p++;
-                if (*p == 'n' || *p == 'r' || *p == 't') out[o++] = ' ';
-                else out[o++] = *p;
-                p++;
+                if (*p == 'n' || *p == 'r' || *p == 't') { out[o++] = ' '; p++; }
+                else if (*p == 'u' && p[1] && p[2] && p[3] && p[4]) {
+                    uint32_t cp = 0;
+                    if (parse_hex4(p + 1, &cp)) {
+                        p += 5;
+                        if (cp >= 0xD800 && cp <= 0xDBFF && p[0] == '\\' && p[1] == 'u' && p[2] && p[3] && p[4] && p[5]) {
+                            uint32_t lo = 0;
+                            if (parse_hex4(p + 2, &lo) && lo >= 0xDC00 && lo <= 0xDFFF) {
+                                cp = 0x10000 + (((cp - 0xD800) << 10) | (lo - 0xDC00));
+                                p += 6;
+                            }
+                        }
+                        if (cp == '\n' || cp == '\r' || cp == '\t') cp = ' ';
+                        append_utf8(out, &o, cap, cp);
+                    } else {
+                        out[o++] = *p++;
+                    }
+                } else {
+                    out[o++] = *p++;
+                }
             } else {
                 out[o++] = *p++;
             }
         }
+        trim_incomplete_utf8(out, &o);
         out[o] = '\0';
         return (*p == '"') ? p + 1 : p;
     }
@@ -420,12 +511,54 @@ static const char *find_obj_end(const char *open_brace, const char *limit) {
     return limit;
 }
 
+static const char *find_top_key(const char *obj_open_brace, const char *limit, const char *key) {
+    if (!obj_open_brace || *obj_open_brace != '{') return NULL;
+    char pat[128];
+    snprintf(pat, sizeof(pat), "\"%s\"", key);
+    size_t plen = strlen(pat);
+    int depth = 0;
+    bool in_str = false, esc = false;
+    for (const char *q = obj_open_brace; q < limit && *q; q++) {
+        if (in_str) {
+            if (esc) esc = false;
+            else if (*q == '\\') esc = true;
+            else if (*q == '"') in_str = false;
+            continue;
+        }
+        if (*q == '"') {
+            if (depth == 1 && (size_t)(limit - q) >= plen && strncmp(q, pat, plen) == 0) {
+                const char *after = q + plen;
+                while (after < limit && (*after == ' ' || *after == '\t' || *after == '\r' || *after == '\n')) after++;
+                if (after < limit && *after == ':') {
+                    after++;
+                    while (after < limit && (*after == ' ' || *after == '\t' || *after == '\r' || *after == '\n')) after++;
+                    return after;
+                }
+            }
+            in_str = true;
+        } else if (*q == '{' || *q == '[') {
+            depth++;
+        } else if (*q == '}' || *q == ']') {
+            depth--;
+            if (depth <= 0) break;
+        }
+    }
+    return NULL;
+}
+
 static bool range_has_explicit(const char *start, const char *end) {
     const char *cw = strstr(start, "\"contentWarning\"");
     if (cw && cw < end) {
         char val[64];
         json_str(cw, "contentWarning", val, sizeof(val));
         if (strcasecmp(val, "explicit") == 0) return true;
+    }
+    const char *ds = strstr(start, "\"disclaimers\"");
+    if (ds && ds < end) {
+        const char *br = strchr(ds, ']');
+        const char *de = (br && br < end) ? br : end;
+        const char *ev = strstr(ds, "\"explicit\"");
+        if (ev && ev < de) return true;
     }
     const char *ex = strstr(start, "\"explicit\":true");
     if (ex && ex < end) return true;
@@ -435,15 +568,17 @@ static bool range_has_explicit(const char *start, const char *end) {
 }
 
 static bool range_has_lossless(const char *start, const char *end) {
-    const char *q = strstr(start, "\"availableForOptions\"");
-    if (q && q < end) {
-        const char *l = strstr(q, "\"lossless\"");
-        if (l && l < end) return true;
-        const char *fl = strstr(q, "\"flac\"");
-        if (fl && fl < end) return true;
+    const char *keys[4] = { "\"availableForOptions\"", "\"derivedQuality\"", "\"bestQuality\"", "\"availableQuality\"" };
+    for (int i = 0; i < 4; i++) {
+        const char *q = strstr(start, keys[i]);
+        if (q && q < end) {
+            const char *lim = (q + 256 < end) ? (q + 256) : end;
+            const char *l = strstr(q, "lossless");
+            if (l && l < lim) return true;
+            const char *fl = strstr(q, "flac");
+            if (fl && fl < lim) return true;
+        }
     }
-    const char *dt = strstr(start, "\"derivedColors\"");
-    (void)dt;
     return false;
 }
 
@@ -1679,13 +1814,19 @@ void bl_ym_artist(const uint8_t *uri_raw, uint64_t n) {
             [[NSFileManager defaultManager] removeItemAtPath:tmp error:nil];
             if (!js) { bl_push_event_ext(68, 1.0); return; }
 
-            char aname[256], acov[512], acurl[600], ogcov[512], ogurl[600], adesc[512], listeners[64];
+            char aname[256], acov[512], acurl[600], ogcov[512], ogurl[600], adesc[1024], listeners[64];
             aname[0] = acov[0] = acurl[0] = ogcov[0] = ogurl[0] = adesc[0] = listeners[0] = '\0';
-            const char *ar_obj = strstr(js, "\"artist\"");
-            const char *pop_sec = strstr(js, "\"popularTracks\"");
-            const char *alb_sec = strstr(js, "\"albums\"");
-            const char *ar_end = pop_sec ? pop_sec : (alb_sec ? alb_sec : (js + strlen(js)));
-            if (ar_obj && ar_obj < ar_end) {
+            const char *js_end = js + strlen(js);
+            const char *res_k = strstr(js, "\"result\"");
+            const char *res_brace = res_k ? strchr(res_k, '{') : js;
+            const char *res_end = res_brace ? find_obj_end(res_brace, js_end) : js_end;
+            const char *ar_obj = find_top_key(res_brace, res_end, "artist");
+            const char *pop_sec = find_top_key(res_brace, res_end, "popularTracks");
+            const char *alb_sec = find_top_key(res_brace, res_end, "albums");
+            const char *also_sec = find_top_key(res_brace, res_end, "alsoAlbums");
+            const char *stats_sec = find_top_key(res_brace, res_end, "stats");
+            if (ar_obj && *ar_obj == '{') {
+                const char *ar_end = find_obj_end(ar_obj, res_end);
                 json_str(ar_obj, "name", aname, sizeof(aname));
                 const char *cp = strstr(ar_obj, "\"cover\"");
                 if (cp && cp < ar_end) {
@@ -1694,14 +1835,21 @@ void bl_ym_artist(const uint8_t *uri_raw, uint64_t n) {
                 }
                 const char *ogp = strstr(ar_obj, "\"ogImage\"");
                 if (ogp && ogp < ar_end) json_str(ogp, "ogImage", ogcov, sizeof(ogcov));
-                const char *dp = strstr(ar_obj, "\"description\"");
-                if (dp && dp < ar_end) {
-                    const char *tp = strstr(dp, "\"text\"");
-                    if (tp && tp < ar_end) json_str(tp, "text", adesc, sizeof(adesc));
-                    else json_str(dp, "description", adesc, sizeof(adesc));
+                const char *dp = find_top_key(ar_obj, ar_end, "description");
+                if (dp) {
+                    if (*dp == '{') {
+                        const char *dend = find_obj_end(dp, ar_end);
+                        const char *tp = find_top_key(dp, dend, "text");
+                        if (tp) json_str(dp, "text", adesc, sizeof(adesc));
+                    } else if (*dp == '"') {
+                        json_str(ar_obj, "description", adesc, sizeof(adesc));
+                    }
                 }
-                const char *st = strstr(ar_obj, "\"lastMonthListeners\"");
-                if (st && st < ar_end) json_num(st, "lastMonthListeners", listeners, sizeof(listeners));
+            }
+            if (stats_sec && *stats_sec == '{') {
+                const char *st_end = find_obj_end(stats_sec, res_end);
+                const char *lm = find_top_key(stats_sec, st_end, "lastMonthListeners");
+                if (lm) json_num(stats_sec, "lastMonthListeners", listeners, sizeof(listeners));
             }
             for (char *q = adesc; *q; q++) {
                 if (*q == '\r' || *q == '\n' || *q == '\t') *q = ' ';
@@ -1731,13 +1879,20 @@ void bl_ym_artist(const uint8_t *uri_raw, uint64_t n) {
                 if (ok) bannerFileUri = [NSString stringWithFormat:@"file:%@", bgDst];
             }
 
-            // Write popular tracks TSV
+            // Write popular tracks TSV (bounded to popularTracks array only)
             NSString *trTsv = [cacheDir stringByAppendingPathComponent:[NSString stringWithFormat:@"ym_ar_%@_tracks.tsv", artistId]];
             FILE *tf = fopen(trTsv.UTF8String, "wb");
             if (tf) {
-                if (pop_sec) {
-                    const char *tr_end = alb_sec && alb_sec > pop_sec ? alb_sec : (pop_sec + strlen(pop_sec));
-                    size_t plen = (size_t)(tr_end - pop_sec);
+                if (pop_sec && *pop_sec == '[') {
+                    int depth = 0; bool in_s = false, esc = false;
+                    const char *pe = res_end;
+                    for (const char *q = pop_sec; q < res_end; q++) {
+                        if (in_s) { if (esc) esc = false; else if (*q == '\\') esc = true; else if (*q == '"') in_s = false; }
+                        else if (*q == '"') in_s = true;
+                        else if (*q == '[') depth++;
+                        else if (*q == ']') { depth--; if (depth == 0) { pe = q + 1; break; } }
+                    }
+                    size_t plen = (size_t)(pe - pop_sec);
                     char *slice = (char *)malloc(plen + 1);
                     if (slice) {
                         memcpy(slice, pop_sec, plen);
@@ -1749,44 +1904,48 @@ void bl_ym_artist(const uint8_t *uri_raw, uint64_t n) {
                 fclose(tf);
             }
 
-            // Write albums TSV & download album covers (using exact brace-depth object bounds!)
+            // Write albums TSV & download album covers from top-level albums + alsoAlbums
             NSString *alTsv = [cacheDir stringByAppendingPathComponent:[NSString stringWithFormat:@"ym_ar_%@_albums.tsv", artistId]];
             FILE *af = fopen(alTsv.UTF8String, "wb");
             if (af) {
-                if (alb_sec) {
-                    const char *arr_start = strchr(alb_sec, '[');
-                    const char *sec_end = alb_sec + strlen(alb_sec);
-                    const char *p = arr_start ? arr_start + 1 : alb_sec;
-                    int al_cnt = 0;
-                    while (al_cnt < 24 && p < sec_end) {
-                        while (p < sec_end && (*p == ' ' || *p == '\n' || *p == '\r' || *p == '\t' || *p == ',')) p++;
-                        if (p >= sec_end || *p == ']') break;
+                NSMutableSet<NSString *> *seenAl = [NSMutableSet set];
+                const char *sections[2] = { alb_sec, also_sec };
+                for (int si = 0; si < 2; si++) {
+                    const char *sec = sections[si];
+                    if (!sec || *sec != '[') continue;
+                    const char *p = sec + 1;
+                    while (seenAl.count < 36 && p < res_end) {
+                        while (p < res_end && (*p == ' ' || *p == '\n' || *p == '\r' || *p == '\t' || *p == ',')) p++;
+                        if (p >= res_end || *p == ']') break;
                         if (*p != '{') { p++; continue; }
-                        const char *obj_end = find_obj_end(p, sec_end);
+                        const char *obj_end = find_obj_end(p, res_end);
                         char aid[64], atitle[512], ayear[32], alcov[512], alurl[600];
                         aid[0] = atitle[0] = ayear[0] = alcov[0] = alurl[0] = '\0';
                         json_num(p, "id", aid, sizeof(aid));
-                        const char *tp = strstr(p, "\"title\"");
-                        if (tp && tp < obj_end) json_str(tp, "title", atitle, sizeof(atitle));
-                        const char *yp = strstr(p, "\"year\"");
-                        if (yp && yp < obj_end) json_num(yp, "year", ayear, sizeof(ayear));
-                        const char *cp = strstr(p, "\"coverUri\"");
-                        if (cp && cp < obj_end) json_str(cp, "coverUri", alcov, sizeof(alcov));
+                        const char *tp = find_top_key(p, obj_end, "title");
+                        if (tp) json_str(p, "title", atitle, sizeof(atitle));
+                        const char *yp = find_top_key(p, obj_end, "year");
+                        if (yp) json_num(p, "year", ayear, sizeof(ayear));
+                        const char *cp = find_top_key(p, obj_end, "coverUri");
+                        if (cp) json_str(p, "coverUri", alcov, sizeof(alcov));
                         if (!alcov[0]) {
-                            const char *ogp = strstr(p, "\"ogImage\"");
-                            if (ogp && ogp < obj_end) json_str(ogp, "ogImage", alcov, sizeof(alcov));
+                            const char *ogp = find_top_key(p, obj_end, "ogImage");
+                            if (ogp) json_str(p, "ogImage", alcov, sizeof(alcov));
                         }
                         format_cover_url(alcov, alurl, sizeof(alurl));
                         if (aid[0] && atitle[0]) {
-                            NSString *alFile = [NSString stringWithFormat:@"ym_al_%s.jpg", aid];
-                            NSString *alDst = [cacheDir stringByAppendingPathComponent:alFile];
-                            NSString *alLocal = ym_file_nonempty(alDst) ? [NSString stringWithFormat:@"file:%@", alDst] : @"";
-                            fprintf(af, "%s\t%s\t%s\t%s\t%s\n", aid, atitle, ayear, alurl, alLocal.UTF8String ?: "");
-                            if (alurl[0]) {
-                                NSString *alKey = [NSString stringWithFormat:@"ym:album:%s", aid];
-                                ym_spawn_url_cover(alKey, alFile, [NSString stringWithUTF8String:alurl]);
+                            NSString *aidStr = [NSString stringWithUTF8String:aid];
+                            if (![seenAl containsObject:aidStr]) {
+                                [seenAl addObject:aidStr];
+                                NSString *alFile = [NSString stringWithFormat:@"ym_al_%s.jpg", aid];
+                                NSString *alDst = [cacheDir stringByAppendingPathComponent:alFile];
+                                NSString *alLocal = ym_file_nonempty(alDst) ? [NSString stringWithFormat:@"file:%@", alDst] : @"";
+                                fprintf(af, "%s\t%s\t%s\t%s\t%s\n", aid, atitle, ayear, alurl, alLocal.UTF8String ?: "");
+                                if (alurl[0]) {
+                                    NSString *alKey = [NSString stringWithFormat:@"ym:album:%s", aid];
+                                    ym_spawn_url_cover(alKey, alFile, [NSString stringWithUTF8String:alurl]);
+                                }
                             }
-                            al_cnt++;
                         }
                         p = obj_end;
                     }
@@ -1796,7 +1955,8 @@ void bl_ym_artist(const uint8_t *uri_raw, uint64_t n) {
             free(js);
 
             NSString *finalName = aname[0] ? [NSString stringWithUTF8String:aname] : artistName;
-            NSString *resStr = [NSString stringWithFormat:@"%@\n%@\n%@\n%@\n%s\n%@\n%@", uriStr, finalName, avatarFileUri, bannerFileUri, adesc, trTsv, alTsv];
+            NSString *descStr = adesc[0] ? ([NSString stringWithUTF8String:adesc] ?: @"") : @"";
+            NSString *resStr = [NSString stringWithFormat:@"%@\n%@\n%@\n%@\n%@\n%@\n%@", uriStr, finalName ?: artistName, avatarFileUri, bannerFileUri, descStr, trTsv, alTsv];
             const char *ru = resStr.UTF8String ?: "";
             ym_set_buf(g_ym_artist_res, &g_ym_artist_len, sizeof(g_ym_artist_res), ru, strlen(ru));
             bl_push_event_ext(68, 0.0);
@@ -1860,7 +2020,7 @@ void bl_ym_album(const uint8_t *album_id_raw, uint64_t n) {
 
             NSString *resStr = [NSString stringWithFormat:@"%@\n%s\n%s\n%s\n%@\n%@", albumId, title, artist, year, coverFileUri, trTsv];
             const char *ru = resStr.UTF8String ?: "";
-            ym_set_buf(g_ym_album_res, &g_ym_album_len, sizeof(g_ym_album_res), ru, strlen(ru));
+            ym_push_album(ru, strlen(ru));
             bl_push_event_ext(69, 0.0);
             ym_spawn_covers(trTsv);
         }

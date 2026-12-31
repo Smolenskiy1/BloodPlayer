@@ -428,10 +428,10 @@ fn draw_song(mut v: ui.View<Msg>, look: Look, s: State, i: u64, w: f32) {
                 line(mut v, "t", song.name, .Fill, type_of(16.0, REGULAR, if dead { FAINT } else if playing { BRIGHT } else { TEXT }))
                 v.row("b", ui.Box { gap: 6.0, align: .Center }) { v =>
                     if song.explicit {
-                        v.col("e", ui.Box { w: px(16.0), h: px(16.0), align: .Center, justify: .Center, style: v.style(ui.Style { radius: 3.0, bg: .Some(white(if dead { 0.08 } else { 0.18 })) }) }) { v => v.text("e", "E", v.style(ui.Style { color: .Some(ink(DIM)), font: ui.Font.aligned(10.0, BOLD, .Center) })) }
+                        v.col("e", ui.Box { w: px(16.0), h: px(16.0), align: .Center, justify: .Center, style: v.style(ui.Style { radius: 3.0, bg: .Some(white(if dead { 0.10 } else { 0.24 })) }) }) { v => v.text("e", "E", v.style(ui.Style { color: .Some(ink(if dead { DIM } else { TEXT })), font: ui.Font.aligned(10.0, BOLD, .Center) })) }
                     }
                     if song.lossless || song.uri.lower().ends_with(".flac") {
-                        v.col("fl", ui.Box { w: px(34.0), h: px(16.0), align: .Center, justify: .Center, style: v.style(ui.Style { radius: 3.0, bg: .Some(ink(0x1f6f43, if dead { 0.35 } else { 0.72 })) }) }) { v => v.text("fl", "FLAC", v.style(ui.Style { color: .Some(ink(0xd8ffe6)), font: ui.Font.aligned(9.0, BOLD, .Center) })) }
+                        v.col("fl", ui.Box { w: px(36.0), h: px(16.0), align: .Center, justify: .Center, style: v.style(ui.Style { radius: 3.0, bg: .Some(ink(0x16a34a, if dead { 0.35 } else { 0.80 })) }) }) { v => v.text("fl", "FLAC", v.style(ui.Style { color: .Some(ink(0xd8ffe6)), font: ui.Font.aligned(9.0, BOLD, .Center) })) }
                     }
                     // While the page rolls a row stays one line of text.
                     if !s.rolling && !dead { artists(mut v, "a", song, type_of(14.0, REGULAR, DIM), 0.0) } else { line(mut v, "a", if dead { song.blocked } else { song.by }, .Fill, type_of(14.0, REGULAR, if dead { FAINT } else { DIM })) }
