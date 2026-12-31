@@ -662,17 +662,52 @@ priv fn State.show(mut s: State, move p: Place) {
     // The folders are looked through again each time their page is opened.
     if p is .List(u) {
         if u.is_empty() { return }
-        else if u.starts_with(LIKED_BY) || u == WAVE || u == OFFLINE || u == YM_LIKED || u == "ym:chart" {}
+        else if u == LIKED {
+            if s.lib.list(LIKED) is .None {
+                s.lib.fresh(List { uri: LIKED, name: "Любимые треки", cover: LIKED, rows: [], total: 0, can_edit: false })
+            }
+        }
+        else if u.starts_with(LIKED_BY) || u == WAVE || u == OFFLINE || u == YM_LIKED || u == "ym:chart" {
+            if s.lib.list(u) is .None {
+                let base = s.known_of(u) ?? List { uri: u.clone(), name: if u == OFFLINE { "Скачанные треки" } else if u == YM_LIKED { "Мне нравится (Яндекс)" } else if u == "ym:chart" { "Чарт Яндекс Музыки" } else { "Плейлист" }, cover: u.clone() }
+                s.lib.fresh(List { rows: [], total: 0, can_edit: false, ..base })
+            }
+        }
         else if u.starts_with("ym:artist:") {
             if s.ym_enabled && !s.ym_user.is_empty() && !s.offline { s.wishes.push(.YmArtist(u.clone())) }
+            else if s.lib.list(u) is .None {
+                let base = s.known_of(u) ?? List { uri: u.clone(), name: u.replace("ym:artist:", ""), cover: "" }
+                s.lib.fresh(List { rows: [], total: 0, can_edit: false, ..base })
+            }
         }
         else if u.starts_with("ym:album:") {
             if s.ym_enabled && !s.ym_user.is_empty() && !s.offline { s.wishes.push(.YmAlbum(u.replace("ym:album:", ""))) }
+            else if s.lib.list(u) is .None {
+                let base = s.known_of(u) ?? List { uri: u.clone(), name: "Альбом", cover: u.clone() }
+                s.lib.fresh(List { rows: [], total: 0, can_edit: false, ..base })
+            }
         }
         else if u.starts_with(YM_PL) {
-            if s.lib.list(u) is .None { s.wishes.push(.YmPlaylist(u.replace(YM_PL, ""))) }
+            if s.lib.list(u) is .None {
+                if s.ym_enabled && !s.ym_user.is_empty() && !s.offline { s.wishes.push(.YmPlaylist(u.replace(YM_PL, ""))) }
+                else {
+                    let base = s.known_of(u) ?? List { uri: u.clone(), name: "Плейлист", cover: u.clone() }
+                    s.lib.fresh(List { rows: [], total: 0, can_edit: false, ..base })
+                }
+            }
         }
-        else if u == LOCAL { s.asks.push(.Folders(s.folders.clone())) }
+        else if u == LOCAL {
+            if s.lib.list(LOCAL) is .None {
+                s.lib.fresh(List { uri: LOCAL, name: "На этом Mac", cover: LOCAL, rows: [], total: 0, can_edit: false })
+            }
+            s.asks.push(.Folders(s.folders.clone()))
+        }
+        else if u.starts_with("local:") || u.starts_with("bloodplayer:") {
+            if s.lib.list(u) is .None {
+                let base = s.known_of(u) ?? List { uri: u.clone(), name: "Плейлист", cover: "" }
+                s.lib.fresh(List { rows: [], total: 0, can_edit: false, ..base })
+            }
+        }
         else { s.asks.push(.List(u.clone())) }
     }
     if p is .Shelf { of, name } {

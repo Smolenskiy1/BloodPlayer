@@ -686,6 +686,10 @@ priv fn window_loop(
                         }
                     }
                 } else {
+                    if s.open_list() is .None && s.place is .List(u) && u.starts_with(YM_PL) {
+                        s.no_list = u.clone()
+                        s.no_list_why = "Не удалось загрузить плейлист"
+                    }
                     s.say("Не удалось загрузить плейлист Яндекс Музыки", .Grave, mut cmds)
                 }
                 changed = true
@@ -958,6 +962,10 @@ priv fn window_loop(
                         s.shelf_rev += 1
                         s.stirs += 1
                     }
+                } else if s.open_list() is .None && s.place is .List(u) && u.starts_with("ym:artist:") {
+                    s.no_list = u.clone()
+                    s.no_list_why = "Не удалось загрузить страницу автора"
+                    s.stirs += 1
                 }
                 changed = true
             } else if what == 59 {
