@@ -100,7 +100,7 @@ pub fn sort_of(uri: str) -> Sort {
     if uri == LIKED || uri.starts_with(LIKED_BY) { return .Liked }
     if uri == LOCAL { return .Local }
     if uri.starts_with("spotify:album:") || uri.starts_with("local:album:") { return .Album }
-    if uri.starts_with("spotify:artist:") || uri.starts_with("local:artist:") { return .Artist }
+    if uri.starts_with("spotify:artist:") || uri.starts_with("local:artist:") || uri.starts_with("ym:artist:") { return .Artist }
     if uri.starts_with("spotify:show:") { return .Show }
     if uri.starts_with("bloodplayer:radio:") { return .Radio }
     .Playlist

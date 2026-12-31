@@ -593,7 +593,7 @@ static bool range_has_lossless(const char *start, const char *end) {
     return false;
 }
 
-// Writes `id\ttitle\tartist\tdurationMs\tcoverUrl\texplicit\tlossless\n`.
+// Writes `id\ttitle\tartist\tdurationMs\tcoverUrl\texplicit\tlossless\tartistCoverUrl\n`.
 static void write_tracks_tsv(const char *json, FILE *out_tsv) {
     const char *p = json;
     while ((p = strstr(p, "\"realId\"")) != NULL) {
@@ -603,15 +603,24 @@ static void write_tracks_tsv(const char *json, FILE *out_tsv) {
         const char *brace = p;
         while (brace > obj_start && *brace != '{') brace--;
 
-        char id[64], title[512], artist[256], dur[64], cover[512];
-        id[0] = title[0] = artist[0] = dur[0] = cover[0] = '\0';
+        char id[64], title[512], artist[256], dur[64], cover[512], artist_cover[512];
+        id[0] = title[0] = artist[0] = dur[0] = cover[0] = artist_cover[0] = '\0';
         json_num(p, "realId", id, sizeof(id));
         if (!id[0]) json_num(brace, "id", id, sizeof(id));
 
         const char *tp = strstr(p, "\"title\"");
         if (tp && tp < end) json_str(tp, "title", title, sizeof(title));
         const char *ar = strstr(p, "\"artists\"");
-        if (ar && ar < end) json_str(ar, "name", artist, sizeof(artist));
+        if (ar && ar < end) {
+            json_str(ar, "name", artist, sizeof(artist));
+            const char *al = strstr(ar, "\"albums\"");
+            const char *ar_end = (al && al < end) ? al : end;
+            const char *ac = strstr(ar, "\"cover\"");
+            if (ac && ac < ar_end) {
+                const char *au = strstr(ac, "\"uri\"");
+                if (au && au < ar_end) json_str(au, "uri", artist_cover, sizeof(artist_cover));
+            }
+        }
         const char *du = strstr(p, "\"durationMs\"");
         if (du && du < end) json_num(du, "durationMs", dur, sizeof(dur));
         const char *cv = strstr(p, "\"coverUri\"");
@@ -621,9 +630,10 @@ static void write_tracks_tsv(const char *json, FILE *out_tsv) {
         int is_lossless = range_has_lossless(brace, end) ? 1 : 0;
 
         if (id[0] && title[0] && dur[0] && strcmp(dur, "0") != 0) {
-            char curl[600];
+            char curl[600], acurl[600];
             format_cover_url(cover, curl, sizeof(curl));
-            fprintf(out_tsv, "%s\t%s\t%s\t%s\t%s\t%d\t%d\n", id, title, artist, dur, curl, is_explicit, is_lossless);
+            format_cover_url(artist_cover, acurl, sizeof(acurl));
+            fprintf(out_tsv, "%s\t%s\t%s\t%s\t%s\t%d\t%d\t%s\n", id, title, artist, dur, curl, is_explicit, is_lossless, acurl);
         }
         p += 8;
     }
@@ -645,9 +655,9 @@ static bool ym_ensure_account(const wchar_t *cache_dir) {
     return g_ym_uid[0] != '\0';
 }
 
-typedef struct YmCovItem { char id[64]; char url[512]; } YmCovItem;
+typedef struct YmCovItem { char key[96]; char fname[96]; char url[512]; } YmCovItem;
 typedef struct YmCovBatch {
-    YmCovItem items[150];
+    YmCovItem items[250];
     int count;
     volatile LONG next;
     wchar_t cache_dir[MAX_PATH];
@@ -658,11 +668,11 @@ static DWORD WINAPI ym_cov_worker(LPVOID param) {
     for (;;) {
         LONG i = InterlockedIncrement(&b->next) - 1;
         if (i >= b->count) break;
-        wchar_t *wid = ym_utf8_to_wide(b->items[i].id, strlen(b->items[i].id));
-        if (!wid) continue;
+        wchar_t *wfname = ym_utf8_to_wide(b->items[i].fname, strlen(b->items[i].fname));
+        if (!wfname) continue;
         wchar_t dst[MAX_PATH];
-        _snwprintf_s(dst, MAX_PATH, _TRUNCATE, L"%s\\ym_c_%s.jpg", b->cache_dir, wid);
-        free(wid);
+        _snwprintf_s(dst, MAX_PATH, _TRUNCATE, L"%s\\%s", b->cache_dir, wfname);
+        free(wfname);
         bool ok = ym_file_nonempty_w(dst);
         if (!ok) ok = ym_curl_to_file(b->items[i].url, NULL, NULL, dst);
         if (ok) {
@@ -670,7 +680,7 @@ static DWORD WINAPI ym_cov_worker(LPVOID param) {
             int dl = WideCharToMultiByte(CP_UTF8, 0, dst, -1, dst_u8, (int)sizeof(dst_u8) - 1, NULL, NULL);
             if (dl > 1) {
                 char msg[1024];
-                int mn = snprintf(msg, sizeof(msg), "ym:%s\nfile:%s", b->items[i].id, dst_u8);
+                int mn = snprintf(msg, sizeof(msg), "%s\nfile:%s", b->items[i].key, dst_u8);
                 if (mn > 0) bl_push_thumb_ext(msg, (size_t)mn);
             }
         }
@@ -685,18 +695,25 @@ static DWORD WINAPI ym_cov_thread(LPVOID param) {
     YmCovBatch *b = (YmCovBatch *)calloc(1, sizeof(YmCovBatch));
     if (!b) { fclose(f); free(tsv); return 0; }
     ym_cache_dir(b->cache_dir, MAX_PATH);
-    char line[2048];
-    while (b->count < 150 && fgets(line, sizeof(line), f)) {
+    char line[2560];
+    while (b->count < 250 && fgets(line, sizeof(line), f)) {
         size_t ll = strlen(line);
         while (ll > 0 && (line[ll - 1] == '\n' || line[ll - 1] == '\r')) line[--ll] = '\0';
-        char *cols[7] = {0};
+        char *cols[8] = {0};
         int nc = 0;
         char *p = line;
         cols[nc++] = p;
-        while (*p && nc < 7) { if (*p == '\t') { *p = '\0'; cols[nc++] = p + 1; } p++; }
-        if (nc >= 5 && cols[0] && cols[0][0] && cols[4] && strncmp(cols[4], "https://", 8) == 0) {
-            strncpy(b->items[b->count].id, cols[0], sizeof(b->items[0].id) - 1);
+        while (*p && nc < 8) { if (*p == '\t') { *p = '\0'; cols[nc++] = p + 1; } p++; }
+        if (nc >= 5 && cols[0] && cols[0][0] && cols[4] && strncmp(cols[4], "https://", 8) == 0 && b->count < 250) {
+            snprintf(b->items[b->count].key, sizeof(b->items[0].key), "ym:%s", cols[0]);
+            snprintf(b->items[b->count].fname, sizeof(b->items[0].fname), "ym_c_%s.jpg", cols[0]);
             strncpy(b->items[b->count].url, cols[4], sizeof(b->items[0].url) - 1);
+            b->count++;
+        }
+        if (nc >= 8 && cols[0] && cols[0][0] && cols[7] && strncmp(cols[7], "https://", 8) == 0 && b->count < 250) {
+            snprintf(b->items[b->count].key, sizeof(b->items[0].key), "ym:ar:%s", cols[0]);
+            snprintf(b->items[b->count].fname, sizeof(b->items[0].fname), "ym_ar_%s.jpg", cols[0]);
+            strncpy(b->items[b->count].url, cols[7], sizeof(b->items[0].url) - 1);
             b->count++;
         }
     }
@@ -724,6 +741,57 @@ static void ym_spawn_covers(const wchar_t *tsv_path) {
     if (!copy) return;
     wcsncpy(copy, tsv_path, MAX_PATH - 1);
     HANDLE th = CreateThread(NULL, 0, ym_cov_thread, copy, 0, NULL);
+    if (th) CloseHandle(th);
+    else free(copy);
+}
+
+static DWORD WINAPI ym_pl_cov_thread(LPVOID param) {
+    wchar_t *tsv = (wchar_t *)param;
+    FILE *f = _wfopen(tsv, L"rb");
+    if (!f) { free(tsv); return 0; }
+    YmCovBatch *b = (YmCovBatch *)calloc(1, sizeof(YmCovBatch));
+    if (!b) { fclose(f); free(tsv); return 0; }
+    ym_cache_dir(b->cache_dir, MAX_PATH);
+    char line[2048];
+    while (b->count < 100 && fgets(line, sizeof(line), f)) {
+        size_t ll = strlen(line);
+        while (ll > 0 && (line[ll - 1] == '\n' || line[ll - 1] == '\r')) line[--ll] = '\0';
+        char *cols[4] = {0};
+        int nc = 0;
+        char *p = line;
+        cols[nc++] = p;
+        while (*p && nc < 4) { if (*p == '\t') { *p = '\0'; cols[nc++] = p + 1; } p++; }
+        if (nc >= 4 && cols[0] && cols[0][0] && cols[3] && strncmp(cols[3], "https://", 8) == 0) {
+            snprintf(b->items[b->count].key, sizeof(b->items[0].key), "ym:pl:%s", cols[0]);
+            snprintf(b->items[b->count].fname, sizeof(b->items[0].fname), "ym_pl_%s.jpg", cols[0]);
+            strncpy(b->items[b->count].url, cols[3], sizeof(b->items[0].url) - 1);
+            b->count++;
+        }
+    }
+    fclose(f);
+    free(tsv);
+    if (b->count > 0) {
+        HANDLE th[4];
+        int spawned = 0;
+        int want = (b->count < 4) ? b->count : 4;
+        for (int i = 0; i < want; i++) {
+            th[spawned] = CreateThread(NULL, 0, ym_cov_worker, b, 0, NULL);
+            if (th[spawned]) spawned++;
+        }
+        if (spawned > 0) {
+            WaitForMultipleObjects((DWORD)spawned, th, TRUE, INFINITE);
+            for (int i = 0; i < spawned; i++) CloseHandle(th[i]);
+        }
+    }
+    free(b);
+    return 0;
+}
+
+static void ym_spawn_playlist_covers(const wchar_t *pl_tsv_path) {
+    wchar_t *copy = (wchar_t *)calloc(MAX_PATH, sizeof(wchar_t));
+    if (!copy) return;
+    wcsncpy(copy, pl_tsv_path, MAX_PATH - 1);
+    HANDLE th = CreateThread(NULL, 0, ym_pl_cov_thread, copy, 0, NULL);
     if (th) CloseHandle(th);
     else free(copy);
 }
@@ -985,13 +1053,27 @@ static DWORD WINAPI ym_sync_thread(LPVOID param) {
             if (tf) {
                 const char *p = js;
                 while ((p = strstr(p, "\"kind\"")) != NULL) {
-                    char kind[64], title[512], cnt[32];
+                    char kind[64], title[512], cnt[32], og[512], og_url[600];
+                    kind[0] = title[0] = cnt[0] = og[0] = og_url[0] = '\0';
                     json_num(p, "kind", kind, sizeof(kind));
                     const char *nx = json_str(p, "title", title, sizeof(title));
                     if (!nx) break;
+                    const char *next_k = strstr(nx, "\"kind\"");
+                    const char *obj_end = next_k ? next_k : (nx + strlen(nx));
                     json_num(nx, "trackCount", cnt, sizeof(cnt));
+                    const char *ogp = strstr(nx, "\"ogImage\"");
+                    if (ogp && ogp < obj_end) {
+                        json_str(ogp, "ogImage", og, sizeof(og));
+                    } else {
+                        const char *cp = strstr(nx, "\"cover\"");
+                        if (cp && cp < obj_end) {
+                            const char *up = strstr(cp, "\"uri\"");
+                            if (up && up < obj_end) json_str(up, "uri", og, sizeof(og));
+                        }
+                    }
+                    format_cover_url(og, og_url, sizeof(og_url));
                     if (kind[0] && title[0]) {
-                        fprintf(tf, "%s\t%s\t%s\n", kind, title, cnt[0] ? cnt : "0");
+                        fprintf(tf, "%s\t%s\t%s\t%s\n", kind, title, cnt[0] ? cnt : "0", og_url);
                     }
                     p = nx;
                 }
@@ -1071,6 +1153,7 @@ static DWORD WINAPI ym_sync_thread(LPVOID param) {
     int rn = snprintf(res, sizeof(res), "%s\n%s", g_ym_user[0] ? g_ym_user : g_ym_uid, dir_u8);
     ym_set_buf(g_ym_sync_res, &g_ym_sync_len, sizeof(g_ym_sync_res), res, (rn > 0) ? (size_t)rn : 0);
     bl_push_event_ext(51, 0.0);
+    ym_spawn_playlist_covers(pl_tsv);
     ym_spawn_covers(liked_tsv);
     ym_spawn_covers(new_tsv);
     return 0;

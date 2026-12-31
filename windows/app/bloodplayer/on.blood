@@ -657,7 +657,7 @@ priv fn State.show(mut s: State, move p: Place) {
     // The folders are looked through again each time their page is opened.
     if p is .List(u) {
         if u.is_empty() { return }
-        else if u.starts_with(LIKED_BY) || u == WAVE || u == OFFLINE || u == YM_LIKED || u == "ym:chart" {}
+        else if u.starts_with(LIKED_BY) || u == WAVE || u == OFFLINE || u == YM_LIKED || u == "ym:chart" || u.starts_with("ym:artist:") {}
         else if u.starts_with(YM_PL) {
             if s.lib.list(u) is .None { s.wishes.push(.YmPlaylist(u.replace(YM_PL, ""))) }
         }
@@ -957,6 +957,21 @@ priv fn in_order(l: List, order: Vec<u32>) -> Vec<u32> { if order.is_empty() { [
 
 /// Plays a list in the order in which it shows; `at` is a row of the list itself.
 priv fn State.play_list(mut s: State, uri: str, at: Option<u64>, mixed: bool, mut cmds: ui.Cmds<Msg>) {
+    if uri.starts_with("ym:chart:") {
+        let tid = uri.replace("ym:chart:", "")
+        let target_song_uri = "ym:$tid"
+        let found_at: Option<u64> = .None
+        if s.lib.list("ym:chart") is .Some(l) {
+            for idx in 0..l.rows.len() {
+                if s.lib.songs.get(l.rows[idx].song).uri == target_song_uri {
+                    found_at = .Some(idx)
+                    break
+                }
+            }
+        }
+        s.play_list("ym:chart", found_at, false, mut cmds)
+        return
+    }
     let songs: Vec<u32> = []
     let name = ""
     let from = at
@@ -1173,6 +1188,42 @@ priv fn State.open(mut s: State, on: Spot, mut cmds: ui.Cmds<Msg>) {
         }
         .Card(uri) => if !uri.is_empty() {
             if s.place is .Search { s.remember_search() }
+            if uri.starts_with("ym:chart:") {
+                s.play_list(uri.clone(), .None, false, mut cmds)
+                return
+            }
+            if uri.starts_with("ym:artist:") {
+                let ar_name = uri.replace("ym:artist:", "")
+                let ar_low = std.text.lower(ar_name.trim())
+                let rows: Vec<Row> = []
+                let seen_songs: Set<u32> = Set.new()
+                let cover = ""
+                let sources: Vec<str> = ["ym:chart", YM_LIKED]
+                for sd in s.lib.side {
+                    if sd.uri.starts_with(YM_PL) && !sources.contains(sd.uri) { sources.push(sd.uri.clone()) }
+                }
+                for src in sources {
+                    if s.lib.list(src) is .Some(l) {
+                        for r in l.rows {
+                            let sg = s.lib.songs.get(r.song)
+                            if !seen_songs.contains(r.song) && std.text.lower(sg.by).contains(ar_low) {
+                                seen_songs.insert(r.song)
+                                if cover.is_empty() && !sg.cover.is_empty() { cover = sg.cover.clone() }
+                                rows.push(Row { mark: "yar:${r.song}", song: r.song })
+                            }
+                        }
+                    }
+                }
+                for sh in s.home {
+                    for c in sh.cards {
+                        if c.uri == uri && !c.cover.is_empty() { cover = c.cover.clone() }
+                    }
+                }
+                let total = rows.len()
+                s.lib.fresh(List { uri: uri.clone(), name: ar_name, about: "Яндекс Музыка", cover, rows, total, can_edit: false })
+                s.go(.List(uri.clone()))
+                return
+            }
             s.go(.List(uri.clone()))
         }
         .Line(key) => if s.queue.jump(key) is .Some(e) { s.start(e, mut cmds) }

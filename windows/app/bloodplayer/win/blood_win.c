@@ -38,7 +38,7 @@ static BlEvent g_queue[EV_CAP];
 static uint32_t g_qhead = 0, g_qtail = 0;
 static char g_picked_path[4096];
 static size_t g_picked_len = 0;
-#define THUMB_Q_CAP 256
+#define THUMB_Q_CAP 2048
 static char g_thumb_q[THUMB_Q_CAP][1024];
 static int g_thumb_head = 0, g_thumb_tail = 0;
 #define PRE_Q_CAP 32

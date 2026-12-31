@@ -557,7 +557,7 @@ priv fn shelf_wheel_reply(e: ui.InputEvent, skey: str, _scroll: f32, max_scroll:
 }
 
 fn draw_card(mut v: ui.View<Msg>, look: Look, s: State, j: u64, c: Card, size: f32, _fallback: Msg, skey: str, scroll: f32, max_scroll: f32) {
-    let round = c.uri.starts_with("spotify:artist:") || c.uri.starts_with("local:artist:")
+    let round = c.uri.starts_with("spotify:artist:") || c.uri.starts_with("local:artist:") || c.uri.starts_with("ym:artist:")
     let hot = (!s.rolling && v.hover_within(v.scope_id().index(j)))
     v.col_ix(j, ui.Box { w: px(size), h: .Fill, gap: 0.0 }) { v =>
         v.on_click(.Open(.Card(c.uri.clone())))

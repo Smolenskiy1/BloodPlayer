@@ -417,7 +417,7 @@ static bool range_has_lossless(const char *start, const char *end) {
     return false;
 }
 
-// Writes `id\ttitle\tartist\tdurationMs\tcoverUrl\texplicit\tlossless\n` lines from JSON tracks array.
+// Writes `id\ttitle\tartist\tdurationMs\tcoverUrl\texplicit\tlossless\tartistCoverUrl\n` lines from JSON tracks array.
 static void write_tracks_tsv(const char *json, FILE *out_tsv) {
     const char *p = json;
     while ((p = strstr(p, "\"realId\"")) != NULL) {
@@ -427,15 +427,24 @@ static void write_tracks_tsv(const char *json, FILE *out_tsv) {
         const char *brace = p;
         while (brace > obj_start && *brace != '{') brace--;
 
-        char id[64], title[512], artist[256], dur[64], cover[512];
-        id[0] = title[0] = artist[0] = dur[0] = cover[0] = '\0';
+        char id[64], title[512], artist[256], dur[64], cover[512], artist_cover[512];
+        id[0] = title[0] = artist[0] = dur[0] = cover[0] = artist_cover[0] = '\0';
         json_num(p, "realId", id, sizeof(id));
         if (!id[0]) json_num(brace, "id", id, sizeof(id));
 
         const char *tp = strstr(p, "\"title\"");
         if (tp && tp < end) json_str(tp, "title", title, sizeof(title));
         const char *ar = strstr(p, "\"artists\"");
-        if (ar && ar < end) json_str(ar, "name", artist, sizeof(artist));
+        if (ar && ar < end) {
+            json_str(ar, "name", artist, sizeof(artist));
+            const char *al = strstr(ar, "\"albums\"");
+            const char *ar_end = (al && al < end) ? al : end;
+            const char *ac = strstr(ar, "\"cover\"");
+            if (ac && ac < ar_end) {
+                const char *au = strstr(ac, "\"uri\"");
+                if (au && au < ar_end) json_str(au, "uri", artist_cover, sizeof(artist_cover));
+            }
+        }
         const char *du = strstr(p, "\"durationMs\"");
         if (du && du < end) json_num(du, "durationMs", dur, sizeof(dur));
         const char *cv = strstr(p, "\"coverUri\"");
@@ -445,9 +454,10 @@ static void write_tracks_tsv(const char *json, FILE *out_tsv) {
         int is_lossless = range_has_lossless(brace, end) ? 1 : 0;
 
         if (id[0] && title[0] && dur[0] && strcmp(dur, "0") != 0) {
-            char curl[600];
+            char curl[600], acurl[600];
             format_cover_url(cover, curl, sizeof(curl));
-            fprintf(out_tsv, "%s\t%s\t%s\t%s\t%s\t%d\t%d\n", id, title, artist, dur, curl, is_explicit, is_lossless);
+            format_cover_url(artist_cover, acurl, sizeof(acurl));
+            fprintf(out_tsv, "%s\t%s\t%s\t%s\t%s\t%d\t%d\t%s\n", id, title, artist, dur, curl, is_explicit, is_lossless, acurl);
         }
         p += 8;
     }
@@ -475,27 +485,74 @@ static void ym_spawn_covers(NSString *tsvPath) {
             if (!raw || raw.length == 0) return;
             NSMutableArray<NSArray<NSString *> *> *items = [NSMutableArray array];
             for (NSString *line in [raw componentsSeparatedByString:@"\n"]) {
-                if (items.count >= 150) break;
+                if (items.count >= 250) break;
                 NSString *t = [line stringByTrimmingCharactersInSet:[NSCharacterSet newlineCharacterSet]];
                 if (t.length == 0) continue;
                 NSArray<NSString *> *cols = [t componentsSeparatedByString:@"\t"];
                 if (cols.count >= 5 && cols[0].length > 0 && [cols[4] hasPrefix:@"https://"]) {
-                    [items addObject:@[cols[0], cols[4]]];
+                    [items addObject:@[[NSString stringWithFormat:@"ym:%@", cols[0]],
+                                       [NSString stringWithFormat:@"ym_c_%@.jpg", cols[0]],
+                                       cols[4]]];
+                }
+                if (cols.count >= 8 && cols[0].length > 0 && [cols[7] hasPrefix:@"https://"]) {
+                    [items addObject:@[[NSString stringWithFormat:@"ym:ar:%@", cols[0]],
+                                       [NSString stringWithFormat:@"ym_ar_%@.jpg", cols[0]],
+                                       cols[7]]];
                 }
             }
             if (items.count == 0) return;
             dispatch_semaphore_t sem = dispatch_semaphore_create(6);
+            for (NSArray<NSString *> *triple in items) {
+                dispatch_semaphore_wait(sem, DISPATCH_TIME_FOREVER);
+                dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+                    @autoreleasepool {
+                        NSString *key = triple[0];
+                        NSString *fname = triple[1];
+                        NSString *url = triple[2];
+                        NSString *dst = [cacheDir stringByAppendingPathComponent:fname];
+                        bool ok = ym_file_nonempty(dst);
+                        if (!ok) ok = ym_curl_to_file(url.UTF8String, NULL, NULL, dst);
+                        if (ok) {
+                            NSString *msg = [NSString stringWithFormat:@"%@\nfile:%@", key, dst];
+                            const char *u = msg.UTF8String;
+                            if (u) bl_push_thumb_ext(u, strlen(u));
+                        }
+                    }
+                    dispatch_semaphore_signal(sem);
+                });
+            }
+        }
+    });
+}
+
+static void ym_spawn_playlist_covers(NSString *plTsvPath) {
+    NSString *cacheDir = ym_cache_dir();
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        @autoreleasepool {
+            NSString *raw = [NSString stringWithContentsOfFile:plTsvPath encoding:NSUTF8StringEncoding error:nil];
+            if (!raw || raw.length == 0) return;
+            NSMutableArray<NSArray<NSString *> *> *items = [NSMutableArray array];
+            for (NSString *line in [raw componentsSeparatedByString:@"\n"]) {
+                NSString *t = [line stringByTrimmingCharactersInSet:[NSCharacterSet newlineCharacterSet]];
+                if (t.length == 0) continue;
+                NSArray<NSString *> *cols = [t componentsSeparatedByString:@"\t"];
+                if (cols.count >= 4 && cols[0].length > 0 && [cols[3] hasPrefix:@"https://"]) {
+                    [items addObject:@[cols[0], cols[3]]];
+                }
+            }
+            if (items.count == 0) return;
+            dispatch_semaphore_t sem = dispatch_semaphore_create(4);
             for (NSArray<NSString *> *pair in items) {
                 dispatch_semaphore_wait(sem, DISPATCH_TIME_FOREVER);
                 dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
                     @autoreleasepool {
-                        NSString *tid = pair[0];
+                        NSString *kind = pair[0];
                         NSString *url = pair[1];
-                        NSString *dst = [cacheDir stringByAppendingPathComponent:[NSString stringWithFormat:@"ym_c_%@.jpg", tid]];
+                        NSString *dst = [cacheDir stringByAppendingPathComponent:[NSString stringWithFormat:@"ym_pl_%@.jpg", kind]];
                         bool ok = ym_file_nonempty(dst);
                         if (!ok) ok = ym_curl_to_file(url.UTF8String, NULL, NULL, dst);
                         if (ok) {
-                            NSString *msg = [NSString stringWithFormat:@"ym:%@\nfile:%@", tid, dst];
+                            NSString *msg = [NSString stringWithFormat:@"ym:pl:%@\nfile:%@", kind, dst];
                             const char *u = msg.UTF8String;
                             if (u) bl_push_thumb_ext(u, strlen(u));
                         }
@@ -742,13 +799,27 @@ static void ym_do_sync(void) {
                     if (tf) {
                         const char *p = js;
                         while ((p = strstr(p, "\"kind\"")) != NULL) {
-                            char kind[64], title[512], cnt[32];
+                            char kind[64], title[512], cnt[32], og[512], og_url[600];
+                            kind[0] = title[0] = cnt[0] = og[0] = og_url[0] = '\0';
                             json_num(p, "kind", kind, sizeof(kind));
                             const char *nx = json_str(p, "title", title, sizeof(title));
                             if (!nx) break;
+                            const char *next_k = strstr(nx, "\"kind\"");
+                            const char *obj_end = next_k ? next_k : (nx + strlen(nx));
                             json_num(nx, "trackCount", cnt, sizeof(cnt));
+                            const char *ogp = strstr(nx, "\"ogImage\"");
+                            if (ogp && ogp < obj_end) {
+                                json_str(ogp, "ogImage", og, sizeof(og));
+                            } else {
+                                const char *cp = strstr(nx, "\"cover\"");
+                                if (cp && cp < obj_end) {
+                                    const char *up = strstr(cp, "\"uri\"");
+                                    if (up && up < obj_end) json_str(up, "uri", og, sizeof(og));
+                                }
+                            }
+                            format_cover_url(og, og_url, sizeof(og_url));
                             if (kind[0] && title[0]) {
-                                fprintf(tf, "%s\t%s\t%s\n", kind, title, cnt[0] ? cnt : "0");
+                                fprintf(tf, "%s\t%s\t%s\t%s\n", kind, title, cnt[0] ? cnt : "0", og_url);
                             }
                             p = nx;
                         }
@@ -822,6 +893,7 @@ static void ym_do_sync(void) {
             int rn = snprintf(res, sizeof(res), "%s\n%s", g_ym_user[0] ? g_ym_user : g_ym_uid, offlineDir.UTF8String);
             ym_set_buf(g_ym_sync_res, &g_ym_sync_len, sizeof(g_ym_sync_res), res, (rn > 0) ? (size_t)rn : 0);
             bl_push_event_ext(61, 0.0);
+            ym_spawn_playlist_covers(plTsv);
             ym_spawn_covers(likedTsv);
             ym_spawn_covers(newTsv);
         }

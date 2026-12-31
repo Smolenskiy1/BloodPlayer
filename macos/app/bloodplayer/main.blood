@@ -459,13 +459,26 @@ priv fn window_loop(
                             let touched = false
                             for sh in mut s.home {
                                 for c in mut sh.cards {
-                                    if c.cover == key {
+                                    if c.cover == key || c.uri == key {
                                         c.cover = cover.clone()
                                         touched = true
                                     }
                                 }
                             }
-                            if touched {
+                            let side_touched = false
+                            for sd in mut s.lib.side {
+                                if sd.cover == key || sd.uri == key {
+                                    sd.cover = cover.clone()
+                                    side_touched = true
+                                }
+                            }
+                            if (try s.lib.lists.get(key)).ok() is .Some(lst) {
+                                lst.cover = cover.clone()
+                                s.lib.lists.insert(key.clone(), lst)
+                                side_touched = true
+                            }
+                            if touched || side_touched {
+                                if side_touched { s.lib.rev += 1 }
                                 s.shelf_rev += 1
                                 s.stirs += 1
                                 changed = true
@@ -576,11 +589,12 @@ priv fn window_loop(
                             let idx = s.lib.songs.put(Song { uri: "ym:$id", name: title.clone(), by: by.clone(), ms, explicit: ex, lossless: ll })
                             new_rows.push(Row { mark: "ymc:$id", song: idx })
                             if new_cards.len() < 24 {
-                                new_cards.push(Card { uri: "ym:chart", name: title, by: by.clone(), cover: "ym:$id" })
+                                new_cards.push(Card { uri: "ym:chart:$id", name: title, by: by.clone(), cover: "ym:$id" })
                             }
                             if !by.is_empty() && !seen_ar.contains(by) && ar_cards.len() < 24 {
                                 seen_ar.insert(by.clone())
-                                ar_cards.push(Card { uri: "ym:chart", name: by, by: "Автор", cover: "ym:$id" })
+                                let ar_cov = if c.len() >= 8 && c[7].trim().starts_with("https://") { "ym:ar:$id" } else { "ym:$id" }
+                                ar_cards.push(Card { uri: "ym:artist:$by", name: by, by: "Автор", cover: ar_cov })
                             }
                         }
                         if !new_rows.is_empty() {
