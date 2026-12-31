@@ -68,7 +68,7 @@ fn draw_side_head(mut v: ui.View<Msg>, s: State) {
     v.row("tools", ui.Box { h: .Fill, gap: 6.0, align: .Center, pad: ui.Insets { left: 2.0, top: 0.0, right: 2.0, bottom: 2.0 } }) { v =>
         v.row("find", ui.Box { w: .Fill, h: px(34.0), gap: 4.0, align: .Center, pad: ui.Insets { left: 10.0, top: 0.0, right: 4.0, bottom: 0.0 }, style: v.style(ui.Style { radius: 10.0, bg: .Some(white(0.08)) }) }) { v =>
             symbol(mut v, s.way(), "i", "magnifyingglass", 16.0, 12.5, 2, ink(FAINT))
-            v.field("f", "Поиск в медиатеке", s.browse.text, ui.FieldSpec { h: px(30.0), style: v.style(ui.Style { bg: .Some(ui.Color.clear()), border_w: 0.0, color: .Some(ink(TEXT)), caret_ink: .Some(ink(BRIGHT)), pad: in_field(4.0, 30.0, 13.5), font: ui.Font.sized(13.5, REGULAR) }) }) { move t => .SideText(t) }
+            v.field("f", "Треки, альбомы, плейлисты...", s.browse.text, ui.FieldSpec { h: px(30.0), style: v.style(ui.Style { bg: .Some(ui.Color.clear()), border_w: 0.0, color: .Some(ink(TEXT)), caret_ink: .Some(ink(BRIGHT)), pad: in_field(4.0, 30.0, 13.5), font: ui.Font.sized(13.5, REGULAR) }) }) { move t => .SideText(t) }
             if !s.browse.text.is_empty() {
                 icon(mut v, s.way(), "x", "xmark.circle.fill", "Очистить", 24.0, 12.0, FAINT, .SideText(""))
             }

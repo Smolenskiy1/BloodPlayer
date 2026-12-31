@@ -254,6 +254,13 @@ fn cover(mut v: ui.View<Msg>, look: Look, key: str, url: str, name: str, size: f
         }
         return
     }
+    if url == OFFLINE {
+        v.stack(key, ui.Box { w: px(size), h: px(size), style: v.style(ui.Style { radius, gradient: .Some(ui.Gradient { from: ink(0x16a34a), to: ink(0x064e3b), vertical: true }) }) }) { v =>
+            v.decorative()
+            symbol(mut v, look.way(), "dl", "checkmark.circle.fill", size, size * 0.44, 2, ink(0xffffff))
+        }
+        return
+    }
     if url == WAVE || url == "bloodplayer:wave:ym" {
         let ym = url == "bloodplayer:wave:ym"
         let g_from = if ym { ink(0xff3b1f) } else { ink(0x2a6bff) }

@@ -151,11 +151,21 @@ priv fn State.happen(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
             if on { cmds.focus(ui.key("window").child("all").child("up").child("side").child("tools").child("tools").child("find").child("f")) } else {
                 s.browse.text = ""
                 s.browsed()
+                if s.place is .Search { s.leave_search() }
             }
         }
         .SideText(t) => {
-            s.browse.text = t
+            s.browse.text = t.clone()
             s.browsed()
+            let trimmed = t.trim()
+            if trimmed.is_empty() {
+                if s.place is .Search { s.leave_search() }
+            } else {
+                s.query = t
+                s.asking = false
+                s.go(.Search)
+                s.find()
+            }
         }
         .SideMenu => {
             s.side_menu = !s.side_menu
@@ -622,7 +632,7 @@ priv fn State.show(mut s: State, move p: Place) {
     // The folders are looked through again each time their page is opened.
     if p is .List(u) {
         if u.is_empty() { return }
-        else if u.starts_with(LIKED_BY) || u == WAVE || u == YM_LIKED || u == "ym:chart" {}
+        else if u.starts_with(LIKED_BY) || u == WAVE || u == OFFLINE || u == YM_LIKED || u == "ym:chart" {}
         else if u.starts_with(YM_PL) {
             if s.lib.list(u) is .None { s.wishes.push(.YmPlaylist(u.replace(YM_PL, ""))) }
         }
@@ -1194,14 +1204,16 @@ priv fn State.right_click(mut s: State, move on: Spot, x: f32, y: f32) {
         let sort = sort_of(d.list)
         if sort is .Show { items.push(Choice { label: if have { "Remove from your library" } else { "Add to your library" }, symbol: if have { "minus.circle" } else { "plus.circle" }, act: .Follow, line: true }) }
         if sort is .Playlist | .Album | .Artist {
-            if mine {
+            if mine && !d.list.starts_with("ym:") && d.list != OFFLINE {
                 items.push(Choice { label: "Изменить", symbol: "pencil", act: .Rename, line: true })
-            } else {
+            } else if !mine {
                 items.push(Choice { label: if have { "Убрать из медиатеки" } else { "Добавить в медиатеку" }, symbol: if have { "minus.circle" } else { "plus.circle" }, act: .Follow, line: true })
             }
             if !(sort is .Artist) && !mine { items.push(Choice { label: "Радио", symbol: "dot.radiowaves.left.and.right", act: .Radio }) }
             if d.list.starts_with("spotify:") { items.push(Choice { label: "Копировать ссылку", symbol: "link", act: .CopyLink }) }
-            if mine && d.list != WAVE { items.push(Choice { label: "Удалить", symbol: "trash", act: .DeleteList, line: true, grave: true }) }
+            if mine && d.list != WAVE && d.list != OFFLINE && d.list != LIKED {
+                items.push(Choice { label: if d.list.starts_with("ym:") { "Скрыть" } else { "Удалить" }, symbol: "trash", act: .DeleteList, line: true, grave: true })
+            }
         }
     } else if !d.songs.is_empty() {
         let one = s.lib.songs.get(d.songs[0])

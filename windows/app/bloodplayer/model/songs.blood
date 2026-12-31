@@ -108,6 +108,7 @@ pub fn sort_of(uri: str) -> Sort {
 
 /// The lists that have no address at Spotify.
 pub const LIKED: str = "bloodplayer:liked"
+pub const OFFLINE: str = "bloodplayer:offline"
 pub const LOCAL: str = "bloodplayer:local"
 pub const WAVE: str = "bloodplayer:wave"
 pub const YM_LIKED: str = "ym:liked"

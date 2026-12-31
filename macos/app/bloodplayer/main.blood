@@ -175,6 +175,7 @@ priv fn window_loop(
     let ob = MacWindow.cache_size(1)
     if ob > 0 { s.offline_bytes = ob.to_u64() }
     if !mode.quiet { MacWindow.update_check(0) }
+    sync_offline_list(mut s)
     if s.queue.from == WAVE && s.queue.context.any({ n => let u = s.lib.songs.get(n).uri; u.starts_with("ym:") || (u.contains("ym_") && (u.ends_with(".mp3") || u.ends_with(".flac") || u.ends_with(".m4a"))) }) {
         s.wave_mode = 1
         s.filter = ""
@@ -660,6 +661,7 @@ priv fn window_loop(
                         }
                     }
                     if is_offline_dl {
+                        sync_offline_list(mut s)
                         let cb2 = MacWindow.cache_size(0)
                         if cb2 >= 0 { s.cache_bytes = cb2.to_u64() }
                         let ob2 = MacWindow.cache_size(1)
@@ -1126,6 +1128,36 @@ priv fn prefetch_ahead(s: State, mut sent: Set<str>) needs { MacWindow } {
             queued += 1
         }
     }
+}
+
+/// Rebuilds the pinned "Скачанные треки" (`bloodplayer:offline`) list from tracks stored in `offline/`.
+priv fn sync_offline_list(mut s: State) {
+    let rows: Vec<Row> = []
+    for i in 0..s.lib.songs.len() {
+        let u = s.lib.songs.get(i.to_u32()).uri.clone()
+        if !u.is_empty() && (u.contains("/offline/") || u.contains("\\offline\\")) {
+            rows.push(Row { mark: "off:$i", song: i.to_u32() })
+        }
+    }
+    if rows.is_empty() {
+        s.lib.side.retain { x => x.uri != OFFLINE }
+        s.lib.rev += 1
+        return
+    }
+    let total = rows.len()
+    s.lib.fresh(List { uri: OFFLINE, name: "Скачанные треки", about: "Офлайн-загрузки", cover: OFFLINE, rows, total, can_edit: false })
+    let had = false
+    for x in mut s.lib.side {
+        if x.uri == OFFLINE {
+            x.length = total
+            x.name = "Скачанные треки"
+            had = true
+        }
+    }
+    if !had {
+        s.lib.side.insert(0, Side { uri: OFFLINE, name: "Скачанные треки", by: "Офлайн", cover: OFFLINE, mine: true, pinned: 2, length: total }) ?? {}
+    }
+    s.lib.rev += 1
 }
 
 /// Updates the internal Wave list without pinning it into the Library sidebar (Wave lives on Home).

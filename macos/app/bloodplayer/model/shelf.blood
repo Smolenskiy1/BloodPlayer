@@ -35,7 +35,7 @@ priv fn Browse.wants(v: Browse, x: Side) -> bool {
         .All => true
         .Playlists => {
             if x.folder { return v.whose is .Anyone }
-            if !(sort_of(x.uri) is .Playlist | .Liked | .Local) { return false }
+            if !(sort_of(x.uri) is .Playlist | .Liked) { return false }
             match v.whose { .Anyone => true, .Mine => x.mine, .Spotify => x.owner == "spotify" }
         }
         .Podcasts => sort_of(x.uri) is .Show
