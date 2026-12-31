@@ -677,7 +677,12 @@ priv fn window_loop(
                             let ms = std.num.parse_u64(c[3].trim()) ?? 0
                             let ex = c.len() >= 6 && c[5].trim() == "1"
                             let ll = c.len() >= 7 && c[6].trim() == "1"
-                            let idx = s.lib.songs.put(Song { uri: "ym:$id", name: title, by, cover: ym_thumbs.get_cloned("ym:$id") ?? "", ms, explicit: ex, lossless: ll })
+                            let ar_id = if c.len() >= 9 { c[8].trim() } else { "" }
+                            let al_id = if c.len() >= 10 { c[9].trim() } else { "" }
+                            let al_title = if c.len() >= 11 { c[10].trim() } else { "" }
+                            let ar_uri: Vec<str> = if !by.is_empty() { [if !ar_id.is_empty() { "ym:artist:$ar_id:$by" } else { "ym:artist:$by" }] } else { [] }
+                            let al_uri = if !al_id.is_empty() { "ym:album:$al_id" } else { "" }
+                            let idx = s.lib.songs.put(Song { uri: "ym:$id", name: title, by, by_uris: ar_uri, album: al_title, album_uri: al_uri, cover: ym_thumbs.get_cloned("ym:$id") ?? "", ms, explicit: ex, lossless: ll })
                             rows.push(Row { mark: "ymp:$kind:$id", song: idx })
                         }
                         let u = "$YM_PL$kind"
@@ -776,7 +781,12 @@ priv fn window_loop(
                         let ms = std.num.parse_u64(c[3].trim()) ?? 0
                         let ex = c.len() >= 6 && c[5].trim() == "1"
                         let ll = c.len() >= 7 && c[6].trim() == "1"
-                        let idx = s.lib.songs.put(Song { uri: "ym:$id", name: title, by, cover: ym_thumbs.get_cloned("ym:$id") ?? "", ms, explicit: ex, lossless: ll })
+                        let ar_id = if c.len() >= 9 { c[8].trim() } else { "" }
+                        let al_id = if c.len() >= 10 { c[9].trim() } else { "" }
+                        let al_title = if c.len() >= 11 { c[10].trim() } else { "" }
+                        let ar_uri: Vec<str> = if !by.is_empty() { [if !ar_id.is_empty() { "ym:artist:$ar_id:$by" } else { "ym:artist:$by" }] } else { [] }
+                        let al_uri = if !al_id.is_empty() { "ym:album:$al_id" } else { "" }
+                        let idx = s.lib.songs.put(Song { uri: "ym:$id", name: title, by, by_uris: ar_uri, album: al_title, album_uri: al_uri, cover: ym_thumbs.get_cloned("ym:$id") ?? "", ms, explicit: ex, lossless: ll })
                         if idxs.is_empty() { first_id = id }
                         idxs.push(idx)
                     }
@@ -867,7 +877,12 @@ priv fn window_loop(
                             let ms = std.num.parse_u64(c[3].trim()) ?? 0
                             let ex = c.len() >= 6 && c[5].trim() == "1"
                             let ll = c.len() >= 7 && c[6].trim() == "1"
-                            let idx = s.lib.songs.put(Song { uri: "ym:$id", name: title, by, cover: ym_thumbs.get_cloned("ym:$id") ?? "", ms, explicit: ex, lossless: ll })
+                            let ar_id = if c.len() >= 9 { c[8].trim() } else { "" }
+                            let al_id = if c.len() >= 10 { c[9].trim() } else { "" }
+                            let al_title = if c.len() >= 11 { c[10].trim() } else { "" }
+                            let ar_uri: Vec<str> = if !by.is_empty() { [if !ar_id.is_empty() { "ym:artist:$ar_id:$by" } else { "ym:artist:$by" }] } else { [] }
+                            let al_uri = if !al_id.is_empty() { "ym:album:$al_id" } else { "" }
+                            let idx = s.lib.songs.put(Song { uri: "ym:$id", name: title, by, by_uris: ar_uri, album: al_title, album_uri: al_uri, cover: ym_thumbs.get_cloned("ym:$id") ?? "", ms, explicit: ex, lossless: ll })
                             if !s.found.songs.contains(idx) { s.found.songs.push(idx) }
                         }
                         s.stirs += 1
@@ -996,11 +1011,14 @@ priv fn window_loop(
                                 let ms = std.num.parse_u64(c[3].trim()) ?? 0
                                 let ex = c.len() >= 6 && c[5].trim() == "1"
                                 let ll = c.len() >= 7 && c[6].trim() == "1"
-                                let idx = s.lib.songs.put(Song { uri: "ym:$id", name: tr_title, by, album: title.clone(), album_uri: al_uri.clone(), cover: cov.clone(), ms, explicit: ex, lossless: ll })
+                                let ar_id = if c.len() >= 9 { c[8].trim() } else { "" }
+                                let ar_uri: Vec<str> = if !by.is_empty() { [if !ar_id.is_empty() { "ym:artist:$ar_id:$by" } else { "ym:artist:$by" }] } else { [] }
+                                let idx = s.lib.songs.put(Song { uri: "ym:$id", name: tr_title, by, by_uris: ar_uri, album: title.clone(), album_uri: al_uri.clone(), cover: cov.clone(), ms, explicit: ex, lossless: ll })
                                 rows.push(Row { mark: "yal:$al_id:$id", song: idx })
                             }
                             let total = rows.len()
-                            s.lib.fresh(List { uri: al_uri.clone(), name: title, by: artist, note: year, about: "Яндекс Музыка", cover: cov.clone(), rows, total, can_edit: false })
+                            let al_by_uri = if !artist.is_empty() { "ym:artist:$artist" } else { "" }
+                            s.lib.fresh(List { uri: al_uri.clone(), name: title, by: artist, by_uri: al_by_uri, note: year, about: "Яндекс Музыка", cover: cov.clone(), rows, total, can_edit: false })
                             if !cov.is_empty() {
                                 for sh in mut s.home {
                                     for c in mut sh.cards {

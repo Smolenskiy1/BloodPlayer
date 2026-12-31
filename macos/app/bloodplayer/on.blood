@@ -614,6 +614,13 @@ priv fn State.happen(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
 
 pub fn State.go(mut s: State, move p: Place) {
     if p is .List(u) && u == WAVE { return }
+    if p is .List(u) && u.starts_with("local:artist:") && s.ym_enabled && !s.ym_user.is_empty() && !s.offline {
+        let ar_name = if s.lib.list(u) is .Some(l) { l.name.clone() } else { u.replace("local:artist:", "") }
+        if !ar_name.trim().is_empty() {
+            s.go(.List("ym:artist:${ar_name.trim()}"))
+            return
+        }
+    }
     // In a narrow window they stand where the page is wanted.
     if s.right_alone() { s.right = .None }
     s.dialog = .None
