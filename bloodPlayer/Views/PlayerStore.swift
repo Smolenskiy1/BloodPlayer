@@ -2614,7 +2614,7 @@ final class PlayerStore {
                     showToast("Не удалось скачать треки из плейлиста", systemImage: "exclamationmark.triangle.fill", style: .error)
                 }
             } else {
-                // Stream mode: temporary Wave queue, cleared before playing
+                // Save imported link playlist into Library so it can be replayed or deleted later
                 let songs: [Song] = playlistResp.items.map { item in
                     Song(
                         id: "yt:\(item.url)",
@@ -2626,12 +2626,13 @@ final class PlayerStore {
                     )
                 }
                 songStore.upsertAll(songs)
-                waveMode = .link
-                waveSourceMode = .link
-                waveSongIDs = songs.map(\.id)
-                if !songs.isEmpty {
-                    playPlaylist(uri: SpecialURI.wave, songIDs: waveSongIDs, startAt: 0, shuffled: false)
-                    showToast("Запущен поток: \(playlistResp.title)", systemImage: "waveform", style: .success)
+                let ids = songs.map(\.id)
+                if !ids.isEmpty {
+                    let rawTitle = (targetPlaylistTitle?.isEmpty == false ? targetPlaylistTitle! : playlistResp.title)
+                    let plTitle = rawTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Плейлист по ссылке" : rawTitle
+                    let pl = createLocalPlaylist(title: plTitle, initialSongIDs: ids)
+                    playPlaylist(uri: pl.uri, songIDs: ids, startAt: 0, shuffled: false)
+                    showToast("Сохранено в медиатеку: «\(pl.title)»", systemImage: "bookmark.fill", style: .success)
                 } else {
                     showToast("Не удалось найти треки по ссылке", systemImage: "exclamationmark.triangle", style: .warning)
                 }

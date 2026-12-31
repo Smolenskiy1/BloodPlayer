@@ -361,9 +361,15 @@ priv fn window_loop(
                         idxs.push(idx)
                     }
                     if !idxs.is_empty() && !first_url.is_empty() {
-                        s.wave_mode = 0
-                        s.queue.start(WAVE, "Волна", idxs.clone(), .Some(0))
-                        set_wave(mut s, idxs.clone())
+                        s.ticket += 1
+                        let pl_uri = "bloodplayer:link:${s.ticket}"
+                        let pl_name = "Плейлист по ссылке"
+                        let pl_rows = [Row { mark: "yt:$i", song: idxs[i] } for i in 0..idxs.len()]
+                        let pl_total = pl_rows.len()
+                        s.lib.fresh(List { uri: pl_uri.clone(), name: pl_name.clone(), about: "Добавлен по ссылке", by: "По ссылке", cover: WAVE, rows: pl_rows, total: pl_total, can_edit: true, can_rename: true })
+                        s.lib.side.insert(0, Side { uri: pl_uri.clone(), name: pl_name.clone(), by: "По ссылке", cover: WAVE, mine: true }) ?? {}
+                        s.lib.rev += 1
+                        s.queue.start(pl_uri, pl_name, idxs.clone(), .Some(0))
                         s.ticket += 1
                         s.playing = s.ticket
                         s.ready = .None
@@ -374,7 +380,7 @@ priv fn window_loop(
                         yt_pending_save = false
                         WinWindow.yt_fetch(first_url, "", 0)
                         s.stirs += 1
-                        s.say("Плейлист загружен (${idxs.len()} треков)", .Plain, mut cmds)
+                        s.say("Плейлист сохранён в медиатеку (${idxs.len()} треков)", .Plain, mut cmds)
                     } else {
                         s.say("Плейлист пуст или недоступен", .Grave, mut cmds)
                     }
@@ -1035,19 +1041,13 @@ priv fn window_loop(
     0
 }
 
-/// Creates or updates the temporary "Волна" playlist pinned above "Любимые треки".
+/// Updates the internal Wave list without pinning it into the Library sidebar (Wave lives on Home).
 priv fn set_wave(mut s: State, idxs: Vec<u32>) {
     let rows: Vec<Row> = []
     for i in 0..idxs.len() { rows.push(Row { mark: "wave:$i", song: idxs[i] }) }
     let total = rows.len()
-    s.lib.fresh(List { uri: WAVE, name: "Волна", about: "Временный плейлист по ссылке", cover: WAVE, rows, total, can_edit: false })
-    let had = s.lib.side.any({ x => x.uri == WAVE })
-    if !had {
-        for x in mut s.lib.side {
-            if x.pinned > 0 { x.pinned += 1 }
-        }
-        s.lib.side.insert(0, Side { uri: WAVE, name: "Волна", by: "По ссылке", cover: WAVE, mine: true, pinned: 1 }) ?? {}
-    }
+    s.lib.fresh(List { uri: WAVE, name: "Волна", about: "Моя волна", cover: WAVE, rows, total, can_edit: false })
+    s.lib.side.retain { x => x.uri != WAVE }
     s.lib.rev += 1
 }
 

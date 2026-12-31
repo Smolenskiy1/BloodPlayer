@@ -344,28 +344,9 @@ struct LibraryView: View {
                 .listRowBackground(Palette.background)
             }
 
-            // Pinned System Rows (matches macOS sidebar: pin icon + "Плейлист · ...")
+            // Pinned System Rows (Wave lives on Home hero card; link playlists are saved here)
             if activeFilter == .all || activeFilter == .playlists {
                 Section {
-                    NavigationLink {
-                        PlaylistDetailView(playlistURI: SpecialURI.wave)
-                    } label: {
-                        pinnedRow(
-                            title: "Волна",
-                            subtitle: store.isYandexWaveActive
-                                ? "Плейлист · Я.Музыка"
-                                : (store.isLocalWaveFallbackActive ? "Плейлист · Локальная волна" : "Плейлист · По ссылке"),
-                            placeholder: store.isYandexWaveActive ? .waveYM : .waveLink,
-                            isActive: store.queue.sourcePlaylistURI == SpecialURI.wave
-                        )
-                    }
-                    .listRowSeparator(.hidden)
-                    .listRowBackground(
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .fill(store.queue.sourcePlaylistURI == SpecialURI.wave ? Color.white.opacity(0.10) : Color.clear)
-                            .padding(.horizontal, 8)
-                    )
-
                     NavigationLink {
                         PlaylistDetailView(playlistURI: SpecialURI.liked)
                     } label: {

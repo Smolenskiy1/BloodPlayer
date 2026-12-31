@@ -9,7 +9,7 @@ priv fn State.settle_rows(mut s: State, rows: Vec<Row>, songs: Vec<Song>) -> Vec
 
 /// The library has two things that are always there: Liked Songs, and songs on this PC.
 pub fn State.side_here(mut s: State, move side: Vec<Side>) {
-    side.retain { x => x.uri == LIKED || !x.cover.contains("/liked-songs/") }
+    side.retain { x => x.uri != WAVE && (x.uri == LIKED || !x.cover.contains("/liked-songs/")) }
     for x in mut side {
         if x.uri == LOCAL && (x.name == "On This Mac" || x.name == "On This PC") { x.name = "На этом ПК" }
         if x.uri == LIKED && x.name == "Liked Songs" { x.name = "Любимые треки" }
