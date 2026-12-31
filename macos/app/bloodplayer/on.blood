@@ -13,9 +13,31 @@ pub fn on(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
 pub fn State.shelve(mut s: State) {
     let key = s.lib.rev * 1000 + s.browse_rev % 1000
     if s.shelf_of == key { return }
+    s.dedupe_side()
     s.shelf_of = key
     s.shelf = s.browse.arrange(s.lib.side)
     s.side_scroll = std.f32.clamp(s.side_scroll, 0.0, s.side_most())
+}
+
+/// Removes duplicate playlists from the sidebar (by URI and by case-insensitive name for user/link playlists).
+pub fn State.dedupe_side(mut s: State) {
+    let seen_uris: Set<str> = Set.new()
+    let seen_names: Set<str> = Set.new()
+    let out: Vec<Side> = []
+    for x in s.lib.side {
+        if seen_uris.contains(x.uri) { continue }
+        let is_user_pl = x.mine && !x.folder && x.uri != LIKED && x.uri != OFFLINE && x.uri != YM_LIKED
+        let nm = std.text.lower(x.name.trim())
+        if is_user_pl && !nm.is_empty() {
+            if seen_names.contains(nm) { continue }
+            seen_names.insert(nm)
+        }
+        seen_uris.insert(x.uri.clone())
+        out.push(x.clone())
+    }
+    if out.len() != s.lib.side.len() {
+        s.lib.side = out
+    }
 }
 
 priv fn State.happen(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
@@ -591,6 +613,7 @@ priv fn State.happen(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
 // Places
 
 pub fn State.go(mut s: State, move p: Place) {
+    if p is .List(u) && u == WAVE { return }
     // In a narrow window they stand where the page is wanted.
     if s.right_alone() { s.right = .None }
     s.dialog = .None
@@ -1608,9 +1631,25 @@ priv fn State.dialog_ok(mut s: State, mut cmds: ui.Cmds<Msg>) {
     s.dialog = .None
     match d {
         .Make { name, songs: which } => {
+            let called = if name.trim().is_empty() { "Новый плейлист" } else { name.trim() }
+            let key_name = std.text.lower(called)
+            let dup_uri = ""
+            for x in s.lib.side {
+                if x.mine && !x.folder && x.uri != LIKED && x.uri != OFFLINE && x.uri != YM_LIKED && std.text.lower(x.name.trim()) == key_name {
+                    dup_uri = x.uri.clone()
+                    break
+                }
+            }
+            if !dup_uri.is_empty() {
+                if !which.is_empty() {
+                    s.add_to(dup_uri.clone(), which, mut cmds)
+                }
+                s.go(.List(dup_uri))
+                s.say("Плейлист «$called» уже существует", .Plain, mut cmds)
+                return
+            }
             s.ticket += 1
             let uri = "bloodplayer:new:${s.ticket}"
-            let called = if name.trim().is_empty() { "New playlist" } else { name.trim() }
             s.lib.fresh(List { uri: uri.clone(), name: called.clone(), by: "you", made: true, can_edit: true, can_rename: true })
             s.change(.Enter { side: Side { uri: uri.clone(), name: called.clone(), by: "you", made: true, mine: true }, at: 0 }, "Made $called", mut cmds)
             if !which.is_empty() {
@@ -1619,7 +1658,18 @@ priv fn State.dialog_ok(mut s: State, mut cmds: ui.Cmds<Msg>) {
                 if s.undos.len() > had { s.undos[s.undos.len() - 1].joined = true }
             } else { s.go(.List(uri)) }
         }
-        .Words { list, name, about } => if !name.trim().is_empty() { s.change(.Words { list, name: name.trim(), about: about.trim() }, "Saved", mut cmds) }
+        .Words { list, name, about } => {
+            let trimmed = name.trim()
+            if trimmed.is_empty() { return }
+            let key_name = std.text.lower(trimmed)
+            for x in s.lib.side {
+                if x.uri != list && x.mine && !x.folder && x.uri != LIKED && x.uri != OFFLINE && x.uri != YM_LIKED && std.text.lower(x.name.trim()) == key_name {
+                    s.say("Плейлист с таким названием уже существует", .Grave, mut cmds)
+                    return
+                }
+            }
+            s.change(.Words { list, name: trimmed, about: about.trim() }, "Saved", mut cmds)
+        }
         .Delete { list, name } => {
             if s.place.key() == list { s.go(.Home) }
             s.change(.Leave { list }, "Deleted $name", mut cmds)

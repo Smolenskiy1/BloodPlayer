@@ -362,13 +362,35 @@ priv fn window_loop(
                         idxs.push(idx)
                     }
                     if !idxs.is_empty() && !first_url.is_empty() {
-                        s.ticket += 1
-                        let pl_uri = "bloodplayer:link:${s.ticket}"
                         let pl_name = "Плейлист по ссылке"
-                        let pl_rows = [Row { mark: "yt:$i", song: idxs[i] } for i in 0..idxs.len()]
-                        let pl_total = pl_rows.len()
-                        s.lib.fresh(List { uri: pl_uri.clone(), name: pl_name.clone(), about: "Добавлен по ссылке", by: "По ссылке", cover: WAVE, rows: pl_rows, total: pl_total, can_edit: true, can_rename: true })
-                        s.lib.side.insert(0, Side { uri: pl_uri.clone(), name: pl_name.clone(), by: "По ссылке", cover: WAVE, mine: true }) ?? {}
+                        let key_name = std.text.lower(pl_name)
+                        let pl_uri = ""
+                        for x in s.lib.side {
+                            if x.mine && !x.folder && std.text.lower(x.name.trim()) == key_name {
+                                pl_uri = x.uri.clone()
+                                break
+                            }
+                        }
+                        if pl_uri.is_empty() {
+                            s.ticket += 1
+                            pl_uri = "bloodplayer:link:${s.ticket}"
+                            let pl_rows = [Row { mark: "yt:$i", song: idxs[i] } for i in 0..idxs.len()]
+                            let pl_total = pl_rows.len()
+                            s.lib.fresh(List { uri: pl_uri.clone(), name: pl_name.clone(), about: "Добавлен по ссылке", by: "По ссылке", cover: WAVE, rows: pl_rows, total: pl_total, can_edit: true, can_rename: true })
+                            s.lib.side.insert(0, Side { uri: pl_uri.clone(), name: pl_name.clone(), by: "По ссылке", cover: WAVE, mine: true }) ?? {}
+                        } else if s.lib.list(pl_uri) is .Some(existing) {
+                            let merged: Vec<Row> = existing.rows.clone()
+                            let have: Set<u32> = Set.new()
+                            for r in existing.rows { have.insert(r.song) }
+                            for i in 0..idxs.len() {
+                                if !have.contains(idxs[i]) {
+                                    merged.push(Row { mark: "yt:${merged.len()}", song: idxs[i] })
+                                    have.insert(idxs[i])
+                                }
+                            }
+                            let pl_total = merged.len()
+                            s.lib.fresh(List { uri: pl_uri.clone(), name: existing.name.clone(), about: existing.about.clone(), by: existing.by.clone(), cover: existing.cover.clone(), rows: merged, total: pl_total, can_edit: true, can_rename: true })
+                        }
                         s.lib.rev += 1
                         s.queue.start(pl_uri, pl_name, idxs.clone(), .Some(0))
                         s.ticket += 1
@@ -494,7 +516,7 @@ priv fn window_loop(
                             let kind = c[0].trim()
                             let pname = c[1].trim()
                             let u = "$YM_PL$kind"
-                            if s.ym_hidden.contains(u) { continue }
+                            if s.ym_hidden.contains(u) || side.any({ x => x.uri == u }) { continue }
                             let pp = if s.ym_unpinned.contains(u) { 0u64 } else { prev_pins.get_cloned(u) ?? next_pin }
                             next_pin += 1
                             side.push(Side { uri: u.clone(), name: pname, by: "Яндекс Музыка", cover: u, mine: true, pinned: pp })

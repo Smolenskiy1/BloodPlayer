@@ -1,44 +1,89 @@
 /// Home, search and settings.
 namespace bloodplayer
 
+/// Soft GPU-rendered aurora glow orbs and radial light rays behind the transparent Wave hero.
+priv fn draw_wave_aurora(mut v: ui.View<Msg>, w: f32, h: f32, use_ym: bool, wave_on: bool, at_ms: u64) {
+    let t: f32 = if wave_on { (at_ms % 60_000).to_f32() * 0.001 } else { 0.0 }
+    let drift_x = if wave_on { (t * 0.7).sin() * 20.0 } else { 0.0 }
+    let drift_y = if wave_on { (t * 0.5).cos() * 10.0 } else { 0.0 }
+    let pulse = if wave_on { 1.0 + 0.06 * (t * 1.4).sin() } else { 1.0 }
+    let c1: u32 = if use_ym { 0xe11d74 } else { 0x7c3aed }
+    let c2: u32 = if use_ym { 0xffd426 } else { 0x2563eb }
+    let c3: u32 = if use_ym { 0xff5a1f } else { 0x38bdf8 }
+    let cx = w * 0.5
+    let cy = h * 0.52
+    let pi2: f32 = 6.2831853
+    v.canvas("glow", ui.Size { w, h }) { mut c, _ =>
+        // Three overlapping radial gradient orbs via vertex-colored triangle fans.
+        let orbs: [(f32, f32, f32, f32, u32, f32); 3] = [
+            (cx - 72.0 + drift_x, cy - 8.0 + drift_y, 195.0 * pulse, 145.0 * pulse, c1, 0.58),
+            (cx + 64.0 - drift_x * 0.8, cy - 12.0 - drift_y * 0.7, 175.0 * pulse, 138.0 * pulse, c2, 0.62),
+            (cx + 8.0 + drift_x * 0.5, cy + 38.0 + drift_y * 0.5, 145.0 * pulse, 108.0 * pulse, c3, 0.44),
+        ]
+        for (ox, oy, rx, ry, rgb, a) in orbs {
+            let center = ui.canvas.Pt.new(ox, oy)
+            let mid = ink(rgb, a)
+            let edge = ink(rgb, 0.0)
+            let segs: u64 = 24
+            for i in 0..segs {
+                let a0 = i.to_f32() / segs.to_f32() * pi2
+                let a1 = (i + 1).to_f32() / segs.to_f32() * pi2
+                let p0 = ui.canvas.Pt.new(ox + a0.cos() * rx, oy + a0.sin() * ry)
+                let p1 = ui.canvas.Pt.new(ox + a1.cos() * rx, oy + a1.sin() * ry)
+                c.tri(center, p0, p1, mid, edge, edge, 0)
+            }
+        }
+        // Ten soft radial light rays fading out from behind the title & play button.
+        let rays: u64 = 10
+        let rot = if wave_on { t * 0.08 } else { 0.0 }
+        for i in 0..rays {
+            let ang = i.to_f32() / rays.to_f32() * pi2 + rot
+            let half: f32 = 0.085
+            let len: f32 = if i % 2 == 0 { 240.0 } else { 185.0 }
+            let rgb = if i % 2 == 0 { c2 } else { c1 }
+            let center = ui.canvas.Pt.new(cx, cy)
+            let p0 = ui.canvas.Pt.new(cx + (ang - half).cos() * len, cy + (ang - half).sin() * len * 0.58)
+            let p1 = ui.canvas.Pt.new(cx + (ang + half).cos() * len, cy + (ang + half).sin() * len * 0.58)
+            c.tri(center, p0, p1, ink(rgb, 0.18), ink(rgb, 0.0), ink(rgb, 0.0), 0)
+        }
+    }
+}
+
 fn draw_home_head(mut v: ui.View<Msg>, look: Look, s: State) {
     v.col("h", ui.Box { h: .Fill, pad: ui.Insets { left: 32.0, top: PAGE_TOP, right: 32.0, bottom: 0.0 } }) { v =>
         let hello = if s.hour < 5 { "Доброй ночи" } else if s.hour < 12 { "Доброе утро" } else if s.hour < 18 { "Добрый день" } else { "Добрый вечер" }
         v.text_box("hello", hello, .Fill, px(60.0), v.style(type_of(50.0 * look.title, TITLES, 0xffffff)))
         v.describe_heading()
-        v.spacer("s", .Fill, px(16.0))
+        v.spacer("s", .Fill, px(12.0))
         let use_ym = s.ym_enabled && !s.ym_user.is_empty() && !s.offline
         let local_n = if s.lib.list(LOCAL) is .Some(l) { l.rows.len() } else { 0 }
         let offline_n = if s.lib.list(OFFLINE) is .Some(l) { l.rows.len() } else { 0 }
         let wave_on = s.play.on && (if use_ym { s.queue.from == WAVE && s.wave_mode == 1 } else { s.queue.from == LOCAL || s.queue.from == OFFLINE || (s.queue.from == WAVE && s.wave_mode == 0) })
-        let card_grad = if use_ym {
-            ui.Gradient { from: ink(0xffc928), to: ink(0xff5214), vertical: false }
-        } else {
-            ui.Gradient { from: ink(0x7c3aed), to: ink(0x2563eb), vertical: false }
-        }
-        v.stack("wave_card", ui.Box { w: .Fill, h: px(228.0), style: v.style(ui.Style { radius: 22.0, gradient: .Some(card_grad), border_w: 1.0, border: .Some(white(0.18)), clip_children: true }) }) { v =>
-            v.col("center", ui.Box { w: .Fill, h: .Fill, gap: 12.0, align: .Center, justify: .Center }) { v =>
-                let click_msg: Msg = if wave_on { .Toggle } else if use_ym { .WaveMode(1) } else if local_n > 0 { .PlayList { uri: LOCAL, mixed: true } } else if offline_n > 0 { .PlayList { uri: OFFLINE, mixed: true } } else { .AddFolder }
-                let btn_st = v.style(ui.Style { corners: .Circle, bg: .Some(ink(0x000000, 0.26)), border_w: 1.5, border: .Some(white(0.45)), shadow_blur: 24.0, shadow_dy: 6.0, shadow_alpha: 0.35 })
-                let btn_label = if wave_on { "Пауза" } else { "Запустить волну" }
-                v.stack("play_wave", ui.Box { w: px(74.0), h: px(74.0), style: btn_st }) { v =>
-                    unseen(mut v, "b", btn_label, ui.Style { corners: .Circle, bg: .Some(ui.Color.clear()), hover_bg: .Some(white(0.16)), pressed_bg: .Some(ink(0x000000, 0.25)) }, click_msg)
-                    sign(mut v, look, "i", if wave_on { "pause" } else { "play" }, 74.0, 30.0, 0xffffff, true)
-                }
-                tip(mut v, btn_label, (!s.rolling && v.hover_within(v.scope_id().child("play_wave"))))
-                v.col("meta", ui.Box { gap: 2.0, align: .Center }) { v =>
-                    v.text("wt", if use_ym { "Моя волна" } else { "Локальная волна" }, v.style(type_of(24.0, BOLD, 0xffffff)))
-                    let sub = if use_ym { "Подстраивается под ваш вкус" } else if local_n > 0 { "${count(local_n)} треков · на этом Mac" } else if offline_n > 0 { "${count(offline_n)} скачанных треков" } else { "Добавьте папку с музыкой" }
-                    v.text("ws", sub, v.style(ui.Style { color: .Some(white(0.84)), font: ui.Font.sized(13.5, MEDIUM) }))
-                }
+        let btn_rgb: u32 = if use_ym { 0xffe033 } else { 0x6366f1 }
+        let btn_fg: u32 = if use_ym { 0x111111 } else { 0xffffff }
+        let glow_w = std.f32.max(s.inner_w(), 320.0)
+        v.stack("wave_card", ui.Box { w: .Fill, h: px(248.0) }) { v =>
+            v.row("aurora", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, style: v.style(ui.Style { blocks_input: false }) }) { v =>
+                v.decorative()
+                draw_wave_aurora(mut v, glow_w, 248.0, use_ym, wave_on, s.play.at_ms)
             }
-            v.row("top_row", ui.Box { h: .Hug, align: .Center, pad: ui.Insets.all(16.0), style: v.style(ui.Style { blocks_input: false }) }) { v =>
-                v.row("badge", ui.Box { w: .Hug, h: px(26.0), gap: 6.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0), style: v.style(ui.Style { corners: .Capsule, bg: .Some(ink(0x000000, 0.24)) }) }) { v =>
+            v.col("center", ui.Box { w: .Fill, h: .Fill, gap: 12.0, align: .Center, justify: .Center }) { v =>
+                v.row("badge", ui.Box { w: .Hug, h: px(26.0), gap: 6.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0), style: v.style(ui.Style { corners: .Capsule, bg: .Some(ink(0x000000, 0.34)) }) }) { v =>
                     symbol(mut v, s.way(), "bi", if use_ym { "waveform" } else { "arrow.down.circle.fill" }, 14.0, 11.0, 2, ink(0xffffff))
                     v.text("bt", if use_ym { "Я.Музыка" } else { "Офлайн" }, v.style(type_of(12.0, HALF, 0xffffff)))
                 }
-                v.space()
-                if !use_ym && local_n == 0 {
+                v.text("wt", if use_ym { "Моя волна" } else { "Локальная волна" }, v.style(type_of(38.0 * look.title, BOLD, 0xffffff)))
+                let click_msg: Msg = if wave_on { .Toggle } else if use_ym { .WaveMode(1) } else if local_n > 0 { .PlayList { uri: LOCAL, mixed: true } } else if offline_n > 0 { .PlayList { uri: OFFLINE, mixed: true } } else { .AddFolder }
+                let btn_st = v.style(ui.Style { corners: .Circle, bg: .Some(ink(btn_rgb)), shadow_blur: 28.0, shadow_dy: 6.0, shadow_alpha: 0.42 })
+                let btn_label = if wave_on { "Пауза" } else { "Запустить волну" }
+                v.stack("play_wave", ui.Box { w: px(72.0), h: px(72.0), style: btn_st }) { v =>
+                    unseen(mut v, "b", btn_label, ui.Style { corners: .Circle, bg: .Some(ui.Color.clear()), hover_bg: .Some(white(0.20)), pressed_bg: .Some(ink(0x000000, 0.18)) }, click_msg)
+                    sign(mut v, look, "i", if wave_on { "pause" } else { "play" }, 72.0, 28.0, btn_fg, !use_ym)
+                }
+                tip(mut v, btn_label, (!s.rolling && v.hover_within(v.scope_id().child("play_wave"))))
+                let sub = if use_ym { "Подстраивается под ваш вкус" } else if local_n > 0 { "${count(local_n)} треков · на этом Mac" } else if offline_n > 0 { "${count(offline_n)} скачанных треков" } else { "Добавьте папку с музыкой" }
+                v.text("ws", sub, v.style(ui.Style { color: .Some(white(0.86)), font: ui.Font.sized(13.5, MEDIUM) }))
+                if !use_ym && local_n == 0 && offline_n == 0 {
                     pill(mut v, "add", "Добавить папку", "", false, .AddFolder)
                 }
             }

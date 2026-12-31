@@ -380,6 +380,7 @@ final class PlayerStore {
         self.offlineFiles = validOffline
         self.likedPlaylistURIs = saved.likedPlaylistURIs ?? []
         self.refreshStorageSizes()
+        self.deduplicatePlaylists()
 
         let savedToken = KeychainStore.load(.yandexMusicToken)
         let hasToken = !(savedToken ?? "").isEmpty
@@ -1201,13 +1202,65 @@ final class PlayerStore {
         schedulePersist()
     }
 
+    func deduplicatePlaylists() {
+        // Deduplicate local playlists by URI and case-insensitive trimmed title (merging unique song IDs).
+        var seenLocalURIs = Set<String>()
+        var localByTitle: [String: Int] = [:]
+        var cleanLocal: [Playlist] = []
+        for pl in localPlaylists {
+            if !seenLocalURIs.insert(pl.uri).inserted { continue }
+            let key = pl.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if !key.isEmpty, let existingIdx = localByTitle[key] {
+                var merged = Set(cleanLocal[existingIdx].songIDs)
+                for id in pl.songIDs where merged.insert(id).inserted {
+                    cleanLocal[existingIdx].songIDs.append(id)
+                }
+                continue
+            }
+            if !key.isEmpty {
+                localByTitle[key] = cleanLocal.count
+            }
+            cleanLocal.append(pl)
+        }
+        localPlaylists = cleanLocal
+
+        // Deduplicate Yandex Music playlists by URI and case-insensitive trimmed title.
+        var seenYMURIs = Set<String>()
+        var seenYMTitles = Set<String>()
+        var cleanYM: [Playlist] = []
+        for pl in ymPlaylists {
+            if !seenYMURIs.insert(pl.uri).inserted { continue }
+            let key = pl.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if !key.isEmpty && !seenYMTitles.insert(key).inserted { continue }
+            cleanYM.append(pl)
+        }
+        ymPlaylists = cleanYM
+    }
+
     func createLocalPlaylist(title: String, initialSongIDs: [String] = []) -> Playlist {
-        let clean = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let clean = trimmed.isEmpty ? "Новый плейлист" : trimmed
+        let titleKey = clean.lowercased()
+        if let existingIdx = localPlaylists.firstIndex(where: {
+            $0.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == titleKey
+        }) {
+            if !initialSongIDs.isEmpty {
+                var seen = Set(localPlaylists[existingIdx].songIDs)
+                for id in initialSongIDs where seen.insert(id).inserted {
+                    localPlaylists[existingIdx].songIDs.append(id)
+                }
+                localPlaylists[existingIdx].updatedAt = Date()
+                schedulePersist()
+            } else {
+                showToast("Плейлист «\(localPlaylists[existingIdx].title)» уже существует", systemImage: "exclamationmark.triangle", style: .warning)
+            }
+            return localPlaylists[existingIdx]
+        }
         let uri = "bloodplayer:pl:\(UUID().uuidString)"
         let pl = Playlist(
             uri: uri,
             kind: .localPlaylist,
-            title: clean.isEmpty ? "Новый плейлист" : clean,
+            title: clean,
             subtitle: "Локальный плейлист",
             songIDs: initialSongIDs,
             customOrder: localPlaylists.count
@@ -1219,7 +1272,16 @@ final class PlayerStore {
 
     func renameLocalPlaylist(uri: String, to newTitle: String) {
         guard let idx = localPlaylists.firstIndex(where: { $0.uri == uri }) else { return }
-        localPlaylists[idx].title = newTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = newTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let key = trimmed.lowercased()
+        if localPlaylists.contains(where: {
+            $0.uri != uri && $0.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == key
+        }) {
+            showToast("Плейлист с таким названием уже существует", systemImage: "exclamationmark.triangle", style: .warning)
+            return
+        }
+        localPlaylists[idx].title = trimmed
         localPlaylists[idx].updatedAt = Date()
         schedulePersist()
     }
@@ -1961,6 +2023,7 @@ final class PlayerStore {
         }
 
         guard syncGeneration == gen else { return }
+        deduplicatePlaylists()
         schedulePersist()
 
         if errors.isEmpty {

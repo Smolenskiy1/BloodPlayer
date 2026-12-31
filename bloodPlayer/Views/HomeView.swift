@@ -54,7 +54,7 @@ struct HomeView: View {
     }
 
     private var homeHeaderTint: Color {
-        useYandexWave ? Color(hex: 0xB45309) : Color(hex: 0x3730A3)
+        useYandexWave ? Color(hex: 0x2D0F1E) : Color(hex: 0x161238)
     }
 
     var body: some View {
@@ -199,122 +199,139 @@ struct HomeView: View {
         )
         .navigationBarHidden(true)
         .onAppear {
-            withAnimation(.easeInOut(duration: 2.2).repeatForever(autoreverses: true)) {
-                pulseWave = true
+            if store.shadersEnabled {
+                withAnimation(.easeInOut(duration: 3.4).repeatForever(autoreverses: true)) {
+                    pulseWave = true
+                }
+            }
+        }
+        .onChange(of: store.shadersEnabled) { _, enabled in
+            if enabled {
+                withAnimation(.easeInOut(duration: 3.4).repeatForever(autoreverses: true)) {
+                    pulseWave = true
+                }
+            } else {
+                pulseWave = false
             }
         }
     }
 
-    // MARK: - Centered Wave Hero Card
+    // MARK: - Centered Transparent Wave Hero Area
 
     private var waveHeroCard: some View {
         let localCount = offlineWavePool.count
+        let animate = store.shadersEnabled && pulseWave
+        let orb1Color = useYandexWave ? Color(hex: 0xE11D74) : Color(hex: 0x7C3AED)
+        let orb2Color = useYandexWave ? Color(hex: 0xFFD426) : Color(hex: 0x2563EB)
+        let orb3Color = useYandexWave ? Color(hex: 0xFF5A1F) : Color(hex: 0x38BDF8)
+        let btnColor = useYandexWave ? Color(hex: 0xFFE033) : Color(hex: 0x6366F1)
+        let btnIconColor: Color = useYandexWave ? .black : .white
+
         return ZStack {
-            // Gradient base
-            RoundedRectangle(cornerRadius: 28, style: .continuous)
-                .fill(waveGradient)
+            // Transparent floating aura & light rays behind the wave title and button
+            ZStack {
+                // Wide ambient magenta / violet aura orb (left)
+                RadialGradient(
+                    colors: [orb1Color.opacity(0.68), orb1Color.opacity(0.28), .clear],
+                    center: .center,
+                    startRadius: 8,
+                    endRadius: 185
+                )
+                .frame(width: 370, height: 320)
+                .offset(x: animate ? -52 : -72, y: animate ? -10 : 8)
+                .blendMode(.screen)
 
-            // Ambient soft glow orbs
-            Circle()
-                .fill(Color.white.opacity(0.22))
-                .frame(width: 190, height: 190)
-                .blur(radius: 46)
-                .offset(x: -70, y: -50)
+                // Warm golden-yellow / royal-blue core orb (right)
+                RadialGradient(
+                    colors: [orb2Color.opacity(0.72), orb2Color.opacity(0.32), .clear],
+                    center: .center,
+                    startRadius: 6,
+                    endRadius: 165
+                )
+                .frame(width: 330, height: 290)
+                .offset(x: animate ? 62 : 44, y: animate ? -18 : 6)
+                .blendMode(.screen)
 
-            Circle()
-                .fill(Color.black.opacity(0.28))
-                .frame(width: 240, height: 240)
-                .blur(radius: 50)
-                .offset(x: 90, y: 80)
+                // Accent fiery orange / cyan orb (bottom center)
+                RadialGradient(
+                    colors: [orb3Color.opacity(0.55), orb3Color.opacity(0.18), .clear],
+                    center: .center,
+                    startRadius: 4,
+                    endRadius: 140
+                )
+                .frame(width: 280, height: 240)
+                .offset(x: animate ? 12 : -18, y: animate ? 38 : 22)
+                .blendMode(.screen)
 
-            // Subtle concentric rings behind the center play button
-            Circle()
-                .stroke(Color.white.opacity(0.16), lineWidth: 1.5)
-                .frame(width: pulseWave && isWavePlayingNow ? 156 : 138, height: pulseWave && isWavePlayingNow ? 156 : 138)
-                .offset(y: -14)
-
-            Circle()
-                .stroke(Color.white.opacity(0.10), lineWidth: 1)
-                .frame(width: pulseWave && isWavePlayingNow ? 204 : 182, height: pulseWave && isWavePlayingNow ? 204 : 182)
-                .offset(y: -14)
-
-            // Subtle open-wave link in top-right corner
-            VStack {
-                HStack {
-                    HStack(spacing: 5) {
-                        Image(systemName: useYandexWave ? "waveform" : "arrow.down.circle.fill")
-                            .font(.system(size: 11, weight: .bold))
-                        Text(useYandexWave ? "Я.Музыка" : "Офлайн")
-                            .font(.system(size: 11, weight: .semibold))
-                    }
-                    .foregroundStyle(.white.opacity(0.92))
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
-                    .background(Color.black.opacity(0.22), in: Capsule())
-
-                    Spacer()
-
-                    NavigationLink {
-                        PlaylistDetailView(playlistURI: SpecialURI.wave)
-                    } label: {
-                        Image(systemName: "arrow.up.right")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(.white.opacity(0.92))
-                            .frame(width: 30, height: 30)
-                            .background(Color.black.opacity(0.22), in: Circle())
-                    }
-                    .buttonStyle(.plain)
+                // Soft diagonal/radial light streaks radiating from center
+                ForEach(0..<6, id: \.self) { idx in
+                    Ellipse()
+                        .fill(
+                            LinearGradient(
+                                colors: [
+                                    (idx.isMultiple(of: 2) ? orb2Color : orb1Color).opacity(0.34),
+                                    .clear
+                                ],
+                                startPoint: .center,
+                                endPoint: .trailing
+                            )
+                        )
+                        .frame(width: 340, height: idx.isMultiple(of: 2) ? 26 : 18)
+                        .rotationEffect(.degrees(Double(idx) * 30.0 + (animate ? 8.0 : 0.0)))
+                        .blur(radius: 26)
+                        .blendMode(.screen)
                 }
-                Spacer()
             }
-            .padding(16)
+            .allowsHitTesting(false)
 
-            // Center Play/Pause Button + Title
+            // Foreground: badge + bold title + vibrant Play/Pause + subtitle (no card fill/border, no playlist link)
             VStack(spacing: 14) {
+                HStack(spacing: 5) {
+                    Image(systemName: useYandexWave ? "waveform" : "arrow.down.circle.fill")
+                        .font(.system(size: 11, weight: .bold))
+                    Text(useYandexWave ? "Я.Музыка" : "Офлайн")
+                        .font(.system(size: 11, weight: .semibold))
+                }
+                .foregroundStyle(.white.opacity(0.92))
+                .padding(.horizontal, 12)
+                .padding(.vertical, 5)
+                .background(Color.black.opacity(0.28), in: Capsule())
+
+                Text(useYandexWave ? "Моя волна" : "Локальная волна")
+                    .font(.system(size: 36, weight: .heavy, design: .rounded))
+                    .foregroundStyle(.white)
+                    .shadow(color: .black.opacity(0.42), radius: 14, y: 4)
+
                 Button {
                     triggerHomeWave()
                 } label: {
                     ZStack {
                         Circle()
-                            .fill(Color.black.opacity(0.24))
-                            .frame(width: 82, height: 82)
-                            .overlay(
-                                Circle()
-                                    .stroke(Color.white.opacity(0.45), lineWidth: 1.5)
-                            )
-                            .shadow(color: Color.black.opacity(0.32), radius: 16, y: 8)
+                            .fill(btnColor)
+                            .frame(width: 76, height: 76)
+                            .shadow(color: btnColor.opacity(0.55), radius: 22, y: 6)
 
                         Image(systemName: isWavePlayingNow ? "pause.fill" : "play.fill")
-                            .font(.system(size: 32, weight: .bold))
-                            .foregroundStyle(.white)
+                            .font(.system(size: 30, weight: .bold))
+                            .foregroundStyle(btnIconColor)
                             .offset(x: isWavePlayingNow ? 0 : 2)
                     }
                 }
                 .buttonStyle(.plain)
-                .scaleEffect(isWavePlayingNow && pulseWave ? 1.04 : 1.0)
+                .scaleEffect(isWavePlayingNow && animate ? 1.06 : 1.0)
 
-                VStack(spacing: 3) {
-                    Text(useYandexWave ? "Моя волна" : "Локальная волна")
-                        .font(.system(size: 24, weight: .bold, design: .rounded))
-                        .foregroundStyle(.white)
-
-                    Text(useYandexWave
-                         ? "Подстраивается под ваш вкус"
-                         : (localCount > 0 ? "\(Formatters.tracksCount(localCount)) · скачанные и локальные" : "Добавьте музыку или скачайте треки"))
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(.white.opacity(0.84))
-                        .lineLimit(1)
-                }
+                Text(useYandexWave
+                     ? "Подстраивается под ваш вкус"
+                     : (localCount > 0 ? "\(Formatters.tracksCount(localCount)) · скачанные и локальные" : "Добавьте музыку или скачайте треки"))
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.86))
+                    .shadow(color: .black.opacity(0.45), radius: 8, y: 2)
+                    .lineLimit(1)
             }
-            .padding(.top, 12)
+            .padding(.vertical, 10)
         }
-        .frame(height: 248)
-        .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 28, style: .continuous)
-                .stroke(Color.white.opacity(0.16), lineWidth: 1)
-        )
-        .shadow(color: waveGlowColor.opacity(0.26), radius: 22, y: 10)
+        .frame(maxWidth: .infinity)
+        .frame(height: 256)
     }
 
     private func triggerHomeWave() {

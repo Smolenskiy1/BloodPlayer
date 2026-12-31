@@ -31,19 +31,6 @@ priv fn chip_w(mut v: ui.View<Msg>, label: str) -> f32 {
 }
 
 fn draw_side_head(mut v: ui.View<Msg>, s: State) {
-    v.row("title", ui.Box { h: px(46.0), gap: 4.0, align: .Center, pad: ui.Insets { left: 6.0, top: 2.0, right: 2.0, bottom: 0.0 } }) { v =>
-        icon(mut v, s.way(), "fold", "sidebar.left", "Только обложки", 34.0, 15.0, DIM, .SideSmall)
-        let lib_on = s.place is .Library
-        let lib_st = v.style(ui.Style { radius: 8.0, bg: .Some(if lib_on { white(0.08) } else { ui.Color.clear() }), hover_bg: .Some(white(if lib_on { 0.12 } else { 0.06 })) })
-        v.row("lib_btn", ui.Box { w: .Fill, h: px(34.0), align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: lib_st }) { v =>
-            v.on_click(.Go(.Library))
-            line(mut v, "t", "Медиатека", .Fill, type_of(17.5, BOLD, if lib_on { BRIGHT } else { TEXT }))
-        }
-        v.stack("yt_bg", ui.Box { w: px(30.0), h: px(30.0), style: v.style(ui.Style { corners: .Circle, bg: .Some(ink(0x2a6bff, 0.22)) }) }) { v =>
-            icon(mut v, s.way(), "yt", "link", "Добавить по ссылке", 30.0, 14.0, 0x2a6bff, .YouTubeOpen)
-        }
-        icon(mut v, s.way(), "new", "plus", "Новый плейлист", 34.0, 15.0, TEXT, .NewList)
-    }
     let b = s.browse
     let filters: [(Kind, str); 4] = [(.All, "Все"), (.Playlists, "Плейлисты"), (.Albums, "Альбомы"), (.Artists, "Авторы")]
     let view_w = std.f32.max(s.side_w() - 28.0, 1.0)
@@ -54,7 +41,7 @@ fn draw_side_head(mut v: ui.View<Msg>, s: State) {
     }
     let max_scroll = std.f32.max(total_w - view_w, 0.0)
     let scroll = std.f32.clamp(s.chips_scroll, 0.0, max_scroll)
-    v.row("chips", ui.Box { h: px(44.0), justify: .End, align: .Center, pad: ui.Insets.xy(2.0, 0.0), style: v.style(ui.Style { clip_children: true }) }) { v =>
+    v.row("chips", ui.Box { h: px(42.0), justify: .End, align: .Center, pad: ui.Insets.xy(2.0, 0.0), style: v.style(ui.Style { clip_children: true }) }) { v =>
         v.row("track", ui.Box { w: px(view_w + scroll), h: .Fill, gap: 7.0, align: .Center }) { v =>
             for i in 0..filters.len() {
                 let (k, lbl) = filters[i]
@@ -92,16 +79,28 @@ fn draw_sidebar(mut v: ui.View<Msg>, look: Look, s: State) {
     let small = w == SIDE_SMALL
     let here = s.place.key()
     v.col("side", ui.Box { w: px(w), h: .Fill, style: v.style(ui.Style { bg: .Some(ink(0x070505)) }) }) { v =>
-        v.col("nav", ui.Box { h: px(if small { 148.0 } else { 102.0 }), gap: 4.0, pad: ui.Insets { left: 14.0, top: 50.0, right: 14.0, bottom: 0.0 } }) { v =>
-            draw_nav(mut v, s.way(), "home", "house.fill", "Главная", s.place is .Home, small, .Home)
-            if small {
-                draw_nav(mut v, s.way(), "lib", "list.bullet", "Медиатека", s.place is .Library, small, .Library)
-            }
-        }
         if small {
-            v.row("tools", ui.Box { h: px(52.0), align: .Center, justify: .Center }) { v => icon(mut v, s.way(), "fold", "sidebar.left", "Медиатека", 42.0, 17.0, DIM, .SideSmall) }
+            v.row("top_bar", ui.Box { h: px(88.0), align: .Center, justify: .Center, pad: ui.Insets { left: 0.0, top: 44.0, right: 0.0, bottom: 0.0 } }) { v =>
+                icon(mut v, s.way(), "fold", "sidebar.left", "Развернуть меню", 42.0, 17.0, DIM, .SideSmall)
+            }
+            v.col("nav", ui.Box { h: px(96.0), gap: 4.0, pad: ui.Insets { left: 14.0, top: 4.0, right: 14.0, bottom: 0.0 } }) { v =>
+                draw_nav(mut v, s.way(), "home", "house.fill", "Главная", s.place is .Home, true, .Home)
+                draw_nav(mut v, s.way(), "lib", "list.bullet", "Медиатека", s.place is .Library, true, .Library)
+            }
         } else {
-            v.col("tools", ui.Box { h: px(s.side_top() - 102.0), pad: ui.Insets.xy(12.0, 0.0) }) { v => draw_side_head(mut v, s) }
+            v.row("top_bar", ui.Box { h: px(84.0), gap: 6.0, align: .Center, pad: ui.Insets { left: 14.0, top: 44.0, right: 12.0, bottom: 0.0 } }) { v =>
+                icon(mut v, s.way(), "fold", "sidebar.left", "Свернуть меню", 34.0, 15.0, DIM, .SideSmall)
+                v.space()
+                v.stack("yt_bg", ui.Box { w: px(30.0), h: px(30.0), style: v.style(ui.Style { corners: .Circle, bg: .Some(ink(0x2a6bff, 0.22)) }) }) { v =>
+                    icon(mut v, s.way(), "yt", "link", "Добавить по ссылке", 30.0, 14.0, 0x2a6bff, .YouTubeOpen)
+                }
+                icon(mut v, s.way(), "new", "plus", "Новый плейлист", 34.0, 15.0, TEXT, .NewList)
+            }
+            v.col("nav", ui.Box { h: px(88.0), gap: 4.0, pad: ui.Insets { left: 14.0, top: 4.0, right: 14.0, bottom: 0.0 } }) { v =>
+                draw_nav(mut v, s.way(), "home", "house.fill", "Главная", s.place is .Home, false, .Home)
+                draw_nav(mut v, s.way(), "lib", "list.bullet", "Медиатека", s.place is .Library, false, .Library)
+            }
+            v.col("tools", ui.Box { h: px(s.side_top() - 172.0), pad: ui.Insets.xy(12.0, 0.0) }) { v => draw_side_head(mut v, s) }
         }
         let c = s.side_cells()
         let n = (s.shelf.len() + c.n - 1) / c.n

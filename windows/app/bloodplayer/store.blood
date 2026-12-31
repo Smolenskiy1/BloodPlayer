@@ -141,7 +141,7 @@ pub fn State.restore(mut s: State, x: Saved) {
         for u in x.mine { if s.lib.songs.find(u) is .Some(k) { s.queue.add([k]) } }
         s.play = Play { song: .Some(n), at_ms: x.at_ms }
     }
-    s.place = match x.place { "home" => .Home, "library" => .Library, "search" => .Home, "settings" => .Home, "equalizer" => .Home, u => { let part = u.split("|")
+    s.place = match x.place { "home" => .Home, "library" => .Library, "search" => .Home, "settings" => .Home, "equalizer" => .Home, "bloodplayer:wave" => .Home, u => { let part = u.split("|")
         .List(if part.len() > 2 && part[0] == "shelf" { part[1].clone() } else if u.starts_with(LIKED_BY) { u.replace(LIKED_BY, "") } else { u.clone() }) } }
 }
 
