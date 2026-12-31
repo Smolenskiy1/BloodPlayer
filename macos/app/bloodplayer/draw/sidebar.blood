@@ -80,27 +80,16 @@ fn draw_sidebar(mut v: ui.View<Msg>, look: Look, s: State) {
     let here = s.place.key()
     v.col("side", ui.Box { w: px(w), h: .Fill, style: v.style(ui.Style { bg: .Some(ink(0x070505)) }) }) { v =>
         if small {
-            v.row("top_bar", ui.Box { h: px(88.0), align: .Center, justify: .Center, pad: ui.Insets { left: 0.0, top: 44.0, right: 0.0, bottom: 0.0 } }) { v =>
-                icon(mut v, s.way(), "fold", "sidebar.left", "Развернуть меню", 42.0, 17.0, DIM, .SideSmall)
-            }
-            v.col("nav", ui.Box { h: px(96.0), gap: 4.0, pad: ui.Insets { left: 14.0, top: 4.0, right: 14.0, bottom: 0.0 } }) { v =>
+            v.col("nav", ui.Box { h: px(144.0), gap: 4.0, pad: ui.Insets { left: 14.0, top: 48.0, right: 14.0, bottom: 0.0 } }) { v =>
                 draw_nav(mut v, s.way(), "home", "house.fill", "Главная", s.place is .Home, true, .Home)
                 draw_nav(mut v, s.way(), "lib", "list.bullet", "Медиатека", s.place is .Library, true, .Library)
             }
         } else {
-            v.row("top_bar", ui.Box { h: px(84.0), gap: 6.0, align: .Center, pad: ui.Insets { left: 14.0, top: 44.0, right: 12.0, bottom: 0.0 } }) { v =>
-                icon(mut v, s.way(), "fold", "sidebar.left", "Свернуть меню", 34.0, 15.0, DIM, .SideSmall)
-                v.space()
-                v.stack("yt_bg", ui.Box { w: px(30.0), h: px(30.0), style: v.style(ui.Style { corners: .Circle, bg: .Some(ink(0x2a6bff, 0.22)) }) }) { v =>
-                    icon(mut v, s.way(), "yt", "link", "Добавить по ссылке", 30.0, 14.0, 0x2a6bff, .YouTubeOpen)
-                }
-                icon(mut v, s.way(), "new", "plus", "Новый плейлист", 34.0, 15.0, TEXT, .NewList)
-            }
-            v.col("nav", ui.Box { h: px(88.0), gap: 4.0, pad: ui.Insets { left: 14.0, top: 4.0, right: 14.0, bottom: 0.0 } }) { v =>
+            v.col("nav", ui.Box { h: px(136.0), gap: 4.0, pad: ui.Insets { left: 14.0, top: 48.0, right: 14.0, bottom: 0.0 } }) { v =>
                 draw_nav(mut v, s.way(), "home", "house.fill", "Главная", s.place is .Home, false, .Home)
                 draw_nav(mut v, s.way(), "lib", "list.bullet", "Медиатека", s.place is .Library, false, .Library)
             }
-            v.col("tools", ui.Box { h: px(s.side_top() - 172.0), pad: ui.Insets.xy(12.0, 0.0) }) { v => draw_side_head(mut v, s) }
+            v.col("tools", ui.Box { h: px(s.side_top() - 136.0), pad: ui.Insets.xy(12.0, 0.0) }) { v => draw_side_head(mut v, s) }
         }
         let c = s.side_cells()
         let n = (s.shelf.len() + c.n - 1) / c.n

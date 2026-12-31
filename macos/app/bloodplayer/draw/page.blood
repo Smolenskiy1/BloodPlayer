@@ -44,6 +44,14 @@ fn draw_main(mut v: ui.View<Msg>, look: Look, s: State) {
                 }
             }
         }
+        if s.place is .Home {
+            let use_ym = s.ym_enabled && !s.ym_user.is_empty() && !s.offline
+            let wave_on = s.play.on && (if use_ym { s.queue.from == WAVE && s.wave_mode == 1 } else { s.queue.from == LOCAL || s.queue.from == OFFLINE || (s.queue.from == WAVE && s.wave_mode == 0) })
+            v.row("home_aurora", ui.Box { w: px(w), h: px(h), style: v.style(ui.Style { blocks_input: false }) }) { v =>
+                v.decorative()
+                draw_wave_aurora(mut v, w, h, PAGE_TOP + 196.0 - off, use_ym, wave_on, s.play.at_ms)
+            }
+        }
         let sp = page.span(off, h)
         let at = ui.ListAt { first: sp.first, end: sp.end, anchor: sp.first, top: sp.top, sticky: .None, count: page.blocks() }
         v.list("page", ui.Box { h: .Fill }, at) { v =>
