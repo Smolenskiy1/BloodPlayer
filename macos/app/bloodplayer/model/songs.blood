@@ -32,9 +32,14 @@ pub struct Songs {
 /// Keeps `s`, in place of what was known of it, and answers its number.
 pub fn Songs.put(mut t: Songs, move s: Song) -> u32 {
     if t.at.get_cloned(s.uri) is .Some(had) {
-        let keep_ll = t.all[had.to_u64()].lossless || s.lossless
-        let keep_ex = t.all[had.to_u64()].explicit || s.explicit
-        t.all[had.to_u64()] = Song { lossless: keep_ll, explicit: keep_ex, ..s }
+        let old_i = had.to_u64()
+        let keep_ll = t.all[old_i].lossless || s.lossless
+        let keep_ex = t.all[old_i].explicit || s.explicit
+        let keep_cov = if s.cover.is_empty() { t.all[old_i].cover.clone() } else { s.cover.clone() }
+        let keep_alb = if s.album.is_empty() { t.all[old_i].album.clone() } else { s.album.clone() }
+        let keep_auri = if s.album_uri.is_empty() { t.all[old_i].album_uri.clone() } else { s.album_uri.clone() }
+        let keep_byu = if s.by_uris.is_empty() { t.all[old_i].by_uris.clone() } else { s.by_uris.clone() }
+        t.all[old_i] = Song { lossless: keep_ll, explicit: keep_ex, cover: keep_cov, album: keep_alb, album_uri: keep_auri, by_uris: keep_byu, ..s }
         return had
     }
     let n = t.all.len().to_u32()
