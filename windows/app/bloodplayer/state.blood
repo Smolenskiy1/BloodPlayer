@@ -4,13 +4,13 @@ namespace bloodplayer
 
 @derive(Eq)
 pub enum Place {
-    Home, Search, List(str), Settings, Equalizer
+    Home, Library, Search, List(str), Settings, Equalizer
     /// All of one shelf of a list's page: an artist's albums, say.
     Shelf { of: str, name: str }
 }
 
 pub fn Place.key(p: Place) -> str {
-    match p { .Home => "home", .Search => "search", .Settings => "settings", .Equalizer => "equalizer", .List(u) => u.clone(), .Shelf { of, name } => "shelf|$of|$name" }
+    match p { .Home => "home", .Library => "library", .Search => "search", .Settings => "settings", .Equalizer => "equalizer", .List(u) => u.clone(), .Shelf { of, name } => "shelf|$of|$name" }
 }
 
 @derive(Copy, Eq)

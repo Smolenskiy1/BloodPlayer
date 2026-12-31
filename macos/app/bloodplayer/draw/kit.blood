@@ -107,7 +107,7 @@ fn State.window_stamp(s: State, look: Look) -> Vec<u64> {
 
 /// Whether parts of the window may be replayed: not while something is dragged, or a field is written in.
 fn State.replays(s: State) -> bool {
-    if s.side_find || s.filtering || s.grabbed != 0 || s.asking || (s.place is .Search) { return false }
+    if s.side_find || s.filtering || s.grabbed != 0 || s.asking || (s.place is .Search | .Library) { return false }
     if s.drag is .Some(d) { !d.live } else { true }
 }
 

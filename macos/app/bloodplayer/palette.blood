@@ -39,6 +39,7 @@ fn commands(s: State) -> Vec<Hit> {
         Hit { label: "Эквалайзер", symbol: "slider.vertical.3", keys: "E", msg: .Equalizer },
         Hit { label: "Новый плейлист", symbol: "plus", keys: "⌘N", msg: .NewList },
         Hit { label: "Главная", symbol: "house.fill", keys: "⌘1", msg: .Go(.Home) },
+        Hit { label: "Медиатека", symbol: "list.bullet", keys: "", msg: .Go(.Library) },
         Hit { label: "Поиск", symbol: "magnifyingglass", keys: "⌘L", msg: .Go(.Search) },
         Hit { label: "Любимые треки", symbol: "heart.fill", keys: "⌘3", msg: .Go(.List(LIKED)) },
         Hit { label: "На этом Mac", symbol: "folder.fill", keys: if s.in_panel { "" } else { "⌘4" }, msg: .Go(.List(LOCAL)) },
