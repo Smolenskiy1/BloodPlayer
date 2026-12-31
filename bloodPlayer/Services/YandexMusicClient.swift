@@ -292,6 +292,7 @@ actor YandexMusicClient {
             let title = dict["title"] as? String ?? "Плейлист"
             let trackCount = dict["trackCount"] as? Int ?? 0
             let coverUri = Self.extractCoverURI(from: dict["cover"] as? [String: Any])
+                ?? (dict["ogImage"] as? String).flatMap { $0.isEmpty ? nil : "https://" + $0.replacingOccurrences(of: "%%", with: "400x400") }
             let uri = (ownerUid == uid)
                 ? SpecialURI.ymPlaylist(kind: kindValue)
                 : "\(SpecialURI.ymPlaylistPrefix)\(ownerUid):\(kindValue)"
@@ -344,6 +345,7 @@ actor YandexMusicClient {
             let title = dict["title"] as? String ?? "Плейлист"
             let trackCount = dict["trackCount"] as? Int ?? 0
             let coverUri = Self.extractCoverURI(from: dict["cover"] as? [String: Any])
+                ?? (dict["ogImage"] as? String).flatMap { $0.isEmpty ? nil : "https://" + $0.replacingOccurrences(of: "%%", with: "400x400") }
             let uri = SpecialURI.ymPlaylist(kind: kindValue)
 
             return Playlist(

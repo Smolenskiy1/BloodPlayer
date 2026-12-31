@@ -42,6 +42,10 @@ static char g_ym_search_res[2048];
 static size_t g_ym_search_len = 0;
 static char g_ym_upd_res[4096];
 static size_t g_ym_upd_len = 0;
+static char g_ym_artist_res[4096];
+static size_t g_ym_artist_len = 0;
+static char g_ym_album_res[4096];
+static size_t g_ym_album_len = 0;
 
 #define YM_TR_Q_CAP 32
 static char g_ym_tr_q[YM_TR_Q_CAP][2048];
@@ -95,6 +99,8 @@ uint64_t bl_ym_result(int32_t what, uint8_t *out, uint64_t cap) {
         else if (what == 55) { src = g_ym_lrc_res; slen = &g_ym_lrc_len; }
         else if (what == 56) { src = g_ym_search_res; slen = &g_ym_search_len; }
         else if (what == 57) { src = g_ym_upd_res; slen = &g_ym_upd_len; }
+        else if (what == 58) { src = g_ym_artist_res; slen = &g_ym_artist_len; }
+        else if (what == 59) { src = g_ym_album_res; slen = &g_ym_album_len; }
         if (src && slen && *slen > 0) {
             n = (*slen < cap) ? (uint64_t)*slen : cap;
             memcpy(out, src, (size_t)n);
@@ -593,7 +599,7 @@ static bool range_has_lossless(const char *start, const char *end) {
     return false;
 }
 
-// Writes `id\ttitle\tartist\tdurationMs\tcoverUrl\texplicit\tlossless\tartistCoverUrl\n`.
+// Writes `id\ttitle\tartist\tdurationMs\tcoverUrl\texplicit\tlossless\tartistCoverUrl\tartistId\talbumId\talbumTitle\n`.
 static void write_tracks_tsv(const char *json, FILE *out_tsv) {
     const char *p = json;
     while ((p = strstr(p, "\"realId\"")) != NULL) {
@@ -603,8 +609,8 @@ static void write_tracks_tsv(const char *json, FILE *out_tsv) {
         const char *brace = p;
         while (brace > obj_start && *brace != '{') brace--;
 
-        char id[64], title[512], artist[256], dur[64], cover[512], artist_cover[512];
-        id[0] = title[0] = artist[0] = dur[0] = cover[0] = artist_cover[0] = '\0';
+        char id[64], title[512], artist[256], dur[64], cover[512], artist_cover[512], artist_id[64], album_id[64], album_title[512];
+        id[0] = title[0] = artist[0] = dur[0] = cover[0] = artist_cover[0] = artist_id[0] = album_id[0] = album_title[0] = '\0';
         json_num(p, "realId", id, sizeof(id));
         if (!id[0]) json_num(brace, "id", id, sizeof(id));
 
@@ -612,13 +618,20 @@ static void write_tracks_tsv(const char *json, FILE *out_tsv) {
         if (tp && tp < end) json_str(tp, "title", title, sizeof(title));
         const char *ar = strstr(p, "\"artists\"");
         if (ar && ar < end) {
-            json_str(ar, "name", artist, sizeof(artist));
             const char *al = strstr(ar, "\"albums\"");
             const char *ar_end = (al && al < end) ? al : end;
+            json_num(ar, "id", artist_id, sizeof(artist_id));
+            json_str(ar, "name", artist, sizeof(artist));
             const char *ac = strstr(ar, "\"cover\"");
             if (ac && ac < ar_end) {
                 const char *au = strstr(ac, "\"uri\"");
                 if (au && au < ar_end) json_str(au, "uri", artist_cover, sizeof(artist_cover));
+            }
+            if (al && al < end) {
+                const char *al_id = strstr(al, "\"id\"");
+                if (al_id && al_id < end) json_num(al_id, "id", album_id, sizeof(album_id));
+                const char *al_t = strstr(al, "\"title\"");
+                if (al_t && al_t < end) json_str(al_t, "title", album_title, sizeof(album_title));
             }
         }
         const char *du = strstr(p, "\"durationMs\"");
@@ -633,7 +646,7 @@ static void write_tracks_tsv(const char *json, FILE *out_tsv) {
             char curl[600], acurl[600];
             format_cover_url(cover, curl, sizeof(curl));
             format_cover_url(artist_cover, acurl, sizeof(acurl));
-            fprintf(out_tsv, "%s\t%s\t%s\t%s\t%s\t%d\t%d\t%s\n", id, title, artist, dur, curl, is_explicit, is_lossless, acurl);
+            fprintf(out_tsv, "%s\t%s\t%s\t%s\t%s\t%d\t%d\t%s\t%s\t%s\t%s\n", id, title, artist, dur, curl, is_explicit, is_lossless, acurl, artist_id, album_id, album_title);
         }
         p += 8;
     }
@@ -1968,4 +1981,252 @@ void bl_update_install(const uint8_t *url, uint64_t n) {
     HANDLE th = CreateThread(NULL, 0, update_install_thread, j, 0, NULL);
     if (th) CloseHandle(th);
     else { free(j); bl_push_event_ext(57, -1.0); }
+}
+
+static bool ym_download_and_push_cover(const wchar_t *cache_dir, const char *key, const char *fname, const char *url, char *out_file_uri, size_t cap) {
+    if (out_file_uri && cap > 0) out_file_uri[0] = '\0';
+    if (!key[0] || !fname[0] || strncmp(url, "https://", 8) != 0) return false;
+    wchar_t *wf = ym_utf8_to_wide(fname, strlen(fname));
+    if (!wf) return false;
+    wchar_t dst[MAX_PATH];
+    _snwprintf_s(dst, MAX_PATH, _TRUNCATE, L"%s\\%s", cache_dir, wf);
+    free(wf);
+    bool ok = ym_file_nonempty_w(dst);
+    if (!ok) ok = ym_curl_to_file(url, NULL, NULL, dst);
+    if (!ok) return false;
+    char dst_u8[MAX_PATH * 3];
+    int dl = WideCharToMultiByte(CP_UTF8, 0, dst, -1, dst_u8, (int)sizeof(dst_u8) - 1, NULL, NULL);
+    if (dl > 1) {
+        if (out_file_uri && cap > 0) snprintf(out_file_uri, cap, "file:%s", dst_u8);
+        char msg[1024];
+        int mn = snprintf(msg, sizeof(msg), "%s\nfile:%s", key, dst_u8);
+        if (mn > 0) bl_push_thumb_ext(msg, (size_t)mn);
+        return true;
+    }
+    return false;
+}
+
+typedef struct YmStrJob { char val[1024]; } YmStrJob;
+
+static DWORD WINAPI ym_artist_thread(LPVOID param) {
+    YmStrJob *j = (YmStrJob *)param;
+    char uri_str[1024];
+    strncpy(uri_str, j->val, sizeof(uri_str) - 1);
+    uri_str[sizeof(uri_str) - 1] = '\0';
+    free(j);
+    ym_load_token();
+    if (!g_ym_token[0] || strncmp(uri_str, "ym:artist:", 10) != 0) { bl_push_event_ext(58, 1.0); return 0; }
+    wchar_t cache_dir[MAX_PATH];
+    ym_cache_dir(cache_dir, MAX_PATH);
+    const char *tail = uri_str + 10;
+    char artist_id[64] = {0};
+    char artist_name[512] = {0};
+    const char *colon = strchr(tail, ':');
+    if (colon) {
+        size_t idl = (size_t)(colon - tail);
+        bool all_digits = idl > 0 && idl < sizeof(artist_id);
+        for (size_t i = 0; i < idl && all_digits; i++) {
+            if (tail[i] < '0' || tail[i] > '9') all_digits = false;
+        }
+        if (all_digits) {
+            memcpy(artist_id, tail, idl);
+            artist_id[idl] = '\0';
+            strncpy(artist_name, colon + 1, sizeof(artist_name) - 1);
+        } else {
+            strncpy(artist_name, tail, sizeof(artist_name) - 1);
+        }
+    } else {
+        strncpy(artist_name, tail, sizeof(artist_name) - 1);
+    }
+    if (!artist_id[0] && artist_name[0]) {
+        char enc[1024], surl[1536];
+        url_encode_utf8(artist_name, enc, sizeof(enc));
+        snprintf(surl, sizeof(surl), "https://api.music.yandex.net/search?type=artist&text=%s&page=0", enc);
+        wchar_t stmp[MAX_PATH];
+        _snwprintf_s(stmp, MAX_PATH, _TRUNCATE, L"%s\\ym_ar_search.json", cache_dir);
+        if (ym_curl_to_file(surl, g_ym_token, NULL, stmp)) {
+            char *sjs = ym_read_file_all(stmp, NULL);
+            DeleteFileW(stmp);
+            if (sjs) {
+                const char *arr = strstr(sjs, "\"artists\"");
+                const char *res = arr ? strstr(arr, "\"results\"") : NULL;
+                if (res) json_num(res, "id", artist_id, sizeof(artist_id));
+                free(sjs);
+            }
+        }
+    }
+    if (!artist_id[0]) { bl_push_event_ext(58, 1.0); return 0; }
+    wchar_t *waid = ym_utf8_to_wide(artist_id, strlen(artist_id));
+    if (!waid) { bl_push_event_ext(58, 1.0); return 0; }
+    char url[512];
+    snprintf(url, sizeof(url), "https://api.music.yandex.net/artists/%s/brief-info", artist_id);
+    wchar_t tmp[MAX_PATH];
+    _snwprintf_s(tmp, MAX_PATH, _TRUNCATE, L"%s\\ym_ar_%s.json", cache_dir, waid);
+    if (!ym_curl_to_file(url, g_ym_token, NULL, tmp)) { free(waid); bl_push_event_ext(58, 1.0); return 0; }
+    char *js = ym_read_file_all(tmp, NULL);
+    DeleteFileW(tmp);
+    if (!js) { free(waid); bl_push_event_ext(58, 1.0); return 0; }
+
+    char aname[256] = {0}, acov[512] = {0}, acurl[600] = {0}, av_uri[1024] = {0};
+    const char *ar_obj = strstr(js, "\"artist\"");
+    const char *pop_sec = strstr(js, "\"popularTracks\"");
+    const char *alb_sec = strstr(js, "\"albums\"");
+    const char *ar_end = pop_sec ? pop_sec : (alb_sec ? alb_sec : (js + strlen(js)));
+    if (ar_obj && ar_obj < ar_end) {
+        json_str(ar_obj, "name", aname, sizeof(aname));
+        const char *cp = strstr(ar_obj, "\"cover\"");
+        if (cp && cp < ar_end) {
+            const char *up = strstr(cp, "\"uri\"");
+            if (up && up < ar_end) json_str(up, "uri", acov, sizeof(acov));
+        }
+    }
+    format_cover_url(acov, acurl, sizeof(acurl));
+    if (acurl[0]) {
+        char av_fname[96];
+        snprintf(av_fname, sizeof(av_fname), "ym_ar_p_%s.jpg", artist_id);
+        ym_download_and_push_cover(cache_dir, uri_str, av_fname, acurl, av_uri, sizeof(av_uri));
+    }
+
+    wchar_t tr_tsv[MAX_PATH], al_tsv[MAX_PATH];
+    _snwprintf_s(tr_tsv, MAX_PATH, _TRUNCATE, L"%s\\ym_ar_%s_tracks.tsv", cache_dir, waid);
+    _snwprintf_s(al_tsv, MAX_PATH, _TRUNCATE, L"%s\\ym_ar_%s_albums.tsv", cache_dir, waid);
+    free(waid);
+
+    FILE *tf = _wfopen(tr_tsv, L"wb");
+    if (tf) {
+        if (pop_sec) {
+            const char *tr_end = alb_sec && alb_sec > pop_sec ? alb_sec : (pop_sec + strlen(pop_sec));
+            size_t plen = (size_t)(tr_end - pop_sec);
+            char *slice = (char *)malloc(plen + 1);
+            if (slice) { memcpy(slice, pop_sec, plen); slice[plen] = '\0'; write_tracks_tsv(slice, tf); free(slice); }
+        }
+        fclose(tf);
+    }
+
+    FILE *af = _wfopen(al_tsv, L"wb");
+    if (af) {
+        if (alb_sec) {
+            const char *sec_end = strstr(alb_sec, "\"alsoAlbums\"");
+            if (!sec_end) sec_end = strstr(alb_sec, "\"similarArtists\"");
+            if (!sec_end) sec_end = alb_sec + strlen(alb_sec);
+            const char *p = alb_sec;
+            int al_cnt = 0;
+            while (al_cnt < 24 && (p = strstr(p, "\"id\"")) != NULL && p < sec_end) {
+                char aid[64] = {0}, atitle[512] = {0}, ayear[32] = {0}, alcov[512] = {0}, alurl[600] = {0};
+                const char *nx = json_num(p, "id", aid, sizeof(aid));
+                if (!nx || nx >= sec_end) break;
+                const char *next_id = strstr(nx, "\"id\"");
+                const char *obj_end = (next_id && next_id < sec_end) ? next_id : sec_end;
+                const char *tp = strstr(nx, "\"title\"");
+                if (tp && tp < obj_end) json_str(tp, "title", atitle, sizeof(atitle));
+                const char *yp = strstr(nx, "\"year\"");
+                if (yp && yp < obj_end) json_num(yp, "year", ayear, sizeof(ayear));
+                const char *cp = strstr(nx, "\"coverUri\"");
+                if (cp && cp < obj_end) json_str(cp, "coverUri", alcov, sizeof(alcov));
+                format_cover_url(alcov, alurl, sizeof(alurl));
+                if (aid[0] && atitle[0]) {
+                    fprintf(af, "%s\t%s\t%s\t%s\n", aid, atitle, ayear, alurl);
+                    if (alurl[0]) {
+                        char ak[96], afn[96];
+                        snprintf(ak, sizeof(ak), "ym:album:%s", aid);
+                        snprintf(afn, sizeof(afn), "ym_al_%s.jpg", aid);
+                        ym_download_and_push_cover(cache_dir, ak, afn, alurl, NULL, 0);
+                    }
+                    al_cnt++;
+                }
+                p = nx;
+            }
+        }
+        fclose(af);
+    }
+    free(js);
+
+    char tr_u8[MAX_PATH * 3], al_u8[MAX_PATH * 3], res[4096];
+    WideCharToMultiByte(CP_UTF8, 0, tr_tsv, -1, tr_u8, (int)sizeof(tr_u8) - 1, NULL, NULL);
+    WideCharToMultiByte(CP_UTF8, 0, al_tsv, -1, al_u8, (int)sizeof(al_u8) - 1, NULL, NULL);
+    int rn = snprintf(res, sizeof(res), "%s\n%s\n%s\n%s\n%s", uri_str, aname[0] ? aname : artist_name, av_uri, tr_u8, al_u8);
+    ym_set_buf(g_ym_artist_res, &g_ym_artist_len, sizeof(g_ym_artist_res), res, (rn > 0) ? (size_t)rn : 0);
+    bl_push_event_ext(58, 0.0);
+    ym_spawn_covers(tr_tsv);
+    return 0;
+}
+
+void bl_ym_artist(const uint8_t *uri_raw, uint64_t n) {
+    if (!uri_raw || n == 0) return;
+    YmStrJob *j = (YmStrJob *)calloc(1, sizeof(YmStrJob));
+    if (!j) return;
+    size_t c = (n < sizeof(j->val) - 1) ? (size_t)n : sizeof(j->val) - 1;
+    memcpy(j->val, uri_raw, c);
+    j->val[c] = '\0';
+    HANDLE th = CreateThread(NULL, 0, ym_artist_thread, j, 0, NULL);
+    if (th) CloseHandle(th);
+    else { free(j); bl_push_event_ext(58, 1.0); }
+}
+
+static DWORD WINAPI ym_album_thread(LPVOID param) {
+    YmStrJob *j = (YmStrJob *)param;
+    char album_id[128];
+    strncpy(album_id, j->val, sizeof(album_id) - 1);
+    album_id[sizeof(album_id) - 1] = '\0';
+    free(j);
+    ym_load_token();
+    if (!g_ym_token[0] || !album_id[0]) { bl_push_event_ext(59, 1.0); return 0; }
+    wchar_t cache_dir[MAX_PATH];
+    ym_cache_dir(cache_dir, MAX_PATH);
+    wchar_t *waid = ym_utf8_to_wide(album_id, strlen(album_id));
+    if (!waid) { bl_push_event_ext(59, 1.0); return 0; }
+    char url[512];
+    snprintf(url, sizeof(url), "https://api.music.yandex.net/albums/%s/with-tracks", album_id);
+    wchar_t tmp[MAX_PATH];
+    _snwprintf_s(tmp, MAX_PATH, _TRUNCATE, L"%s\\ym_al_%s.json", cache_dir, waid);
+    if (!ym_curl_to_file(url, g_ym_token, NULL, tmp)) { free(waid); bl_push_event_ext(59, 1.0); return 0; }
+    char *js = ym_read_file_all(tmp, NULL);
+    DeleteFileW(tmp);
+    if (!js) { free(waid); bl_push_event_ext(59, 1.0); return 0; }
+
+    char title[512] = {0}, artist[256] = {0}, year[32] = {0}, cov[512] = {0}, curl[600] = {0}, cov_uri[1024] = {0};
+    const char *vol = strstr(js, "\"volumes\"");
+    const char *head_end = vol ? vol : (js + strlen(js));
+    const char *tp = strstr(js, "\"title\"");
+    if (tp && tp < head_end) json_str(tp, "title", title, sizeof(title));
+    const char *yp = strstr(js, "\"year\"");
+    if (yp && yp < head_end) json_num(yp, "year", year, sizeof(year));
+    const char *ar = strstr(js, "\"artists\"");
+    if (ar && ar < head_end) json_str(ar, "name", artist, sizeof(artist));
+    const char *cp = strstr(js, "\"coverUri\"");
+    if (cp && cp < head_end) json_str(cp, "coverUri", cov, sizeof(cov));
+    format_cover_url(cov, curl, sizeof(curl));
+    if (curl[0]) {
+        char ak[96], afn[96];
+        snprintf(ak, sizeof(ak), "ym:album:%s", album_id);
+        snprintf(afn, sizeof(afn), "ym_al_%s.jpg", album_id);
+        ym_download_and_push_cover(cache_dir, ak, afn, curl, cov_uri, sizeof(cov_uri));
+    }
+
+    wchar_t tr_tsv[MAX_PATH];
+    _snwprintf_s(tr_tsv, MAX_PATH, _TRUNCATE, L"%s\\ym_al_%s_tracks.tsv", cache_dir, waid);
+    free(waid);
+    FILE *tf = _wfopen(tr_tsv, L"wb");
+    if (tf) { write_tracks_tsv(vol ? vol : js, tf); fclose(tf); }
+    free(js);
+
+    char tr_u8[MAX_PATH * 3], res[4096];
+    WideCharToMultiByte(CP_UTF8, 0, tr_tsv, -1, tr_u8, (int)sizeof(tr_u8) - 1, NULL, NULL);
+    int rn = snprintf(res, sizeof(res), "%s\n%s\n%s\n%s\n%s\n%s", album_id, title, artist, year, cov_uri, tr_u8);
+    ym_set_buf(g_ym_album_res, &g_ym_album_len, sizeof(g_ym_album_res), res, (rn > 0) ? (size_t)rn : 0);
+    bl_push_event_ext(59, 0.0);
+    ym_spawn_covers(tr_tsv);
+    return 0;
+}
+
+void bl_ym_album(const uint8_t *album_id_raw, uint64_t n) {
+    if (!album_id_raw || n == 0) return;
+    YmStrJob *j = (YmStrJob *)calloc(1, sizeof(YmStrJob));
+    if (!j) return;
+    size_t c = (n < sizeof(j->val) - 1) ? (size_t)n : sizeof(j->val) - 1;
+    memcpy(j->val, album_id_raw, c);
+    j->val[c] = '\0';
+    HANDLE th = CreateThread(NULL, 0, ym_album_thread, j, 0, NULL);
+    if (th) CloseHandle(th);
+    else { free(j); bl_push_event_ext(59, 1.0); }
 }

@@ -603,4 +603,4 @@ pub enum Order {
 
 /// For macOS.
 @derive(Eq)
-pub enum Wish { Fullscreen, Copy(str), PasteDialog, Folder, DragWindow, ZoomWindow, Reveal(str), Say(str), Browse(str), Details, YouTube { url: str, dir: str, save: bool }, YtDlpInstall, YmSetToken(str), YmAntiCensor(bool), YmLogout, YmSync, YmPlaylist(str), YmFetch(str), YmDownloadOffline(str), YmSearch(str), YmWave, YmLike { id: str, add: bool }, YmLikePlaylist { owner: str, kind: str, add: bool }, ClearCache, RefreshCacheSize, UpdateCheck(bool), UpdateInstall(str) }
+pub enum Wish { Fullscreen, Copy(str), PasteDialog, Folder, DragWindow, ZoomWindow, Reveal(str), Say(str), Browse(str), Details, YouTube { url: str, dir: str, save: bool }, YtDlpInstall, YmSetToken(str), YmAntiCensor(bool), YmLogout, YmSync, YmPlaylist(str), YmArtist(str), YmAlbum(str), YmFetch(str), YmDownloadOffline(str), YmSearch(str), YmWave, YmLike { id: str, add: bool }, YmLikePlaylist { owner: str, kind: str, add: bool }, ClearCache, RefreshCacheSize, UpdateCheck(bool), UpdateInstall(str) }

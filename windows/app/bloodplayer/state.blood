@@ -605,4 +605,4 @@ pub enum Order {
 
 /// For the Windows window shell.
 @derive(Eq)
-pub enum Wish { Fullscreen, Minimize, Maximize, Copy(str), PasteDialog, Folder, DragWindow, ZoomWindow, Reveal(str), Say(str), Browse(str), Details, YouTube { url: str, dir: str, save: bool }, YtDlpInstall, YmSetToken(str), YmAntiCensor(bool), YmLogout, YmSync, YmPlaylist(str), YmFetch(str), YmDownloadOffline(str), YmSearch(str), YmWave, YmLike { id: str, add: bool }, YmLikePlaylist { owner: str, kind: str, add: bool }, ClearCache, RefreshCacheSize, UpdateCheck(bool), UpdateInstall(str) }
+pub enum Wish { Fullscreen, Minimize, Maximize, Copy(str), PasteDialog, Folder, DragWindow, ZoomWindow, Reveal(str), Say(str), Browse(str), Details, YouTube { url: str, dir: str, save: bool }, YtDlpInstall, YmSetToken(str), YmAntiCensor(bool), YmLogout, YmSync, YmPlaylist(str), YmArtist(str), YmAlbum(str), YmFetch(str), YmDownloadOffline(str), YmSearch(str), YmWave, YmLike { id: str, add: bool }, YmLikePlaylist { owner: str, kind: str, add: bool }, ClearCache, RefreshCacheSize, UpdateCheck(bool), UpdateInstall(str) }

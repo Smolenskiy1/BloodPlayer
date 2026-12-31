@@ -657,7 +657,13 @@ priv fn State.show(mut s: State, move p: Place) {
     // The folders are looked through again each time their page is opened.
     if p is .List(u) {
         if u.is_empty() { return }
-        else if u.starts_with(LIKED_BY) || u == WAVE || u == OFFLINE || u == YM_LIKED || u == "ym:chart" || u.starts_with("ym:artist:") {}
+        else if u.starts_with(LIKED_BY) || u == WAVE || u == OFFLINE || u == YM_LIKED || u == "ym:chart" {}
+        else if u.starts_with("ym:artist:") {
+            if s.ym_enabled && !s.ym_user.is_empty() && !s.offline { s.wishes.push(.YmArtist(u.clone())) }
+        }
+        else if u.starts_with("ym:album:") {
+            if s.ym_enabled && !s.ym_user.is_empty() && !s.offline { s.wishes.push(.YmAlbum(u.replace("ym:album:", ""))) }
+        }
         else if u.starts_with(YM_PL) {
             if s.lib.list(u) is .None { s.wishes.push(.YmPlaylist(u.replace(YM_PL, ""))) }
         }
@@ -985,7 +991,9 @@ priv fn State.play_list(mut s: State, uri: str, at: Option<u64>, mixed: bool, mu
         s.when_here = .Some((uri.clone(), mixed))
         if uri.starts_with(YM_PL) {
             s.wishes.push(.YmPlaylist(uri.replace(YM_PL, "")))
-        } else if uri != "ym:chart" && uri != YM_LIKED && uri != WAVE {
+        } else if uri.starts_with("ym:album:") {
+            s.wishes.push(.YmAlbum(uri.replace("ym:album:", "")))
+        } else if uri != "ym:chart" && uri != YM_LIKED && uri != WAVE && !uri.starts_with("ym:artist:") {
             s.asks.push(.List(uri.clone()))
         }
         return
@@ -1193,7 +1201,9 @@ priv fn State.open(mut s: State, on: Spot, mut cmds: ui.Cmds<Msg>) {
                 return
             }
             if uri.starts_with("ym:artist:") {
-                let ar_name = uri.replace("ym:artist:", "")
+                let tail = uri.replace("ym:artist:", "")
+                let parts = tail.split(":")
+                let ar_name = if parts.len() >= 2 && ((try std.num.parse_u64(parts[0])).ok() is .Some(_)) { tail.replace("${parts[0]}:", "") } else { tail }
                 let ar_low = std.text.lower(ar_name.trim())
                 let rows: Vec<Row> = []
                 let seen_songs: Set<u32> = Set.new()

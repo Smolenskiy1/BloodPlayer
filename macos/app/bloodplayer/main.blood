@@ -525,7 +525,12 @@ priv fn window_loop(
                             let ms = std.num.parse_u64(c[3].trim()) ?? 0
                             let ex = c.len() >= 6 && c[5].trim() == "1"
                             let ll = c.len() >= 7 && c[6].trim() == "1"
-                            let idx = s.lib.songs.put(Song { uri: "ym:$id", name: title, by, ms, explicit: ex, lossless: ll })
+                            let ar_id = if c.len() >= 9 { c[8].trim() } else { "" }
+                            let al_id = if c.len() >= 10 { c[9].trim() } else { "" }
+                            let al_title = if c.len() >= 11 { c[10].trim() } else { "" }
+                            let ar_uri: Vec<str> = if !by.is_empty() { [if !ar_id.is_empty() { "ym:artist:$ar_id:$by" } else { "ym:artist:$by" }] } else { [] }
+                            let al_uri = if !al_id.is_empty() { "ym:album:$al_id" } else { "" }
+                            let idx = s.lib.songs.put(Song { uri: "ym:$id", name: title, by, by_uris: ar_uri, album: al_title, album_uri: al_uri, ms, explicit: ex, lossless: ll })
                             lrows.push(Row { mark: "yml:$id", song: idx })
                         }
                         s.lib.fresh(List { uri: YM_LIKED, name: "Мне нравится (Яндекс)", about: "Яндекс Музыка", cover: YM_LIKED, rows: lrows.clone(), total: lrows.len(), can_edit: false })
@@ -556,7 +561,8 @@ priv fn window_loop(
                             if s.ym_hidden.contains(u) || side.any({ x => x.uri == u }) { continue }
                             let pp = if s.ym_unpinned.contains(u) { 0u64 } else { prev_pins.get_cloned(u) ?? next_pin }
                             next_pin += 1
-                            side.push(Side { uri: u.clone(), name: pname, by: "Яндекс Музыка", cover: u, mine: true, pinned: pp })
+                            let pl_cov = if c.len() >= 4 && c[3].trim().starts_with("https://") { "ym:pl:$kind" } else { u.clone() }
+                            side.push(Side { uri: u.clone(), name: pname, by: "Яндекс Музыка", cover: pl_cov, mine: true, pinned: pp })
                         }
                         s.lib.side = side
                         let home: Vec<Shelf> = []
@@ -575,6 +581,8 @@ priv fn window_loop(
                         let new_cards: Vec<Card> = []
                         let seen_ar: Set<str> = Set.new()
                         let ar_cards: Vec<Card> = []
+                        let seen_al: Set<str> = Set.new()
+                        let al_cards: Vec<Card> = []
                         for ln in new_raw.split("\n") {
                             let t = ln.trim()
                             if t.is_empty() { continue }
@@ -586,20 +594,33 @@ priv fn window_loop(
                             let ms = std.num.parse_u64(c[3].trim()) ?? 0
                             let ex = c.len() >= 6 && c[5].trim() == "1"
                             let ll = c.len() >= 7 && c[6].trim() == "1"
-                            let idx = s.lib.songs.put(Song { uri: "ym:$id", name: title.clone(), by: by.clone(), ms, explicit: ex, lossless: ll })
+                            let ar_id = if c.len() >= 9 { c[8].trim() } else { "" }
+                            let al_id = if c.len() >= 10 { c[9].trim() } else { "" }
+                            let al_title = if c.len() >= 11 { c[10].trim() } else { "" }
+                            let ar_uri_str = if !ar_id.is_empty() { "ym:artist:$ar_id:$by" } else { "ym:artist:$by" }
+                            let al_uri_str = if !al_id.is_empty() { "ym:album:$al_id" } else { "" }
+                            let ar_uris: Vec<str> = if !by.is_empty() { [ar_uri_str.clone()] } else { [] }
+                            let idx = s.lib.songs.put(Song { uri: "ym:$id", name: title.clone(), by: by.clone(), by_uris: ar_uris, album: al_title.clone(), album_uri: al_uri_str.clone(), ms, explicit: ex, lossless: ll })
                             new_rows.push(Row { mark: "ymc:$id", song: idx })
                             if new_cards.len() < 24 {
                                 new_cards.push(Card { uri: "ym:chart:$id", name: title, by: by.clone(), cover: "ym:$id" })
                             }
+                            if !al_id.is_empty() && !al_title.is_empty() && !seen_al.contains(al_id) && al_cards.len() < 24 {
+                                seen_al.insert(al_id.clone())
+                                al_cards.push(Card { uri: al_uri_str, name: al_title, by: by.clone(), cover: "ym:$id" })
+                            }
                             if !by.is_empty() && !seen_ar.contains(by) && ar_cards.len() < 24 {
                                 seen_ar.insert(by.clone())
                                 let ar_cov = if c.len() >= 8 && c[7].trim().starts_with("https://") { "ym:ar:$id" } else { "ym:$id" }
-                                ar_cards.push(Card { uri: "ym:artist:$by", name: by, by: "Автор", cover: ar_cov })
+                                ar_cards.push(Card { uri: ar_uri_str, name: by, by: "Автор", cover: ar_cov })
                             }
                         }
                         if !new_rows.is_empty() {
                             s.lib.fresh(List { uri: "ym:chart", name: "Чарт Яндекс Музыки", about: "Популярные и новые треки", cover: YM_LIKED, rows: new_rows.clone(), total: new_rows.len(), can_edit: false })
                             home.push(Shelf { name: "Яндекс Музыка · Новое и популярное", cards: new_cards })
+                        }
+                        if !al_cards.is_empty() {
+                            home.push(Shelf { name: "Яндекс Музыка · Альбомы", cards: al_cards })
                         }
                         if !ar_cards.is_empty() {
                             home.push(Shelf { name: "Яндекс Музыка · Авторы", cards: ar_cards })
@@ -855,6 +876,114 @@ priv fn window_loop(
                 }
                 s.stirs += 1
                 changed = true
+            } else if what == 68 {
+                if value == 0.0 {
+                    let b: [u8; 4096] = [0; 4096]
+                    let k = MacWindow.ym_result(68, mut b)
+                    let payload = std.text.from_utf8_lossy(b[0..k])
+                    let parts = payload.split("\n")
+                    if parts.len() >= 5 {
+                        let auri = parts[0].trim()
+                        let aname = parts[1].trim()
+                        let avcov = parts[2].trim()
+                        let tr_tsv = parts[3].trim()
+                        let al_tsv = parts[4].trim()
+                        let rows: Vec<Row> = []
+                        let tr_raw = (try std.sys.Fs.read_text(tr_tsv)).ok() ?? ""
+                        for ln in tr_raw.split("\n") {
+                            let t = ln.trim()
+                            if t.is_empty() { continue }
+                            let c = t.split("\t")
+                            if c.len() < 4 { continue }
+                            let id = c[0].trim()
+                            let title = c[1].trim()
+                            let by = c[2].trim()
+                            let ms = std.num.parse_u64(c[3].trim()) ?? 0
+                            let ex = c.len() >= 6 && c[5].trim() == "1"
+                            let ll = c.len() >= 7 && c[6].trim() == "1"
+                            let al_id = if c.len() >= 10 { c[9].trim() } else { "" }
+                            let al_title = if c.len() >= 11 { c[10].trim() } else { "" }
+                            let idx = s.lib.songs.put(Song { uri: "ym:$id", name: title, by, by_uris: [auri.clone()], album: al_title, album_uri: if !al_id.is_empty() { "ym:album:$al_id" } else { "" }, ms, explicit: ex, lossless: ll })
+                            rows.push(Row { mark: "yar:$id", song: idx })
+                        }
+                        let al_cards: Vec<Card> = []
+                        let al_raw = (try std.sys.Fs.read_text(al_tsv)).ok() ?? ""
+                        for ln in al_raw.split("\n") {
+                            let t = ln.trim()
+                            if t.is_empty() { continue }
+                            let c = t.split("\t")
+                            if c.len() < 2 { continue }
+                            let aid = c[0].trim()
+                            let atitle = c[1].trim()
+                            let ayear = if c.len() >= 3 { c[2].trim() } else { "" }
+                            al_cards.push(Card { uri: "ym:album:$aid", name: atitle, by: aname.clone(), note: ayear, cover: "ym:album:$aid" })
+                        }
+                        let shelves: Vec<Shelf> = if !al_cards.is_empty() { [Shelf { name: "Альбомы", cards: al_cards }] } else { [] }
+                        let total = rows.len()
+                        s.lib.fresh(List { uri: auri.clone(), name: aname, about: "Яндекс Музыка", cover: avcov.clone(), rows, total, shelves, can_edit: false })
+                        if !avcov.is_empty() {
+                            for sh in mut s.home {
+                                for c in mut sh.cards {
+                                    if c.uri == auri { c.cover = avcov.clone() }
+                                }
+                            }
+                        }
+                        s.lib.rev += 1
+                        s.shelf_rev += 1
+                        s.stirs += 1
+                    }
+                }
+                changed = true
+            } else if what == 69 {
+                if value == 0.0 {
+                    let b: [u8; 4096] = [0; 4096]
+                    let k = MacWindow.ym_result(69, mut b)
+                    let payload = std.text.from_utf8_lossy(b[0..k])
+                    let parts = payload.split("\n")
+                    if parts.len() >= 6 {
+                        let al_id = parts[0].trim()
+                        let title = parts[1].trim()
+                        let artist = parts[2].trim()
+                        let year = parts[3].trim()
+                        let cov = parts[4].trim()
+                        let tr_tsv = parts[5].trim()
+                        let al_uri = "ym:album:$al_id"
+                        let rows: Vec<Row> = []
+                        let tr_raw = (try std.sys.Fs.read_text(tr_tsv)).ok() ?? ""
+                        for ln in tr_raw.split("\n") {
+                            let t = ln.trim()
+                            if t.is_empty() { continue }
+                            let c = t.split("\t")
+                            if c.len() < 4 { continue }
+                            let id = c[0].trim()
+                            let tr_title = c[1].trim()
+                            let by = c[2].trim()
+                            let ms = std.num.parse_u64(c[3].trim()) ?? 0
+                            let ex = c.len() >= 6 && c[5].trim() == "1"
+                            let ll = c.len() >= 7 && c[6].trim() == "1"
+                            let idx = s.lib.songs.put(Song { uri: "ym:$id", name: tr_title, by, album: title.clone(), album_uri: al_uri.clone(), cover: cov.clone(), ms, explicit: ex, lossless: ll })
+                            rows.push(Row { mark: "yal:$al_id:$id", song: idx })
+                        }
+                        let total = rows.len()
+                        s.lib.fresh(List { uri: al_uri.clone(), name: title, by: artist, note: year, about: "Яндекс Музыка", cover: cov.clone(), rows, total, can_edit: false })
+                        if !cov.is_empty() {
+                            for sh in mut s.home {
+                                for c in mut sh.cards {
+                                    if c.uri == al_uri { c.cover = cov.clone() }
+                                }
+                            }
+                        }
+                        let wh = s.when_here.clone()
+                        if wh is .Some((wu, wm)) && wu == al_uri {
+                            s.when_here = .None
+                            on(mut s, .PlayList { uri: wu.clone(), mixed: wm }, mut cmds)
+                        }
+                        s.lib.rev += 1
+                        s.shelf_rev += 1
+                        s.stirs += 1
+                    }
+                }
+                changed = true
             } else if what == 53 {
                 if value == 0.0 {
                     s.say("yt-dlp установлен", .Plain, mut cmds)
@@ -999,6 +1128,8 @@ priv fn window_loop(
                 .YmLogout => MacWindow.ym_logout()
                 .YmSync => MacWindow.ym_sync()
                 .YmPlaylist(kind) => MacWindow.ym_playlist(kind)
+                .YmArtist(uri) => MacWindow.ym_artist(uri)
+                .YmAlbum(id) => MacWindow.ym_album(id)
                 .YmFetch(id) => MacWindow.ym_fetch(id)
                 .YmDownloadOffline(id) => MacWindow.ym_download_offline(id)
                 .YmSearch(q) => MacWindow.ym_search(q)

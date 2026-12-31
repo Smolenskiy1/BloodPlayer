@@ -54,6 +54,8 @@ pub extern service MacWindow {
     fn ym_logout() = "bl_ym_logout"
     fn ym_sync() = "bl_ym_sync"
     fn ym_playlist(kind: [u8]) = "bl_ym_playlist"
+    fn ym_artist(uri: [u8]) = "bl_ym_artist"
+    fn ym_album(id: [u8]) = "bl_ym_album"
     fn ym_fetch(track_id: [u8]) = "bl_ym_fetch"
     fn ym_download_offline(track_id: [u8]) = "bl_ym_download_offline"
     fn ym_search(query: [u8]) = "bl_ym_search"

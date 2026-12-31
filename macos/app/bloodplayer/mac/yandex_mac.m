@@ -42,6 +42,10 @@ static char g_ym_search_res[2048];
 static size_t g_ym_search_len = 0;
 static char g_ym_upd_res[4096];
 static size_t g_ym_upd_len = 0;
+static char g_ym_artist_res[4096];
+static size_t g_ym_artist_len = 0;
+static char g_ym_album_res[4096];
+static size_t g_ym_album_len = 0;
 
 #define YM_TR_Q_CAP 32
 static char g_ym_tr_q[YM_TR_Q_CAP][2048];
@@ -103,6 +107,8 @@ uint64_t bl_ym_result(int32_t what, uint8_t *out, uint64_t cap) {
         else if (what == 65) { src = g_ym_lrc_res; slen = &g_ym_lrc_len; }
         else if (what == 66) { src = g_ym_search_res; slen = &g_ym_search_len; }
         else if (what == 67) { src = g_ym_upd_res; slen = &g_ym_upd_len; }
+        else if (what == 68) { src = g_ym_artist_res; slen = &g_ym_artist_len; }
+        else if (what == 69) { src = g_ym_album_res; slen = &g_ym_album_len; }
         if (src && slen && *slen > 0) {
             n = (*slen < cap) ? (uint64_t)*slen : cap;
             memcpy(out, src, (size_t)n);
@@ -417,7 +423,7 @@ static bool range_has_lossless(const char *start, const char *end) {
     return false;
 }
 
-// Writes `id\ttitle\tartist\tdurationMs\tcoverUrl\texplicit\tlossless\tartistCoverUrl\n` lines from JSON tracks array.
+// Writes `id\ttitle\tartist\tdurationMs\tcoverUrl\texplicit\tlossless\tartistCoverUrl\tartistId\talbumId\talbumTitle\n` lines from JSON tracks array.
 static void write_tracks_tsv(const char *json, FILE *out_tsv) {
     const char *p = json;
     while ((p = strstr(p, "\"realId\"")) != NULL) {
@@ -427,8 +433,8 @@ static void write_tracks_tsv(const char *json, FILE *out_tsv) {
         const char *brace = p;
         while (brace > obj_start && *brace != '{') brace--;
 
-        char id[64], title[512], artist[256], dur[64], cover[512], artist_cover[512];
-        id[0] = title[0] = artist[0] = dur[0] = cover[0] = artist_cover[0] = '\0';
+        char id[64], title[512], artist[256], dur[64], cover[512], artist_cover[512], artist_id[64], album_id[64], album_title[512];
+        id[0] = title[0] = artist[0] = dur[0] = cover[0] = artist_cover[0] = artist_id[0] = album_id[0] = album_title[0] = '\0';
         json_num(p, "realId", id, sizeof(id));
         if (!id[0]) json_num(brace, "id", id, sizeof(id));
 
@@ -436,13 +442,20 @@ static void write_tracks_tsv(const char *json, FILE *out_tsv) {
         if (tp && tp < end) json_str(tp, "title", title, sizeof(title));
         const char *ar = strstr(p, "\"artists\"");
         if (ar && ar < end) {
-            json_str(ar, "name", artist, sizeof(artist));
             const char *al = strstr(ar, "\"albums\"");
             const char *ar_end = (al && al < end) ? al : end;
+            json_num(ar, "id", artist_id, sizeof(artist_id));
+            json_str(ar, "name", artist, sizeof(artist));
             const char *ac = strstr(ar, "\"cover\"");
             if (ac && ac < ar_end) {
                 const char *au = strstr(ac, "\"uri\"");
                 if (au && au < ar_end) json_str(au, "uri", artist_cover, sizeof(artist_cover));
+            }
+            if (al && al < end) {
+                const char *al_id = strstr(al, "\"id\"");
+                if (al_id && al_id < end) json_num(al_id, "id", album_id, sizeof(album_id));
+                const char *al_t = strstr(al, "\"title\"");
+                if (al_t && al_t < end) json_str(al_t, "title", album_title, sizeof(album_title));
             }
         }
         const char *du = strstr(p, "\"durationMs\"");
@@ -457,7 +470,7 @@ static void write_tracks_tsv(const char *json, FILE *out_tsv) {
             char curl[600], acurl[600];
             format_cover_url(cover, curl, sizeof(curl));
             format_cover_url(artist_cover, acurl, sizeof(acurl));
-            fprintf(out_tsv, "%s\t%s\t%s\t%s\t%s\t%d\t%d\t%s\n", id, title, artist, dur, curl, is_explicit, is_lossless, acurl);
+            fprintf(out_tsv, "%s\t%s\t%s\t%s\t%s\t%d\t%d\t%s\t%s\t%s\t%s\n", id, title, artist, dur, curl, is_explicit, is_lossless, acurl, artist_id, album_id, album_title);
         }
         p += 8;
     }
@@ -1566,6 +1579,236 @@ void bl_update_install(const uint8_t *url, uint64_t n) {
             runner.arguments = @[@"-c", [NSString stringWithFormat:@"nohup '%@' >/dev/null 2>&1 &", scriptPath]];
             [runner launchAndReturnError:nil];
             exit(0);
+        }
+    });
+}
+
+static void ym_spawn_url_cover(NSString *key, NSString *fname, NSString *url) {
+    if (!key.length || !fname.length || ![url hasPrefix:@"https://"]) return;
+    NSString *cacheDir = ym_cache_dir();
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        @autoreleasepool {
+            NSString *dst = [cacheDir stringByAppendingPathComponent:fname];
+            bool ok = ym_file_nonempty(dst);
+            if (!ok) ok = ym_curl_to_file(url.UTF8String, NULL, NULL, dst);
+            if (ok) {
+                NSString *msg = [NSString stringWithFormat:@"%@\nfile:%@", key, dst];
+                const char *u = msg.UTF8String;
+                if (u) bl_push_thumb_ext(u, strlen(u));
+            }
+        }
+    });
+}
+
+// Loads Yandex Music artist page (`/artists/<id>/brief-info`): avatar, popularTracks, and albums.
+void bl_ym_artist(const uint8_t *uri_raw, uint64_t n) {
+    if (!uri_raw || n == 0) return;
+    NSString *uriStr = [[NSString alloc] initWithBytes:uri_raw length:(NSUInteger)n encoding:NSUTF8StringEncoding];
+    if (!uriStr || ![uriStr hasPrefix:@"ym:artist:"]) return;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        @autoreleasepool {
+            ym_load_token();
+            if (!g_ym_token[0]) { bl_push_event_ext(68, 1.0); return; }
+            NSString *cacheDir = ym_cache_dir();
+            NSString *tail = [uriStr substringFromIndex:[@"ym:artist:" length]];
+            NSString *artistId = @"";
+            NSString *artistName = tail;
+            NSRange colon = [tail rangeOfString:@":"];
+            if (colon.location != NSNotFound) {
+                NSString *maybeId = [tail substringToIndex:colon.location];
+                NSCharacterSet *nonDigits = [[NSCharacterSet decimalDigitCharacterSet] invertedSet];
+                if (maybeId.length > 0 && [maybeId rangeOfCharacterFromSet:nonDigits].location == NSNotFound) {
+                    artistId = maybeId;
+                    artistName = [tail substringFromIndex:colon.location + 1];
+                }
+            }
+            if (artistId.length == 0 && artistName.length > 0) {
+                char enc[1024], surl[1536];
+                url_encode_utf8(artistName.UTF8String ?: "", enc, sizeof(enc));
+                snprintf(surl, sizeof(surl), "https://api.music.yandex.net/search?type=artist&text=%s&page=0", enc);
+                NSString *stmp = [cacheDir stringByAppendingPathComponent:@"ym_ar_search.json"];
+                if (ym_curl_to_file(surl, g_ym_token, NULL, stmp)) {
+                    char *sjs = ym_read_file_all(stmp, NULL);
+                    [[NSFileManager defaultManager] removeItemAtPath:stmp error:nil];
+                    if (sjs) {
+                        const char *arr = strstr(sjs, "\"artists\"");
+                        if (arr) {
+                            const char *res = strstr(arr, "\"results\"");
+                            if (res) {
+                                char aid[64];
+                                aid[0] = '\0';
+                                json_num(res, "id", aid, sizeof(aid));
+                                if (aid[0]) artistId = [NSString stringWithUTF8String:aid];
+                            }
+                        }
+                        free(sjs);
+                    }
+                }
+            }
+            if (artistId.length == 0) { bl_push_event_ext(68, 1.0); return; }
+
+            char url[512];
+            snprintf(url, sizeof(url), "https://api.music.yandex.net/artists/%s/brief-info", artistId.UTF8String);
+            NSString *tmp = [cacheDir stringByAppendingPathComponent:[NSString stringWithFormat:@"ym_ar_%@.json", artistId]];
+            if (!ym_curl_to_file(url, g_ym_token, NULL, tmp)) { bl_push_event_ext(68, 1.0); return; }
+            char *js = ym_read_file_all(tmp, NULL);
+            [[NSFileManager defaultManager] removeItemAtPath:tmp error:nil];
+            if (!js) { bl_push_event_ext(68, 1.0); return; }
+
+            char aname[256], acov[512], acurl[600];
+            aname[0] = acov[0] = acurl[0] = '\0';
+            const char *ar_obj = strstr(js, "\"artist\"");
+            const char *pop_sec = strstr(js, "\"popularTracks\"");
+            const char *alb_sec = strstr(js, "\"albums\"");
+            const char *ar_end = pop_sec ? pop_sec : (alb_sec ? alb_sec : (js + strlen(js)));
+            if (ar_obj && ar_obj < ar_end) {
+                json_str(ar_obj, "name", aname, sizeof(aname));
+                const char *cp = strstr(ar_obj, "\"cover\"");
+                if (cp && cp < ar_end) {
+                    const char *up = strstr(cp, "\"uri\"");
+                    if (up && up < ar_end) json_str(up, "uri", acov, sizeof(acov));
+                }
+            }
+            format_cover_url(acov, acurl, sizeof(acurl));
+            NSString *avatarFileUri = @"";
+            if (acurl[0]) {
+                NSString *avDst = [cacheDir stringByAppendingPathComponent:[NSString stringWithFormat:@"ym_ar_p_%@.jpg", artistId]];
+                bool ok = ym_file_nonempty(avDst);
+                if (!ok) ok = ym_curl_to_file(acurl, NULL, NULL, avDst);
+                if (ok) {
+                    avatarFileUri = [NSString stringWithFormat:@"file:%@", avDst];
+                    NSString *msg = [NSString stringWithFormat:@"%@\n%@", uriStr, avatarFileUri];
+                    const char *u = msg.UTF8String;
+                    if (u) bl_push_thumb_ext(u, strlen(u));
+                }
+            }
+
+            // Write popular tracks TSV
+            NSString *trTsv = [cacheDir stringByAppendingPathComponent:[NSString stringWithFormat:@"ym_ar_%@_tracks.tsv", artistId]];
+            FILE *tf = fopen(trTsv.UTF8String, "wb");
+            if (tf) {
+                if (pop_sec) {
+                    const char *tr_end = alb_sec && alb_sec > pop_sec ? alb_sec : (pop_sec + strlen(pop_sec));
+                    size_t plen = (size_t)(tr_end - pop_sec);
+                    char *slice = (char *)malloc(plen + 1);
+                    if (slice) {
+                        memcpy(slice, pop_sec, plen);
+                        slice[plen] = '\0';
+                        write_tracks_tsv(slice, tf);
+                        free(slice);
+                    }
+                }
+                fclose(tf);
+            }
+
+            // Write albums TSV & download album covers
+            NSString *alTsv = [cacheDir stringByAppendingPathComponent:[NSString stringWithFormat:@"ym_ar_%@_albums.tsv", artistId]];
+            FILE *af = fopen(alTsv.UTF8String, "wb");
+            if (af) {
+                if (alb_sec) {
+                    const char *sec_end = strstr(alb_sec, "\"alsoAlbums\"");
+                    if (!sec_end) sec_end = strstr(alb_sec, "\"similarArtists\"");
+                    if (!sec_end) sec_end = alb_sec + strlen(alb_sec);
+                    const char *p = alb_sec;
+                    int al_cnt = 0;
+                    while (al_cnt < 24 && (p = strstr(p, "\"id\"")) != NULL && p < sec_end) {
+                        char aid[64], atitle[512], ayear[32], alcov[512], alurl[600];
+                        aid[0] = atitle[0] = ayear[0] = alcov[0] = alurl[0] = '\0';
+                        const char *nx = json_num(p, "id", aid, sizeof(aid));
+                        if (!nx || nx >= sec_end) break;
+                        const char *next_id = strstr(nx, "\"id\"");
+                        const char *obj_end = (next_id && next_id < sec_end) ? next_id : sec_end;
+                        const char *tp = strstr(nx, "\"title\"");
+                        if (tp && tp < obj_end) json_str(tp, "title", atitle, sizeof(atitle));
+                        const char *yp = strstr(nx, "\"year\"");
+                        if (yp && yp < obj_end) json_num(yp, "year", ayear, sizeof(ayear));
+                        const char *cp = strstr(nx, "\"coverUri\"");
+                        if (cp && cp < obj_end) json_str(cp, "coverUri", alcov, sizeof(alcov));
+                        format_cover_url(alcov, alurl, sizeof(alurl));
+                        if (aid[0] && atitle[0]) {
+                            fprintf(af, "%s\t%s\t%s\t%s\n", aid, atitle, ayear, alurl);
+                            if (alurl[0]) {
+                                NSString *alKey = [NSString stringWithFormat:@"ym:album:%s", aid];
+                                NSString *alFile = [NSString stringWithFormat:@"ym_al_%s.jpg", aid];
+                                ym_spawn_url_cover(alKey, alFile, [NSString stringWithUTF8String:alurl]);
+                            }
+                            al_cnt++;
+                        }
+                        p = nx;
+                    }
+                }
+                fclose(af);
+            }
+            free(js);
+
+            NSString *finalName = aname[0] ? [NSString stringWithUTF8String:aname] : artistName;
+            NSString *resStr = [NSString stringWithFormat:@"%@\n%@\n%@\n%@\n%@", uriStr, finalName, avatarFileUri, trTsv, alTsv];
+            const char *ru = resStr.UTF8String ?: "";
+            ym_set_buf(g_ym_artist_res, &g_ym_artist_len, sizeof(g_ym_artist_res), ru, strlen(ru));
+            bl_push_event_ext(68, 0.0);
+            ym_spawn_covers(trTsv);
+        }
+    });
+}
+
+// Loads Yandex Music album page (`/albums/<id>/with-tracks`).
+void bl_ym_album(const uint8_t *album_id_raw, uint64_t n) {
+    if (!album_id_raw || n == 0) return;
+    NSString *albumId = [[NSString alloc] initWithBytes:album_id_raw length:(NSUInteger)n encoding:NSUTF8StringEncoding];
+    if (!albumId || albumId.length == 0) return;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        @autoreleasepool {
+            ym_load_token();
+            if (!g_ym_token[0]) { bl_push_event_ext(69, 1.0); return; }
+            NSString *cacheDir = ym_cache_dir();
+            char url[512];
+            snprintf(url, sizeof(url), "https://api.music.yandex.net/albums/%s/with-tracks", albumId.UTF8String);
+            NSString *tmp = [cacheDir stringByAppendingPathComponent:[NSString stringWithFormat:@"ym_al_%@.json", albumId]];
+            if (!ym_curl_to_file(url, g_ym_token, NULL, tmp)) { bl_push_event_ext(69, 1.0); return; }
+            char *js = ym_read_file_all(tmp, NULL);
+            [[NSFileManager defaultManager] removeItemAtPath:tmp error:nil];
+            if (!js) { bl_push_event_ext(69, 1.0); return; }
+
+            char title[512], artist[256], year[32], cov[512], curl[600];
+            title[0] = artist[0] = year[0] = cov[0] = curl[0] = '\0';
+            const char *vol = strstr(js, "\"volumes\"");
+            const char *head_end = vol ? vol : (js + strlen(js));
+            const char *tp = strstr(js, "\"title\"");
+            if (tp && tp < head_end) json_str(tp, "title", title, sizeof(title));
+            const char *yp = strstr(js, "\"year\"");
+            if (yp && yp < head_end) json_num(yp, "year", year, sizeof(year));
+            const char *ar = strstr(js, "\"artists\"");
+            if (ar && ar < head_end) json_str(ar, "name", artist, sizeof(artist));
+            const char *cp = strstr(js, "\"coverUri\"");
+            if (cp && cp < head_end) json_str(cp, "coverUri", cov, sizeof(cov));
+            format_cover_url(cov, curl, sizeof(curl));
+
+            NSString *coverFileUri = @"";
+            if (curl[0]) {
+                NSString *cDst = [cacheDir stringByAppendingPathComponent:[NSString stringWithFormat:@"ym_al_%@.jpg", albumId]];
+                bool ok = ym_file_nonempty(cDst);
+                if (!ok) ok = ym_curl_to_file(curl, NULL, NULL, cDst);
+                if (ok) {
+                    coverFileUri = [NSString stringWithFormat:@"file:%@", cDst];
+                    NSString *msg = [NSString stringWithFormat:@"ym:album:%@\n%@", albumId, coverFileUri];
+                    const char *u = msg.UTF8String;
+                    if (u) bl_push_thumb_ext(u, strlen(u));
+                }
+            }
+
+            NSString *trTsv = [cacheDir stringByAppendingPathComponent:[NSString stringWithFormat:@"ym_al_%@_tracks.tsv", albumId]];
+            FILE *tf = fopen(trTsv.UTF8String, "wb");
+            if (tf) {
+                write_tracks_tsv(vol ? vol : js, tf);
+                fclose(tf);
+            }
+            free(js);
+
+            NSString *resStr = [NSString stringWithFormat:@"%@\n%s\n%s\n%s\n%@\n%@", albumId, title, artist, year, coverFileUri, trTsv];
+            const char *ru = resStr.UTF8String ?: "";
+            ym_set_buf(g_ym_album_res, &g_ym_album_len, sizeof(g_ym_album_res), ru, strlen(ru));
+            bl_push_event_ext(69, 0.0);
+            ym_spawn_covers(trTsv);
         }
     });
 }
