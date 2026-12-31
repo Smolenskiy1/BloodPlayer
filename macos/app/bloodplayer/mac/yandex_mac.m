@@ -2018,7 +2018,10 @@ void bl_ym_album(const uint8_t *album_id_raw, uint64_t n) {
             }
             free(js);
 
-            NSString *resStr = [NSString stringWithFormat:@"%@\n%s\n%s\n%s\n%@\n%@", albumId, title, artist, year, coverFileUri, trTsv];
+            NSString *titleStr = [NSString stringWithUTF8String:title] ?: @"";
+            NSString *artistStr = [NSString stringWithUTF8String:artist] ?: @"";
+            NSString *yearStr = [NSString stringWithUTF8String:year] ?: @"";
+            NSString *resStr = [NSString stringWithFormat:@"%@\n%@\n%@\n%@\n%@\n%@", albumId, titleStr, artistStr, yearStr, coverFileUri, trTsv];
             const char *ru = resStr.UTF8String ?: "";
             ym_push_album(ru, strlen(ru));
             bl_push_event_ext(69, 0.0);
