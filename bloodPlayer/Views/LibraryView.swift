@@ -663,14 +663,6 @@ struct LibraryView: View {
                         OfflineBadge()
                     }
                     Button {
-                        store.prefilledLinkURL = ""
-                        store.isLinkImportPresented = true
-                    } label: {
-                        Image(systemName: "link.circle.fill")
-                            .font(.system(size: 18, weight: .semibold))
-                            .foregroundStyle(Palette.waveLinkTop)
-                    }
-                    Button {
                         newPlaylistTitle = ""
                         showNewPlaylistAlert = true
                     } label: {
@@ -680,12 +672,53 @@ struct LibraryView: View {
                 }
             }
         }
-        .alert("Новый плейлист", isPresented: $showNewPlaylistAlert) {
-            TextField("Название", text: $newPlaylistTitle)
-            Button("Создать") {
-                _ = store.createLocalPlaylist(title: newPlaylistTitle)
+        .sheet(isPresented: $showNewPlaylistAlert) {
+            NavigationStack {
+                VStack(alignment: .leading, spacing: 16) {
+                    HStack(spacing: 10) {
+                        TextField("Название плейлиста", text: $newPlaylistTitle)
+                            .foregroundStyle(Palette.text)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 10)
+                            .background(Palette.surfaceElevated, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+                        Button {
+                            showNewPlaylistAlert = false
+                            store.prefilledLinkURL = ""
+                            store.isLinkImportPresented = true
+                        } label: {
+                            Image(systemName: "link.circle.fill")
+                                .font(.system(size: 30, weight: .semibold))
+                                .foregroundStyle(Palette.waveLinkTop)
+                        }
+                        .accessibilityLabel("Добавить по ссылке")
+                    }
+
+                    Button {
+                        _ = store.createLocalPlaylist(title: newPlaylistTitle)
+                        showNewPlaylistAlert = false
+                    } label: {
+                        Text("Создать")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 12)
+                            .background(Palette.blood, in: Capsule())
+                    }
+                }
+                .padding(20)
+                .background(Palette.background.ignoresSafeArea())
+                .navigationTitle("Новый плейлист")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Отмена") { showNewPlaylistAlert = false }
+                            .foregroundStyle(Palette.dim)
+                    }
+                }
             }
-            Button("Отмена", role: .cancel) {}
+            .presentationDetents([.height(220)])
+            .presentationCornerRadius(24)
         }
         .alert("Переименовать", isPresented: Binding(
             get: { renameTarget != nil },

@@ -14,6 +14,23 @@ struct SettingsView: View {
         @Bindable var bindableStore = store
 
         Form {
+            // Theme Selection
+            Section {
+                Picker("Тема", selection: Binding(
+                    get: { store.appTheme },
+                    set: { store.setAppTheme($0) }
+                )) {
+                    ForEach(AppTheme.allCases) { theme in
+                        Text(theme.title).tag(theme)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .tint(Palette.blood)
+            } header: {
+                Text("Оформление")
+            }
+            .listRowBackground(Palette.surface)
+
             // Yandex Music Module
             Section {
                 Toggle("Включить модуль Яндекс Музыки", isOn: Binding(
@@ -139,6 +156,18 @@ struct SettingsView: View {
                             .foregroundStyle(Palette.dim)
                     }
                 }
+
+                Toggle("Экономия энергии", isOn: Binding(
+                    get: { store.batterySaver },
+                    set: { store.setBatterySaver($0) }
+                ))
+                .tint(Palette.blood)
+
+                Toggle("Экономия трафика (MP3 вместо FLAC)", isOn: Binding(
+                    get: { store.dataSaver },
+                    set: { store.setDataSaver($0) }
+                ))
+                .tint(Palette.blood)
 
                 Toggle("Metal-шейдеры (визуализатор)", isOn: Binding(
                     get: { store.shadersEnabled },

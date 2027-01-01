@@ -4,7 +4,7 @@ namespace bloodplayer
 pub fn draw(mut v: ui.View<Msg>, look: Look, s: State) {
     // Asked for so that the toolkit draws anew for every size, instead of laying out the old parts again.
     let _ = v.width()
-    v.stack("window", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(ink(BACK)) }) }) { v =>
+    v.stack("window", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(t_back(s.is_light())) }) }) { v =>
         if s.stage {
             draw_stage(mut v, look, s)
         } else {

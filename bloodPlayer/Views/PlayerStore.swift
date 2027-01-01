@@ -172,6 +172,14 @@ final class PlayerStore {
     var selectedVisualizer: VisualizerPreset = .circularHalo
     var shadersEnabled: Bool = true
     var ymAntiCensor: Bool = false
+    var batterySaver: Bool = false
+    var dataSaver: Bool = false
+    var appTheme: AppTheme = .system
+    var isAppActive: Bool = true
+    private var lastChartRefresh: Date?
+    var effectiveBatterySaver: Bool {
+        batterySaver || ProcessInfo.processInfo.isLowPowerModeEnabled
+    }
     /// In-memory set of track IDs currently resolved to an explicit alternative via Anti-Censorship.
     var antiCensoredSongIDs: Set<String> = []
 
@@ -349,6 +357,9 @@ final class PlayerStore {
         self.selectedVisualizer = saved.selectedVisualizer
         self.shadersEnabled = saved.shadersEnabled ?? true
         self.ymAntiCensor = saved.ymAntiCensor ?? false
+        self.batterySaver = saved.batterySaver ?? false
+        self.dataSaver = saved.dataSaver ?? false
+        self.appTheme = saved.appTheme ?? .system
         self.visualizerSpeed = saved.visualizerSpeed ?? 1.0
         self.visualizerIntensity = saved.visualizerIntensity ?? 1.0
         self.visualizerShowLyrics = saved.visualizerShowLyrics ?? false
@@ -409,7 +420,8 @@ final class PlayerStore {
 
         audioEngine.applyEQ(enabled: eqEnabled, bands: eqBands)
         audioEngine.setGaplessEnabled(gaplessEnabled)
-        audioEngine.setSpectrumEnabled(shadersEnabled)
+        Task { await YandexMusicClient.shared.setDataSaver(self.dataSaver) }
+        updateSpectrumState()
 
         // Keep security-scoped folder access open for playback of local files
         refreshActiveScopedFolders()
@@ -448,6 +460,9 @@ final class PlayerStore {
             selectedVisualizer: selectedVisualizer,
             shadersEnabled: shadersEnabled,
             ymAntiCensor: ymAntiCensor,
+            batterySaver: batterySaver,
+            dataSaver: dataSaver,
+            appTheme: appTheme,
             visualizerSpeed: visualizerSpeed,
             visualizerIntensity: visualizerIntensity,
             visualizerShowLyrics: visualizerShowLyrics,
@@ -1560,7 +1575,9 @@ final class PlayerStore {
     }
 
     private func prefetchNextYandexTrackIfNeeded() {
-        guard let nextID = queue.peekNext(),
+        guard !dataSaver,
+              !isOffline,
+              let nextID = queue.peekNext(),
               let nextSong = songStore[nextID],
               nextSong.isYandexMusic,
               offlineFileURL(for: nextSong) == nil,
@@ -1766,13 +1783,53 @@ final class PlayerStore {
         schedulePersist()
     }
 
+    func updateSpectrumState() {
+        let active = shadersEnabled && isFullscreenPlayerPresented && !effectiveBatterySaver && isAppActive
+        audioEngine.setSpectrumEnabled(active)
+    }
+
+    func setAppActive(_ active: Bool) {
+        isAppActive = active
+        updateSpectrumState()
+    }
+
     func setShadersEnabled(_ enabled: Bool) {
         shadersEnabled = enabled
-        audioEngine.setSpectrumEnabled(enabled)
+        updateSpectrumState()
         if !enabled && fullscreenMode == .visualizer {
             fullscreenMode = .artwork
         }
         schedulePersist()
+    }
+
+    func setBatterySaver(_ enabled: Bool) {
+        batterySaver = enabled
+        updateSpectrumState()
+        schedulePersist()
+    }
+
+    func setDataSaver(_ enabled: Bool) {
+        dataSaver = enabled
+        Task { await YandexMusicClient.shared.setDataSaver(enabled) }
+        schedulePersist()
+    }
+
+    func setAppTheme(_ theme: AppTheme) {
+        appTheme = theme
+        schedulePersist()
+    }
+
+    func refreshChartIfStale(force: Bool = false) async {
+        guard isYMActive, !isOffline else { return }
+        if !force, let last = lastChartRefresh, Date().timeIntervalSince(last) < 15 * 60 {
+            return
+        }
+        if let chartSongs = try? await YandexMusicClient.shared.fetchChartTracks(), !chartSongs.isEmpty {
+            songStore.upsertAll(chartSongs)
+            self.ymChartIDs = chartSongs.map(\.id)
+            self.lastChartRefresh = Date()
+            schedulePersist()
+        }
     }
 
     func setYMAntiCensor(_ enabled: Bool) {
@@ -2018,6 +2075,7 @@ final class PlayerStore {
             guard syncGeneration == gen else { return }
             songStore.upsertAll(chartSongs)
             self.ymChartIDs = chartSongs.map(\.id)
+            self.lastChartRefresh = Date()
         } catch {
             errors.append("чарт: \(error.localizedDescription)")
         }

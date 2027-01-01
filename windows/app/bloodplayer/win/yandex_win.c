@@ -69,6 +69,7 @@ static char g_ym_uid[64];
 static char g_ym_user[256];
 static char g_ym_token[512];
 static volatile LONG g_ym_anti_censor = 0;
+static volatile LONG g_ym_data_saver = 0;
 static bool g_ym_loaded = false;
 
 static void ym_set_buf(char *dst, size_t *dst_len, size_t cap, const char *s, size_t n) {
@@ -666,7 +667,7 @@ static void format_cover_url_size(const char *cover_uri, const char *size_str, c
 }
 
 static void format_cover_url(const char *cover_uri, char *out, size_t cap) {
-    format_cover_url_size(cover_uri, "400x400", out, cap);
+    format_cover_url_size(cover_uri, g_ym_data_saver ? "200x200" : "400x400", out, cap);
 }
 
 static const char *find_obj_end(const char *open_brace, const char *limit) {
@@ -1082,7 +1083,8 @@ static bool ym_download_track_to(const char *tid, const wchar_t *dest_dir, const
     wchar_t *wid = ym_utf8_to_wide(tid, strlen(tid));
     if (!wid) return false;
 
-    // 1. Try lossless FLAC via /get-file-info (HMAC-SHA256)
+    // 1. Try lossless FLAC via /get-file-info (HMAC-SHA256) — skipped in Data Saver mode
+    if (!g_ym_data_saver) {
     long long ts = (long long)time(NULL);
     char sign_raw[256], sign_b64[128], sign_enc[256], fi_url[1024];
     snprintf(sign_raw, sizeof(sign_raw), "%lld%slosslessflacaacmp3raw", ts, fetch_id);
@@ -1121,6 +1123,7 @@ static bool ym_download_track_to(const char *tid, const wchar_t *dest_dir, const
             }
             free(fi);
         }
+    }
     }
 
     // 2. Fallback: legacy MD5 MP3 320 kbps
@@ -1307,11 +1310,13 @@ static DWORD WINAPI ym_sync_thread(LPVOID param) {
         }
     }
 
-    // 3. Chart / new releases
+    // 3. Chart / new releases (cache-busted so it always refreshes)
     wchar_t new_tsv[MAX_PATH];
     _snwprintf_s(new_tsv, MAX_PATH, _TRUNCATE, L"%s\\ym_new.tsv", offline_dir);
     _snwprintf_s(tmp, MAX_PATH, _TRUNCATE, L"%s\\ym_chart.json", cache_dir);
-    if (ym_curl_to_file("https://api.music.yandex.net/landing3/chart", g_ym_token, NULL, tmp)) {
+    char chart_url[160];
+    snprintf(chart_url, sizeof(chart_url), "https://api.music.yandex.net/landing3/chart?ts=%lld", (long long)time(NULL));
+    if (ym_curl_to_file(chart_url, g_ym_token, NULL, tmp)) {
         char *js = ym_read_file_all(tmp, NULL);
         DeleteFileW(tmp);
         if (js) {
@@ -1498,6 +1503,22 @@ int32_t bl_ym_has_token(void) {
 
 void bl_ym_set_anticensor(int32_t on) {
     InterlockedExchange(&g_ym_anti_censor, on ? 1 : 0);
+}
+
+void bl_ym_set_datasaver(int32_t on) {
+    InterlockedExchange(&g_ym_data_saver, on ? 1 : 0);
+}
+
+int32_t bl_is_dark(void) {
+    DWORD val = 0;
+    DWORD sz = sizeof(val);
+    LONG r = RegGetValueW(
+        HKEY_CURRENT_USER,
+        L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+        L"AppsUseLightTheme",
+        RRF_RT_REG_DWORD, NULL, &val, &sz);
+    if (r != ERROR_SUCCESS) return 1;
+    return val == 0 ? 1 : 0;
 }
 
 int32_t bl_ym_set_token(const uint8_t *raw, uint64_t n) {

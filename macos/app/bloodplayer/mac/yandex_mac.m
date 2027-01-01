@@ -3,6 +3,7 @@
 // Uses native /usr/bin/curl, CommonCrypto (MD5 + HMAC-SHA256), Foundation, and GCD — zero third-party deps.
 // OAuth token is stored only in ~/Library/Application Support/bloodPlayer/ym_token.dat (never in state.json or logs).
 #import <Foundation/Foundation.h>
+#import <AppKit/AppKit.h>
 #import <CommonCrypto/CommonDigest.h>
 #import <CommonCrypto/CommonHMAC.h>
 #include <stdbool.h>
@@ -59,6 +60,7 @@ static char g_ym_token[512];
 static char g_ym_wave_last[64];
 static volatile int32_t g_ym_wave_gen = 0;
 static volatile int32_t g_ym_anti_censor = 0;
+static volatile int32_t g_ym_data_saver = 0;
 static bool g_ym_loaded = false;
 
 static NSLock *ym_lock(void) {
@@ -488,7 +490,7 @@ static void format_cover_url_size(const char *cover_uri, const char *size_str, c
 }
 
 static void format_cover_url(const char *cover_uri, char *out, size_t cap) {
-    format_cover_url_size(cover_uri, "400x400", out, cap);
+    format_cover_url_size(cover_uri, g_ym_data_saver ? "200x200" : "400x400", out, cap);
 }
 
 static const char *find_obj_end(const char *open_brace, const char *limit) {
@@ -829,7 +831,8 @@ static NSString *ym_download_track_to(NSString *tid, NSString *destDir, NSString
         return existing;
     }
 
-    // 1. Try lossless FLAC via /get-file-info (HMAC-SHA256)
+    // 1. Try lossless FLAC via /get-file-info (HMAC-SHA256) — skipped in Data Saver mode
+    if (!g_ym_data_saver) {
     long long ts = (long long)time(NULL);
     char sign_raw[256], sign_b64[128], sign_enc[256], fi_url[1024];
     snprintf(sign_raw, sizeof(sign_raw), "%lld%slosslessflacaacmp3raw", ts, fetchId.UTF8String);
@@ -868,6 +871,7 @@ static NSString *ym_download_track_to(NSString *tid, NSString *destDir, NSString
             }
             free(fi);
         }
+    }
     }
 
     // 2. Fallback: legacy MD5 MP3 320 kbps via /tracks/<id>/download-info
@@ -1048,10 +1052,12 @@ static void ym_do_sync(void) {
                 }
             }
 
-            // 3. Chart / new releases for Home shelves
+            // 3. Chart / new releases for Home shelves (cache-busted so it always refreshes)
             NSString *newTsv = [offlineDir stringByAppendingPathComponent:@"ym_new.tsv"];
             NSString *chartTmp = [cacheDir stringByAppendingPathComponent:@"ym_chart.json"];
-            if (ym_curl_to_file("https://api.music.yandex.net/landing3/chart", g_ym_token, NULL, chartTmp)) {
+            char chart_url[160];
+            snprintf(chart_url, sizeof(chart_url), "https://api.music.yandex.net/landing3/chart?ts=%lld", (long long)time(NULL));
+            if (ym_curl_to_file(chart_url, g_ym_token, NULL, chartTmp)) {
                 char *js = ym_read_file_all(chartTmp, NULL);
                 [fm removeItemAtPath:chartTmp error:nil];
                 if (js) {
@@ -1079,6 +1085,19 @@ int32_t bl_ym_has_token(void) {
 
 void bl_ym_set_anticensor(int32_t on) {
     g_ym_anti_censor = on ? 1 : 0;
+}
+
+void bl_ym_set_datasaver(int32_t on) {
+    g_ym_data_saver = on ? 1 : 0;
+}
+
+int32_t bl_is_dark(void) {
+    @autoreleasepool {
+        NSAppearance *app = [NSApp effectiveAppearance];
+        NSAppearanceName match = [app bestMatchFromAppearancesWithNames:@[NSAppearanceNameDarkAqua, NSAppearanceNameAqua]];
+        if (!match) return 1;
+        return [match isEqualToString:NSAppearanceNameDarkAqua] ? 1 : 0;
+    }
 }
 
 int32_t bl_ym_set_token(const uint8_t *raw, uint64_t n) {

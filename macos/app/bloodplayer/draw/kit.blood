@@ -50,6 +50,16 @@ const R_SM: f32 = 6.0
 const R_MD: f32 = 8.0
 const R_LG: f32 = 12.0
 
+/// Theme-aware semantic color helpers (`light` = true -> Warm Porcelain, false -> Blood Obsidian).
+fn t_back(light: bool) -> ui.Color { ink(if light { 0xf7f4f5 } else { BACK }) }
+fn t_side(light: bool) -> ui.Color { ink(if light { 0xefeaec } else { SIDE_BG }) }
+fn t_bar(light: bool) -> ui.Color { ink(if light { 0xfbf9fa } else { BAR_BG }) }
+fn t_raised(light: bool) -> ui.Color { ink(if light { 0xffffff } else { RAISED }, if light { 0.96 } else { 0.94 }) }
+fn t_text(light: bool) -> u32 { if light { 0x181214 } else { TEXT } }
+fn t_dim(light: bool) -> u32 { if light { 0x5e5356 } else { DIM } }
+fn t_faint(light: bool) -> u32 { if light { 0x8c8083 } else { FAINT } }
+fn t_line(light: bool, a: f32) -> ui.Color { if light { ink(0x000000, a * 1.4) } else { white(a) } }
+
 /// What `draw` reads besides the state: pictures that have been loaded. Where the song is stands in the state alone: a click
 /// changes it and is drawn in the same breath.
 pub linear struct Look {

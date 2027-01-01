@@ -41,6 +41,8 @@ actor YandexMusicClient {
     private let session: URLSession
     /// In-memory session copy so unsigned Simulator builds (where Keychain may return errSecMissingEntitlement) still work.
     private var sessionToken: String?
+    private var dataSaverEnabled: Bool = false
+    nonisolated(unsafe) private static var coverSizeToken: String = "400x400"
     /// Cache mapping original ymId -> best explicit alternative ymId (or self if none found).
     private var explicitAlternativeCache: [String: String] = [:]
     /// Cache of resolved stream URLs (10-minute TTL) for fast playback & prefetching.
@@ -58,6 +60,11 @@ actor YandexMusicClient {
 
     func setSessionToken(_ value: String?) {
         sessionToken = value?.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    func setDataSaver(_ enabled: Bool) {
+        dataSaverEnabled = enabled
+        Self.coverSizeToken = enabled ? "200x200" : "400x400"
     }
 
     func hasSavedToken() -> Bool {
@@ -386,20 +393,46 @@ actor YandexMusicClient {
     }
 
     func fetchChartTracks() async throws -> [Song] {
-        let req = try makeRequest(path: "/landing3/chart")
+        var combined: [Song] = []
+        var seen = Set<String>()
+
+        // 1. Fresh chart (bypass local HTTP cache so it always reflects the latest updates)
+        var req = try makeRequest(path: "/landing3/chart")
+        req.cachePolicy = .reloadIgnoringLocalCacheData
+        req.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
         let json = try await fetchJSON(request: req)
-        guard let result = json["result"] as? [String: Any],
-              let chart = result["chart"] as? [String: Any],
-              let tracks = chart["tracks"] as? [[String: Any]] else {
-            return []
+        if let result = json["result"] as? [String: Any],
+           let chart = result["chart"] as? [String: Any],
+           let tracks = chart["tracks"] as? [[String: Any]] {
+            for item in tracks {
+                let song = (item["track"] as? [String: Any]).flatMap { Self.parseTrack($0) } ?? Self.parseTrack(item)
+                if let song, seen.insert(song.id).inserted {
+                    combined.append(song)
+                }
+            }
         }
 
-        return tracks.compactMap { item in
-            if let trackObj = item["track"] as? [String: Any] {
-                return Self.parseTrack(trackObj)
+        // 2. Also fetch fresh new-releases landing block when available
+        if var nrReq = try? makeRequest(path: "/landing3", queryItems: [URLQueryItem(name: "blocks", value: "new-releases")]) {
+            nrReq.cachePolicy = .reloadIgnoringLocalCacheData
+            nrReq.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
+            if let nrJSON = try? await fetchJSON(request: nrReq, retries: 1),
+               let result = nrJSON["result"] as? [String: Any],
+               let blocks = result["blocks"] as? [[String: Any]] {
+                for block in blocks {
+                    guard let entities = block["entities"] as? [[String: Any]] else { continue }
+                    for ent in entities {
+                        if let data = ent["data"] as? [String: Any],
+                           let trackObj = data["track"] as? [String: Any],
+                           let song = Self.parseTrack(trackObj),
+                           seen.insert(song.id).inserted {
+                            combined.insert(song, at: min(combined.count, 10))
+                        }
+                    }
+                }
             }
-            return Self.parseTrack(item)
         }
+        return Array(combined.prefix(50))
     }
 
     // MARK: - Search & Artist Brief-Info & Album Tracks
@@ -630,8 +663,8 @@ actor YandexMusicClient {
             return cached.info
         }
 
-        // 1. Prefer Lossless FLAC / AAC via HMAC-signed `/get-file-info`
-        if let hiRes = try? await resolveFileInfoStream(ymId: ymId) {
+        // 1. Prefer Lossless FLAC / AAC via HMAC-signed `/get-file-info` (skip in Data Saver mode to cut bandwidth 5-10x)
+        if !dataSaverEnabled, let hiRes = try? await resolveFileInfoStream(ymId: ymId) {
             streamInfoCache[ymId] = (info: hiRes, cachedAt: Date())
             return hiRes
         }
@@ -969,9 +1002,9 @@ actor YandexMusicClient {
 
         var coverURL: String?
         if let coverUri = dict["coverUri"] as? String, !coverUri.isEmpty {
-            coverURL = "https://" + coverUri.replacingOccurrences(of: "%%", with: "400x400")
+            coverURL = "https://" + coverUri.replacingOccurrences(of: "%%", with: Self.coverSizeToken)
         } else if let albumCover = albums.first?["coverUri"] as? String, !albumCover.isEmpty {
-            coverURL = "https://" + albumCover.replacingOccurrences(of: "%%", with: "400x400")
+            coverURL = "https://" + albumCover.replacingOccurrences(of: "%%", with: Self.coverSizeToken)
         }
 
         let uri = "ym:\(ymId)"

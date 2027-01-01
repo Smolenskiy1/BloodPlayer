@@ -156,6 +156,9 @@ pub enum Msg {
     YmLogin
     YmLogout
     YmSync
+    BatterySaverToggle
+    DataSaverToggle
+    Theme(u64)
     OfflineToggle
     DownloadOffline(u32)
     RemoveOffline(u32)
@@ -466,6 +469,11 @@ pub struct State {
     /// Yandex Music track IDs downloaded into `offline/`, and those currently downloading.
     pub offline_ids: Set<str> = Set.new()
     pub downloading_ids: Set<str> = Set.new()
+    /// Battery / Data saver & Theme (0 = adaptive, 1 = dark, 2 = light).
+    pub battery_saver: bool = false
+    pub data_saver: bool = false
+    pub theme: u64 = 0
+    pub system_dark: bool = true
     /// GitHub Releases auto-updater state.
     pub update_ver: str = ""
     pub update_url: str = ""
@@ -611,4 +619,4 @@ pub enum Order {
 
 /// For the Windows window shell.
 @derive(Eq)
-pub enum Wish { Fullscreen, Minimize, Maximize, Copy(str), PasteDialog, Folder, DragWindow, ZoomWindow, Reveal(str), Say(str), Browse(str), Details, YouTube { url: str, dir: str, save: bool }, YtDlpInstall, YmSetToken(str), YmAntiCensor(bool), YmLogout, YmSync, YmPlaylist(str), YmArtist(str), YmAlbum(str), YmFetch(str), YmDownloadOffline(str), YmRemoveOffline(str), YmSearch(str), YmWave, YmLike { id: str, add: bool }, YmLikePlaylist { owner: str, kind: str, add: bool }, ClearCache, RefreshCacheSize, UpdateCheck(bool), UpdateInstall(str) }
+pub enum Wish { Fullscreen, Minimize, Maximize, Copy(str), PasteDialog, Folder, DragWindow, ZoomWindow, Reveal(str), Say(str), Browse(str), Details, YouTube { url: str, dir: str, save: bool }, YtDlpInstall, YmSetToken(str), YmAntiCensor(bool), YmDataSaver(bool), YmLogout, YmSync, YmPlaylist(str), YmArtist(str), YmAlbum(str), YmFetch(str), YmDownloadOffline(str), YmRemoveOffline(str), YmSearch(str), YmWave, YmLike { id: str, add: bool }, YmLikePlaylist { owner: str, kind: str, add: bool }, ClearCache, RefreshCacheSize, UpdateCheck(bool), UpdateInstall(str) }

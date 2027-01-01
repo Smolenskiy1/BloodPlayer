@@ -92,12 +92,9 @@ fn draw_home_head(mut v: ui.View<Msg>, look: Look, s: State) {
 fn draw_library(mut v: ui.View<Msg>, look: Look, s: State) {
     v.col("h", ui.Box { h: .Fill, gap: 16.0, pad: ui.Insets { left: 32.0, top: PAGE_TOP, right: 32.0, bottom: 0.0 } }) { v =>
         v.row("head_row", ui.Box { h: px(56.0), gap: 10.0, align: .Center }) { v =>
-            v.text_box("title", "Медиатека", .Fill, px(56.0), v.style(type_of(44.0 * look.title, TITLES, 0xffffff)))
+            v.text_box("title", "Медиатека", .Fill, px(56.0), v.style(type_of(44.0 * look.title, TITLES, t_text(s.is_light()))))
             v.describe_heading()
             v.space()
-            v.stack("yt_bg", ui.Box { w: px(36.0), h: px(36.0), style: v.style(ui.Style { corners: .Circle, bg: .Some(ink(0x2a6bff, 0.22)) }) }) { v =>
-                icon(mut v, s.way(), "yt", "link", "Добавить по ссылке", 36.0, 15.0, 0x2a6bff, .YouTubeOpen)
-            }
             pill(mut v, "new", "Новый плейлист", "plus", false, .NewList)
         }
         v.row("lib_find", ui.Box { w: .Fill, h: px(40.0), gap: 8.0, align: .Center, pad: ui.Insets { left: 14.0, top: 0.0, right: 8.0, bottom: 0.0 }, style: v.style(ui.Style { corners: .Capsule, bg: .Some(ink(0x000000, 0.42)), border_w: 1.0, border: .Some(white(0.08)) }) }) { v =>
@@ -226,8 +223,15 @@ fn setting(mut v: ui.View<Msg>, key: str, title: str, about: str) {
 
 fn draw_settings(mut v: ui.View<Msg>, look: Look, s: State) {
     v.col("h", ui.Box { h: .Fill, max_w: 760.0, gap: 0.0, pad: ui.Insets { left: 32.0, top: PAGE_TOP, right: 32.0, bottom: 0.0 } }) { v =>
-        v.text_box("t", "Настройки", .Fill, px(64.0), v.style(type_of(46.0 * look.title, TITLES, 0xffffff)))
+        v.text_box("t", "Настройки", .Fill, px(64.0), v.style(type_of(46.0 * look.title, TITLES, t_text(s.is_light()))))
         gap(mut v, "g0", 24.0)
+        v.row("theme", ui.Box { h: px(68.0), gap: 10.0, align: .Center }) { v =>
+            setting(mut v, "s", "Тема оформления", if s.theme == 0 { "Адаптивная (как в системе)" } else if s.theme == 1 { "Тёмная (Blood Obsidian)" } else { "Светлая (Warm Porcelain)" })
+            pill(mut v, "th_sys", "Адаптивная", "", s.theme == 0, .Theme(0))
+            pill(mut v, "th_dark", "Тёмная", "", s.theme == 1, .Theme(1))
+            pill(mut v, "th_light", "Светлая", "", s.theme == 2, .Theme(2))
+        }
+        v.rect("l_th", ui.Box { h: px(1.0), style: v.style(ui.Style { bg: .Some(t_line(s.is_light(), 0.07)) }) })
         v.row("who", ui.Box { h: px(68.0), align: .Center }) { v =>
             setting(mut v, "s", "bloodPlayer", "Windows 11 · Direct3D 11 визуализатор · WASAPI аудио")
             pill(mut v, "b", "Добавить папку", "", true, .AddFolder)
@@ -282,6 +286,22 @@ fn draw_settings(mut v: ui.View<Msg>, look: Look, s: State) {
             }
         }
         v.rect("l_cache", ui.Box { h: px(1.0), style: v.style(ui.Style { bg: .Some(white(0.07)) }) })
+        v.row("bat", ui.Box { h: px(68.0), gap: 12.0, align: .Center }) { v =>
+            setting(mut v, "s", "Экономия энергии", if s.battery_saver { "Отключает анимации волны и снижает частоту обновлений UI" } else { "Стандартная частота анимаций и обновлений" })
+            v.row("bat_sw", ui.Box { w: px(44.0), h: px(24.0), pad: ui.Insets.all(2.0), align: .Center, justify: if s.battery_saver { .End } else { .Start }, style: v.style(ui.Style { corners: .Capsule, bg: .Some(if s.battery_saver { ink(BLOOD) } else { white(0.18) }) }) }) { v =>
+                v.on_click(.BatterySaverToggle)
+                v.rect("k", ui.Box { w: px(20.0), h: px(20.0), style: v.style(ui.Style { corners: .Circle, bg: .Some(ink(0xffffff)) }) })
+            }
+        }
+        v.rect("l_data", ui.Box { h: px(1.0), style: v.style(ui.Style { bg: .Some(white(0.07)) }) })
+        v.row("data", ui.Box { h: px(68.0), gap: 12.0, align: .Center }) { v =>
+            setting(mut v, "s", "Экономия трафика", if s.data_saver { "MP3 вместо FLAC, компактные обложки, без предзагрузки" } else { "Максимальное качество (FLAC при наличии)" })
+            v.row("data_sw", ui.Box { w: px(44.0), h: px(24.0), pad: ui.Insets.all(2.0), align: .Center, justify: if s.data_saver { .End } else { .Start }, style: v.style(ui.Style { corners: .Capsule, bg: .Some(if s.data_saver { ink(BLOOD) } else { white(0.18) }) }) }) { v =>
+                v.on_click(.DataSaverToggle)
+                v.rect("k", ui.Box { w: px(20.0), h: px(20.0), style: v.style(ui.Style { corners: .Circle, bg: .Some(ink(0xffffff)) }) })
+            }
+        }
+        v.rect("l_off", ui.Box { h: px(1.0), style: v.style(ui.Style { bg: .Some(white(0.07)) }) })
         v.row("offline", ui.Box { h: px(68.0), gap: 12.0, align: .Center }) { v =>
             setting(mut v, "s", "Офлайн-режим", if s.offline { "Включён — играют только локальные и скачанные треки" } else { "Выключен — доступны потоковые и локальные треки" })
             v.row("off_sw", ui.Box { w: px(44.0), h: px(24.0), pad: ui.Insets.all(2.0), align: .Center, justify: if s.offline { .End } else { .Start }, style: v.style(ui.Style { corners: .Capsule, bg: .Some(if s.offline { ink(BLOOD) } else { white(0.18) }) }) }) { v =>

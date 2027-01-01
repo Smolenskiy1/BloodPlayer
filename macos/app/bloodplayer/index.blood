@@ -225,6 +225,7 @@ pub fn State.index_local(mut s: State) {
     for c in pl_cards { if recent.len() < 4 { recent.push(c.clone()) } }
     for c in album_cards { if recent.len() < 8 { recent.push(c.clone()) } }
     let home: Vec<Shelf> = []
+    if !recent.is_empty() { home.push(Shelf { name: "Недавние", cards: recent.clone() }) }
     if !album_cards.is_empty() { home.push(Shelf { name: "Альбомы", cards: album_cards }) }
     if !artist_cards.is_empty() { home.push(Shelf { name: "Авторы", cards: artist_cards }) }
     if !pl_cards.is_empty() { home.push(Shelf { name: "Плейлисты", cards: pl_cards }) }

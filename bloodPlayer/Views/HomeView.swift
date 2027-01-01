@@ -2,6 +2,7 @@ import SwiftUI
 
 struct HomeView: View {
     @Environment(PlayerStore.self) private var store
+    @Environment(\.scenePhase) private var scenePhase
     @State private var pulseWave = false
 
     private var greeting: String {
@@ -63,8 +64,8 @@ struct HomeView: View {
                 // Greeting header + Offline badge
                 HStack(alignment: .center) {
                     Text(greeting)
-                        .font(.system(size: 36, weight: .bold, design: .rounded))
-                        .foregroundStyle(.white)
+                        .font(Palette.Typography.heroTitle(36))
+                        .foregroundStyle(Palette.text)
                     Spacer()
                     if store.isOffline {
                         OfflineBadge()
@@ -78,26 +79,7 @@ struct HomeView: View {
                 waveHeroCard
                     .padding(.horizontal, 16)
 
-                // Albums shelf (local + downloaded offline albums)
-                if !store.displayAlbums.isEmpty {
-                    shelfSection(title: "Альбомы") {
-                        ForEach(store.displayAlbums) { album in
-                            NavigationLink {
-                                PlaylistDetailView(playlistURI: album.id)
-                            } label: {
-                                homeCardContent(
-                                    title: album.title,
-                                    subtitle: "\(Formatters.tracksCount(album.songIDs.count)), \(album.artist)",
-                                    coverRef: album.coverRef,
-                                    placeholder: .track
-                                )
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                }
-
-                // Recent Tracks shelf
+                // Recent Tracks shelf (above Albums)
                 if !store.recentSongs.isEmpty {
                     shelfSection(title: "Недавние") {
                         ForEach(store.recentSongs.prefix(12)) { song in
@@ -115,6 +97,25 @@ struct HomeView: View {
                                     startAt: store.recentSongIDs.firstIndex(of: song.id) ?? 0
                                 )
                             }
+                        }
+                    }
+                }
+
+                // Albums shelf (below Recent)
+                if !store.displayAlbums.isEmpty {
+                    shelfSection(title: "Альбомы") {
+                        ForEach(store.displayAlbums) { album in
+                            NavigationLink {
+                                PlaylistDetailView(playlistURI: album.id)
+                            } label: {
+                                homeCardContent(
+                                    title: album.title,
+                                    subtitle: "\(Formatters.tracksCount(album.songIDs.count)), \(album.artist)",
+                                    coverRef: album.coverRef,
+                                    placeholder: .track
+                                )
+                            }
+                            .buttonStyle(.plain)
                         }
                     }
                 }
@@ -199,15 +200,19 @@ struct HomeView: View {
             .ignoresSafeArea()
         )
         .navigationBarHidden(true)
+        .refreshable {
+            await store.refreshChartIfStale(force: true)
+        }
         .onAppear {
-            if store.shadersEnabled {
+            Task { await store.refreshChartIfStale() }
+            if store.shadersEnabled && !store.effectiveBatterySaver && scenePhase == .active {
                 withAnimation(.easeInOut(duration: 3.4).repeatForever(autoreverses: true)) {
                     pulseWave = true
                 }
             }
         }
-        .onChange(of: store.shadersEnabled) { _, enabled in
-            if enabled {
+        .onChange(of: store.shadersEnabled && !store.effectiveBatterySaver && scenePhase == .active) { _, active in
+            if active {
                 withAnimation(.easeInOut(duration: 3.4).repeatForever(autoreverses: true)) {
                     pulseWave = true
                 }
@@ -220,7 +225,7 @@ struct HomeView: View {
     // MARK: - Full-Page Borderless Wave Aurora Background
 
     private var waveAuroraBackground: some View {
-        let animate = store.shadersEnabled && pulseWave
+        let animate = store.shadersEnabled && !store.effectiveBatterySaver && scenePhase == .active && pulseWave
         let orb1Color = useYandexWave ? Color(hex: 0xE11D74) : Color(hex: 0x7C3AED)
         let orb2Color = useYandexWave ? Color(hex: 0xFFD426) : Color(hex: 0x2563EB)
         let orb3Color = useYandexWave ? Color(hex: 0xFF5A1F) : Color(hex: 0x38BDF8)

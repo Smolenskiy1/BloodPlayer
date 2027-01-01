@@ -77,8 +77,8 @@ fn draw_bar(mut v: ui.View<Msg>, look: Look, s: State) {
     let goal = if s.drag is .Some(d) && d.live { s.target(d) is .LineEnd && d.y >= s.h - BAR_H } else { false }
     v.stack("bar", ui.Box { h: px(BAR_H + 6.0), style: v.style(ui.Style { bg: .None }) }) { v =>
         v.col("back", ui.Box { h: .Fill, pad: ui.Insets { left: 0.0, top: 8.0, right: 0.0, bottom: 0.0 } }) { v =>
-            v.rect("edge", ui.Box { h: px(1.0), style: v.style(ui.Style { bg: .Some(white(0.08)) }) })
-            v.rect("b", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(if goal { ink(0x2a0b11) } else { ink(BAR_BG) }) }) })
+            v.rect("edge", ui.Box { h: px(1.0), style: v.style(ui.Style { bg: .Some(t_line(s.is_light(), 0.08)) }) })
+            v.rect("b", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(if goal { ink(0x2a0b11) } else { t_bar(s.is_light()) }) }) })
         }
         // Beside the line only the time moves, once a second.
         let at = if s.play.held is .Some(x) { bits(x) } else { s.play.at_ms / 1000 + 1 }

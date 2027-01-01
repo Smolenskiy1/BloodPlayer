@@ -17,14 +17,16 @@
 
 ## 2. Цветовые токены
 
-### Базовые поверхности
-| Токен | Hex | iOS (`Palette`) | Desktop (`kit.blood`) | Назначение |
-|---|---|---|---|---|
-| Background | `#0A0708` | `Palette.background` | `BACK` | Основной холст страниц |
-| Sidebar | `#070505` | `Palette.sidebarBackground` | `SIDE_BG` | Боковая панель (desktop) / глубинный слой |
-| Player Bar | `#0E0A0B` | `Palette.barBackground` | `BAR_BG` | Нижний плеер (desktop) / подложка бара |
-| Raised / Glass | `#171213` | `Palette.raisedSurface` | `RAISED` | Плавающие меню, диалоги, модальные окна |
-| Cover Placeholder | `#1D1617` | `Palette.coverPlaceholder` | `0x1d1617` | Заглушка обложки до загрузки |
+### Базовые поверхности (Тёмная — Blood Obsidian / Светлая — Warm Porcelain)
+| Токен | Dark Hex | Light Hex | iOS (`Palette`) | Desktop (`kit.blood`) | Назначение |
+|---|---|---|---|---|---|
+| Background | `#0A0708` | `#F7F4F5` | `Palette.background` | `BACK` / `t_back` | Основной холст страниц |
+| Sidebar | `#070505` | `#EFEAEC` | `Palette.sidebarBackground` | `SIDE_BG` / `t_side` | Боковая панель (desktop) / глубинный слой |
+| Player Bar | `#0E0A0B` | `#FBF9FA` | `Palette.barBackground` | `BAR_BG` / `t_bar` | Нижний плеер (desktop) / подложка бара |
+| Raised / Glass | `#171213` | `#FFFFFF` | `Palette.raisedSurface` | `RAISED` / `t_raised` | Плавающие меню, диалоги, модальные окна |
+| Cover Placeholder | `#1D1617` | `#E9E2E4` | `Palette.coverPlaceholder` | `0x1d1617` | Заглушка обложки до загрузки |
+
+Темы: **Адаптивная** (по системе), **Тёмная** и **Светлая** выбираются в Настройках на iOS (`AppTheme`), macOS и Windows (`State.theme` + `bl_is_dark()`).
 
 ### Текст
 | Токен | Hex | iOS | Desktop | Назначение |

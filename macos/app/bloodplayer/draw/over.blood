@@ -172,7 +172,14 @@ fn draw_dialog(mut v: ui.View<Msg>, s: State, d: Dialog) {
             line(mut v, "t", title, .Fill, type_of(21.0, BOLD, TEXT))
             v.describe_heading()
             match d {
-                .Make { name, .. } => big_field(mut v, "name", "Название", name) { move t => .DialogText(t) }
+                .Make { name, .. } => {
+                    v.row("urlrow", ui.Box { h: px(42.0), gap: 8.0, align: .Center }) { v =>
+                        big_field(mut v, "name", "Название", name) { move t => .DialogText(t) }
+                        v.stack("yt_bg", ui.Box { w: px(38.0), h: px(38.0), style: v.style(ui.Style { corners: .Circle, bg: .Some(ink(0x2a6bff, 0.22)) }) }) { v =>
+                            icon(mut v, s.way(), "yt", "link", "Добавить по ссылке", 38.0, 16.0, 0x2a6bff, .YouTubeOpen)
+                        }
+                    }
+                }
                 .Words { name, about, .. } => {
                     big_field(mut v, "name", "Название", name) { move t => .DialogText(t) }
                     big_field(mut v, "about", "Описание", about) { move t => .DialogAbout(t) }

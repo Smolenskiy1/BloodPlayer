@@ -201,6 +201,10 @@ struct PersistedAppState: Codable, Sendable {
     var shadersEnabled: Bool? = true
     /// Optional for backward-compatibility with older state.json files (nil defaults to false).
     var ymAntiCensor: Bool? = false
+    /// Battery / Data saver & Theme (optional for backward compatibility).
+    var batterySaver: Bool? = false
+    var dataSaver: Bool? = false
+    var appTheme: AppTheme? = .system
 
     // Visualizer tuning & lyrics overlay (optional for backward compatibility)
     var visualizerSpeed: Float? = 1.0

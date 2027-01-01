@@ -503,6 +503,21 @@ priv fn State.happen(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
                 s.say("Загружаю обновление…", .Plain, mut cmds)
             }
         }
+        .BatterySaverToggle => {
+            s.battery_saver = !s.battery_saver
+            s.stirs += 1
+            s.say(if s.battery_saver { "Экономия энергии включена" } else { "Экономия энергии выключена" }, .Plain, mut cmds)
+        }
+        .DataSaverToggle => {
+            s.data_saver = !s.data_saver
+            s.wishes.push(.YmDataSaver(s.data_saver))
+            s.stirs += 1
+            s.say(if s.data_saver { "Экономия трафика включена (MP3 вместо FLAC)" } else { "Экономия трафика выключена" }, .Plain, mut cmds)
+        }
+        .Theme(t) => {
+            s.theme = if t <= 2 { t } else { 0 }
+            s.stirs += 1
+        }
         .OfflineToggle => {
             s.offline = !s.offline
             s.stirs += 1
@@ -1731,6 +1746,13 @@ priv fn State.add_at(mut s: State, uri: str, which: Vec<u32>, before: str, mut c
     if rows.is_empty() { return }
     let n = rows.len()
     s.change(.Add { list: uri.clone(), rows, before: before.clone() }, "Added ${songs(n)}", mut cmds)
+}
+
+/// Returns whether the active UI theme is light (theme: 0 = adaptive, 1 = dark, 2 = light).
+pub fn State.is_light(s: State) -> bool {
+    if s.theme == 2 { return true }
+    if s.theme == 1 { return false }
+    !s.system_dark
 }
 
 /// Returns whether `song` can be played without internet access.

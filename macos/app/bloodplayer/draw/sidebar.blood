@@ -79,7 +79,7 @@ fn draw_sidebar(mut v: ui.View<Msg>, look: Look, s: State) {
     let small = w == SIDE_SMALL
     let here = s.place.key()
     v.row("side_wrap", ui.Box { w: px(w), h: .Fill }) { v =>
-    v.col("side", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(ink(SIDE_BG)) }) }) { v =>
+    v.col("side", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(t_side(s.is_light())) }) }) { v =>
         if small {
             v.col("nav", ui.Box { h: px(144.0), gap: 4.0, pad: ui.Insets { left: 14.0, top: 48.0, right: 14.0, bottom: 0.0 } }) { v =>
                 draw_nav(mut v, s.way(), "home", "house.fill", "Главная", s.place is .Home, true, .Home)
@@ -111,7 +111,7 @@ fn draw_sidebar(mut v: ui.View<Msg>, look: Look, s: State) {
         }
         v.on_input { move e => list_input(e, s, .SideScroll(wheel_of(e))) }
     }
-    v.rect("div", ui.Box { w: px(1.0), h: .Fill, style: v.style(ui.Style { bg: .Some(white(0.07)) }) })
+    v.rect("div", ui.Box { w: px(1.0), h: .Fill, style: v.style(ui.Style { bg: .Some(t_line(s.is_light(), 0.07)) }) })
     }
 }
 

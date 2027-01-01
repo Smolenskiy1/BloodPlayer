@@ -29,24 +29,26 @@ fn draw_main(mut v: ui.View<Msg>, look: Look, s: State) {
     let off = std.f32.min(s.off(), s.most())
     let page = s.page()
     let light = s.light(look)
-    v.stack("main", ui.Box { w: px(w), h: .Fill, style: v.style(ui.Style { bg: .Some(ink(BACK)), clip_children: true }) }) { v =>
+    let is_lt = s.is_light()
+    let bg_col = t_back(is_lt)
+    v.stack("main", ui.Box { w: px(w), h: .Fill, style: v.style(ui.Style { bg: .Some(bg_col), clip_children: true }) }) { v =>
         // The light falls from the top and goes with the page.
         let deep = if s.place is .List(_) { 1.0 } else { 0.7 }
         let far = std.f32.clamp(1.0 - off / 520.0, 0.0, 1.0)
         if far > 0.0 {
             // In three pieces, so that it dies away and doesn't end.
-            let a = 0.40 * deep * far
+            let a = (if is_lt { 0.16 } else { 0.40 }) * deep * far
             v.col("light", ui.Box { h: .Hug }) { v =>
                 let was = a
                 for (i, h, to) in [(0u64, 210.0f32, 0.62f32), (1, 190.0, 0.22), (2, 200.0, 0.0)] {
-                    v.rect(["a", "b", "c"][i], ui.Box { h: px(h * (0.4 + 0.6 * far)), style: v.style(ui.Style { gradient: .Some(ui.Gradient { from: mix(ink(BACK), light, was), to: mix(ink(BACK), light, a * to), vertical: true }) }) })
+                    v.rect(["a", "b", "c"][i], ui.Box { h: px(h * (0.4 + 0.6 * far)), style: v.style(ui.Style { gradient: .Some(ui.Gradient { from: mix(bg_col, light, was), to: mix(bg_col, light, a * to), vertical: true }) }) })
                     was = a * to
                 }
             }
         }
         if s.place is .Home {
             let use_ym = s.ym_enabled && !s.ym_user.is_empty() && !s.offline
-            let wave_on = s.play.on && (if use_ym { s.queue.from == WAVE && s.wave_mode == 1 } else { s.queue.from == LOCAL || s.queue.from == OFFLINE || (s.queue.from == WAVE && s.wave_mode == 0) })
+            let wave_on = !s.battery_saver && s.focused && s.play.on && (if use_ym { s.queue.from == WAVE && s.wave_mode == 1 } else { s.queue.from == LOCAL || s.queue.from == OFFLINE || (s.queue.from == WAVE && s.wave_mode == 0) })
             v.row("home_aurora", ui.Box { w: px(w), h: px(h), style: v.style(ui.Style { blocks_input: false }) }) { v =>
                 v.decorative()
                 draw_wave_aurora(mut v, w, h, PAGE_TOP + 196.0 - off, use_ym, wave_on, s.play.at_ms)

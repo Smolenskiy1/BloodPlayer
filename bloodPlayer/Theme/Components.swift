@@ -6,6 +6,7 @@ import UIKit
 // MARK: - Live 5-Bar Equalizer Indicator (`live_wave`)
 
 struct LiveWaveIcon: View {
+    @Environment(\.scenePhase) private var scenePhase
     let isPlaying: Bool
     var color: Color = Palette.bright
     var barWidth: CGFloat = 2.5
@@ -16,6 +17,10 @@ struct LiveWaveIcon: View {
     private let ratios: [CGFloat] = [0.45, 0.95, 0.65, 1.0, 0.55]
     private let durations: [Double] = [0.46, 0.38, 0.52, 0.42, 0.50]
 
+    private var shouldAnimate: Bool {
+        isPlaying && scenePhase == .active && !ProcessInfo.processInfo.isLowPowerModeEnabled
+    }
+
     var body: some View {
         HStack(alignment: .center, spacing: 2) {
             ForEach(0..<5, id: \.self) { index in
@@ -23,12 +28,12 @@ struct LiveWaveIcon: View {
                     .fill(color)
                     .frame(
                         width: barWidth,
-                        height: isPlaying
+                        height: shouldAnimate
                             ? max(3, maxHeight * (phase ? ratios[index] : (1.15 - ratios[index]) * 0.65))
-                            : max(3, maxHeight * 0.25)
+                            : (isPlaying ? max(3, maxHeight * ratios[index] * 0.65) : max(3, maxHeight * 0.25))
                     )
                     .animation(
-                        isPlaying
+                        shouldAnimate
                             ? .easeInOut(duration: durations[index]).repeatForever(autoreverses: true)
                             : .easeOut(duration: 0.2),
                         value: phase
@@ -37,10 +42,10 @@ struct LiveWaveIcon: View {
         }
         .frame(height: maxHeight)
         .onAppear {
-            if isPlaying { phase = true }
+            phase = shouldAnimate
         }
-        .onChange(of: isPlaying) { _, playing in
-            phase = playing
+        .onChange(of: shouldAnimate) { _, active in
+            phase = active
         }
     }
 }

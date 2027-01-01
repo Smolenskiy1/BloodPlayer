@@ -51,6 +51,8 @@ pub extern service MacWindow {
     fn ym_has_token() -> i32 = "bl_ym_has_token"
     fn ym_set_token(tok: [u8]) -> i32 = "bl_ym_set_token"
     fn ym_set_anticensor(on: i32) = "bl_ym_set_anticensor"
+    fn ym_set_datasaver(on: i32) = "bl_ym_set_datasaver"
+    fn is_dark() -> i32 = "bl_is_dark"
     fn ym_logout() = "bl_ym_logout"
     fn ym_sync() = "bl_ym_sync"
     fn ym_playlist(kind: [u8]) = "bl_ym_playlist"

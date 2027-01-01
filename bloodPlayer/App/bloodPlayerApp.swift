@@ -8,7 +8,7 @@ struct bloodPlayerApp: App {
         WindowGroup {
             RootView()
                 .environment(store)
-                .preferredColorScheme(.dark)
+                .preferredColorScheme(store.appTheme.colorScheme)
         }
     }
 }

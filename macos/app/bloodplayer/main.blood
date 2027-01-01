@@ -171,6 +171,9 @@ priv fn window_loop(
     let ym_thumbs: Map<str, str> = Map.new()
     let lrc_tried_for: u32 = 0
     MacWindow.ym_set_anticensor(if s.ym_anti_censor { 1 } else { 0 })
+    MacWindow.ym_set_datasaver(if s.data_saver { 1 } else { 0 })
+    s.system_dark = MacWindow.is_dark() != 0
+    let last_ym_sync_ns: u64 = 0
     let cb = MacWindow.cache_size(0)
     if cb > 0 { s.cache_bytes = cb.to_u64() }
     let ob = MacWindow.cache_size(1)
@@ -190,7 +193,8 @@ priv fn window_loop(
     if s.place is .List(u) && u == WAVE && s.lib.list(WAVE) is .None {
         s.place = .Home
     }
-    if s.ym_enabled && MacWindow.ym_has_token() != 0 {
+    if s.ym_enabled && !s.offline && MacWindow.ym_has_token() != 0 {
+        last_ym_sync_ns = std.sys.Clock.now()
         MacWindow.ym_sync()
         if s.wave_mode == 1 {
             ym_wave_busy = true
@@ -259,7 +263,10 @@ priv fn window_loop(
                 if scripted { sh.every("script", std.time.millis(mode.beat.to_i64()), .Nothing) }
                 if fading { sh.every("fade", std.time.millis(8), .Nothing) }
                 if s.play.loading { sh.every("load", std.time.seconds(1), .Waited) }
-                if ticking { sh.every("clock", std.time.millis(100), .Tick) }
+                if ticking {
+                    let tick_ms: i64 = if s.battery_saver || !s.focused { 1000 } else { 250 }
+                    sh.every("clock", std.time.millis(tick_ms), .Tick)
+                }
             },
             { _id, s, mut v => draw(mut v, look, s) },
             { mut s, move m, mut c => on(mut s, move m, mut c) },
@@ -429,7 +436,7 @@ priv fn window_loop(
                         yt_prefetched.clear()
                         yt_last_now = idxs[0]
                         MacWindow.yt_fetch(first_url, "", 0)
-                        prefetch_ahead(s, mut yt_prefetched)
+                        if !s.data_saver { prefetch_ahead(s, mut yt_prefetched) }
                         s.stirs += 1
                         s.say("Плейлист сохранён в медиатеку (${idxs.len()} треков)", .Plain, mut cmds)
                     } else {
@@ -1204,6 +1211,7 @@ priv fn window_loop(
                 .YtDlpInstall => MacWindow.yt_install()
                 .YmSetToken(tok) => { let _ = MacWindow.ym_set_token(tok) }
                 .YmAntiCensor(on) => MacWindow.ym_set_anticensor(if on { 1 } else { 0 })
+                .YmDataSaver(on) => MacWindow.ym_set_datasaver(if on { 1 } else { 0 })
                 .YmLogout => MacWindow.ym_logout()
                 .YmSync => MacWindow.ym_sync()
                 .YmPlaylist(kind) => MacWindow.ym_playlist(kind)
@@ -1248,10 +1256,20 @@ priv fn window_loop(
             }
         }
         l.follow(mut s, look, screen, mode.quiet)
+        let sys_dark = MacWindow.is_dark() != 0
+        if sys_dark != s.system_dark {
+            s.system_dark = sys_dark
+            s.stirs += 1
+            changed = true
+        }
+        if s.ym_enabled && !s.offline && MacWindow.ym_has_token() != 0 && s.focused && last_ym_sync_ns > 0 && t - last_ym_sync_ns > 1_800_000_000_000 {
+            last_ym_sync_ns = t
+            MacWindow.ym_sync()
+        }
         let cur_song = s.play.song ?? 0
         if cur_song != yt_last_now {
             yt_last_now = cur_song
-            prefetch_ahead(s, mut yt_prefetched)
+            if !s.data_saver { prefetch_ahead(s, mut yt_prefetched) }
         }
         if s.wave_mode == 1 && s.queue.from == WAVE && !ym_wave_busy && s.queue.rest.len() <= 2 && s.ym_enabled && !s.ym_user.is_empty() {
             ym_wave_busy = true

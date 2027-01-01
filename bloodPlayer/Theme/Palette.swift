@@ -3,29 +3,68 @@ import SwiftUI
 import UIKit
 #endif
 
-// MARK: - Blood Obsidian Color Palette
+// MARK: - App Theme (System / Dark / Light)
+
+enum AppTheme: String, CaseIterable, Codable, Sendable, Identifiable {
+    case system
+    case dark
+    case light
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .system: return "Адаптивная"
+        case .dark: return "Тёмная"
+        case .light: return "Светлая"
+        }
+    }
+
+    var colorScheme: ColorScheme? {
+        switch self {
+        case .system: return nil
+        case .dark: return .dark
+        case .light: return .light
+        }
+    }
+}
+
+// MARK: - Blood Obsidian / Warm Porcelain Color Palette
 
 enum Palette {
+    private static func adaptive(dark: UInt32, darkAlpha: CGFloat = 1.0, light: UInt32, lightAlpha: CGFloat = 1.0) -> Color {
+        #if canImport(UIKit)
+        return Color(uiColor: UIColor { traits in
+            if traits.userInterfaceStyle == .light {
+                return UIColor(hex: light, alpha: lightAlpha)
+            }
+            return UIColor(hex: dark, alpha: darkAlpha)
+        })
+        #else
+        return Color(hex: dark, alpha: Double(darkAlpha))
+        #endif
+    }
+
     // Backgrounds (matched to macOS/Windows kit.blood BACK = #0A0708, SIDE_BG = #070505, BAR_BG = #0E0A0B, RAISED = #171213)
-    static let background = Color(hex: 0x0A0708)
-    static let sidebarBackground = Color(hex: 0x070505)
-    static let barBackground = Color(hex: 0x0E0A0B)
-    static let backgroundAlt = Color(hex: 0x110D0E)
-    static let secondaryBackground = Color(hex: 0x1A1012)
-    static let raisedSurface = Color(hex: 0x171213)
-    static let coverPlaceholder = Color(hex: 0x1D1617)
+    static let background = adaptive(dark: 0x0A0708, light: 0xF7F4F5)
+    static let sidebarBackground = adaptive(dark: 0x070505, light: 0xEFEAEC)
+    static let barBackground = adaptive(dark: 0x0E0A0B, light: 0xFBF9FA)
+    static let backgroundAlt = adaptive(dark: 0x110D0E, light: 0xF0EBED)
+    static let secondaryBackground = adaptive(dark: 0x1A1012, light: 0xEFE8EA)
+    static let raisedSurface = adaptive(dark: 0x171213, light: 0xFFFFFF)
+    static let coverPlaceholder = adaptive(dark: 0x1D1617, light: 0xE9E2E4)
 
     // Surfaces
-    static let surface = Color.white.opacity(0.06)
-    static let surfaceSubtle = Color.white.opacity(0.05)
-    static let surfaceElevated = Color.white.opacity(0.09)
-    static let surfaceActive = Color.white.opacity(0.16)
-    static let surfaceBorder = Color.white.opacity(0.08)
+    static let surface = adaptive(dark: 0xFFFFFF, darkAlpha: 0.06, light: 0x000000, lightAlpha: 0.05)
+    static let surfaceSubtle = adaptive(dark: 0xFFFFFF, darkAlpha: 0.05, light: 0x000000, lightAlpha: 0.03)
+    static let surfaceElevated = adaptive(dark: 0xFFFFFF, darkAlpha: 0.09, light: 0x000000, lightAlpha: 0.07)
+    static let surfaceActive = adaptive(dark: 0xFFFFFF, darkAlpha: 0.16, light: 0x000000, lightAlpha: 0.12)
+    static let surfaceBorder = adaptive(dark: 0xFFFFFF, darkAlpha: 0.08, light: 0x000000, lightAlpha: 0.09)
 
     // Text
-    static let text = Color(hex: 0xF6F0F0)
-    static let dim = Color(hex: 0xB5AAAC)
-    static let faint = Color(hex: 0x8B7F81)
+    static let text = adaptive(dark: 0xF6F0F0, light: 0x181214)
+    static let dim = adaptive(dark: 0xB5AAAC, light: 0x5E5356)
+    static let faint = adaptive(dark: 0x8B7F81, light: 0x8C8083)
 
     // Brand Accents
     static let blood = Color(hex: 0xE0122F)
@@ -37,7 +76,7 @@ enum Palette {
     static let success = Color(hex: 0x22C55E)
     static let flacBg = Color(hex: 0x16A34A)
     static let flacFg = Color(hex: 0xD8FFE6)
-    static let explicitBg = Color.white.opacity(0.24)
+    static let explicitBg = adaptive(dark: 0xFFFFFF, darkAlpha: 0.24, light: 0x000000, lightAlpha: 0.14)
 
     // Special Accents
     static let waveLinkTop = Color(hex: 0x2A6BFF)

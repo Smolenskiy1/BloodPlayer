@@ -2,6 +2,7 @@ import SwiftUI
 
 struct RootView: View {
     @Environment(PlayerStore.self) private var store
+    @Environment(\.scenePhase) private var scenePhase
     @Namespace private var playerNamespace
 
     var body: some View {
@@ -91,6 +92,12 @@ struct RootView: View {
                     }
             }
             .presentationCornerRadius(24)
+        }
+        .onChange(of: scenePhase) { _, phase in
+            store.setAppActive(phase == .active)
+        }
+        .onChange(of: store.isFullscreenPlayerPresented) { _, _ in
+            store.updateSpectrumState()
         }
     }
 }
