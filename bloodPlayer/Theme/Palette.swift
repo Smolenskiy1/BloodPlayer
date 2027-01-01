@@ -6,8 +6,10 @@ import UIKit
 // MARK: - Blood Obsidian Color Palette
 
 enum Palette {
-    // Backgrounds (matched to macOS kit.blood BACK = #0A0708, RAISED = #171213)
+    // Backgrounds (matched to macOS/Windows kit.blood BACK = #0A0708, SIDE_BG = #070505, BAR_BG = #0E0A0B, RAISED = #171213)
     static let background = Color(hex: 0x0A0708)
+    static let sidebarBackground = Color(hex: 0x070505)
+    static let barBackground = Color(hex: 0x0E0A0B)
     static let backgroundAlt = Color(hex: 0x110D0E)
     static let secondaryBackground = Color(hex: 0x1A1012)
     static let raisedSurface = Color(hex: 0x171213)
@@ -30,6 +32,12 @@ enum Palette {
     static let bright = Color(hex: 0xFF3550)
     static let pressed = Color(hex: 0xB80D24)
     static let deepWine = Color(hex: 0x4A0612)
+
+    // Semantic Status & Badges (unified with desktop kit.blood)
+    static let success = Color(hex: 0x22C55E)
+    static let flacBg = Color(hex: 0x16A34A)
+    static let flacFg = Color(hex: 0xD8FFE6)
+    static let explicitBg = Color.white.opacity(0.24)
 
     // Special Accents
     static let waveLinkTop = Color(hex: 0x2A6BFF)
@@ -89,6 +97,27 @@ enum Palette {
 
     static let likedHeaderTint = Color(hex: 0x8A0A1E)
     static let homeHeaderTint = Color(hex: 0x4A0D18)
+
+    // MARK: - Unified Geometry Tokens
+    enum Radius {
+        static let xs: CGFloat = 4
+        static let sm: CGFloat = 6
+        static let md: CGFloat = 10
+        static let lg: CGFloat = 14
+        static let xl: CGFloat = 20
+    }
+
+    // MARK: - Unified Typography (Native SF Pro UI + Expressive Display)
+    enum Typography {
+        static func heroTitle(_ size: CGFloat = 34) -> Font {
+            .system(size: size, weight: .bold, design: .serif)
+        }
+        static let sectionTitle = Font.system(size: 22, weight: .semibold)
+        static let rowTitle = Font.system(size: 16, weight: .regular)
+        static let rowSubtitle = Font.system(size: 14, weight: .regular)
+        static let caption = Font.system(size: 12, weight: .medium)
+        static let timer = Font.system(size: 13, weight: .regular).monospacedDigit()
+    }
 }
 
 // MARK: - Hex Initializers

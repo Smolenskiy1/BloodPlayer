@@ -139,7 +139,7 @@ priv fn window_loop(
     let bare = mode.quiet && !mode.window
     let r = if bare { ui.app.Runner.open_headless<ui.app.Main, Msg>() } else { ui.app.Runner.open<ui.app.Main, Msg>() }
     defer r.close()
-    let kind: Type = .SerifGeist
+    let kind: Type = .Serif
     let look = Look { covers: Covers.new(), visual: ui.ImageId.none(), level: 0.0, title: kind.title_scale() }
     defer look.close()
     let l = Lines { hands: Hands.new(), keeper: Keeper.new(s), size: (0, 0), shown: (0, false, 0) }

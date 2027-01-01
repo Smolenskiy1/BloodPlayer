@@ -296,7 +296,7 @@ fn draw_head(mut v: ui.View<Msg>, look: Look, s: State, w: f32, l: List, early: 
                 }
                 if ym_total > 0 {
                     if ym_done == ym_total {
-                        icon(mut v, s.way(), "dl_all", "checkmark.circle.fill", "Все треки скачаны офлайн", 40.0, 20.0, 0x22c55e, .Nothing)
+                        icon(mut v, s.way(), "dl_all", "checkmark.circle.fill", "Все треки скачаны офлайн", 40.0, 20.0, SUCCESS, .Nothing)
                     } else if !s.offline {
                         icon(mut v, s.way(), "dl_all", "arrow.down.circle", "Скачать все треки офлайн ($ym_done/$ym_total)", 40.0, 20.0, DIM, .DownloadList(l.uri.clone()))
                     }
@@ -451,12 +451,8 @@ fn draw_song(mut v: ui.View<Msg>, look: Look, s: State, i: u64, w: f32) {
             v.col("w", ui.Box { gap: 0.0 }) { v =>
                 line(mut v, "t", song.name, .Fill, type_of(16.0, REGULAR, if dimmed { FAINT } else if playing { BRIGHT } else { TEXT }))
                 v.row("b", ui.Box { gap: 6.0, align: .Center }) { v =>
-                    if song.explicit {
-                        v.col("e", ui.Box { w: px(16.0), h: px(16.0), align: .Center, justify: .Center, style: v.style(ui.Style { radius: 3.0, bg: .Some(white(if dimmed { 0.10 } else { 0.24 })) }) }) { v => v.text("e", "E", v.style(ui.Style { color: .Some(ink(if dimmed { DIM } else { TEXT })), font: ui.Font.aligned(10.0, BOLD, .Center) })) }
-                    }
-                    if song.lossless || song.uri.lower().ends_with(".flac") {
-                        v.col("fl", ui.Box { w: px(36.0), h: px(16.0), align: .Center, justify: .Center, style: v.style(ui.Style { radius: 3.0, bg: .Some(ink(0x16a34a, if dimmed { 0.35 } else { 0.80 })) }) }) { v => v.text("fl", "FLAC", v.style(ui.Style { color: .Some(ink(0xd8ffe6)), font: ui.Font.aligned(9.0, BOLD, .Center) })) }
-                    }
+                    if song.explicit { badge_e(mut v, dimmed) }
+                    if song.lossless || song.uri.lower().ends_with(".flac") { badge_flac(mut v, dimmed) }
                     // While the page rolls a row stays one line of text.
                     if !s.rolling && !dead { artists(mut v, "a", song, type_of(14.0, REGULAR, if dimmed { FAINT } else { DIM }), 0.0) } else { line(mut v, "a", if dead { song.blocked } else { song.by }, .Fill, type_of(14.0, REGULAR, if dimmed { FAINT } else { DIM })) }
                 }
@@ -467,7 +463,7 @@ fn draw_song(mut v: ui.View<Msg>, look: Look, s: State, i: u64, w: f32) {
                 if s.downloading_ids.contains(ym_id) {
                     v.col("dl_sp_box", ui.Box { w: px(30.0), h: px(30.0), align: .Center, justify: .Center }) { v => spinner(mut v, "dl_sp", 22.0, ink(BLOOD)) }
                 } else if s.offline_ids.contains(ym_id) {
-                    icon(mut v, s.way(), "dl", "checkmark.circle.fill", "Скачано офлайн (нажмите, чтобы удалить)", 30.0, 16.0, 0x22c55e, .RemoveOffline(n))
+                    icon(mut v, s.way(), "dl", "checkmark.circle.fill", "Скачано офлайн (нажмите, чтобы удалить)", 30.0, 16.0, SUCCESS, .RemoveOffline(n))
                 } else if hot && !s.offline {
                     icon(mut v, s.way(), "dl", "arrow.down.circle", "Скачать офлайн", 30.0, 16.0, DIM, .DownloadOffline(n))
                 } else {

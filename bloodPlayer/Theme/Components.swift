@@ -377,15 +377,16 @@ struct AddToPlaylistSheet: View {
 
 struct ExplicitBadge: View {
     var size: CGFloat = 14
+    var dimmed: Bool = false
 
     var body: some View {
         Text("E")
-            .font(.system(size: size * 0.68, weight: .heavy, design: .rounded))
-            .foregroundStyle(Color.black.opacity(0.85))
+            .font(.system(size: size * 0.68, weight: .bold))
+            .foregroundStyle(dimmed ? Palette.dim : Palette.text)
             .frame(width: size, height: size)
             .background(
-                RoundedRectangle(cornerRadius: size * 0.24, style: .continuous)
-                    .fill(Color.white.opacity(0.68))
+                RoundedRectangle(cornerRadius: max(3, size * 0.22), style: .continuous)
+                    .fill(dimmed ? Color.white.opacity(0.10) : Palette.explicitBg)
             )
             .fixedSize()
             .accessibilityLabel("Без цензуры")
@@ -396,27 +397,20 @@ struct ExplicitBadge: View {
 
 struct LosslessBadge: View {
     var size: CGFloat = 14
+    var dimmed: Bool = false
 
     var body: some View {
-        HStack(spacing: max(2, size * 0.16)) {
-            Image(systemName: "waveform")
-                .font(.system(size: size * 0.56, weight: .bold))
-            Text("FLAC")
-                .font(.system(size: size * 0.58, weight: .heavy, design: .rounded))
-        }
-        .foregroundStyle(Color(hex: 0xFFD426))
-        .padding(.horizontal, max(4, size * 0.30))
-        .frame(height: size)
-        .background(
-            RoundedRectangle(cornerRadius: size * 0.24, style: .continuous)
-                .fill(Color(hex: 0xFFD426).opacity(0.18))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: size * 0.24, style: .continuous)
-                .stroke(Color(hex: 0xFFD426).opacity(0.55), lineWidth: 0.75)
-        )
-        .fixedSize()
-        .accessibilityLabel("Lossless качество")
+        Text("FLAC")
+            .font(.system(size: size * 0.62, weight: .bold))
+            .foregroundStyle(Palette.flacFg)
+            .padding(.horizontal, max(5, size * 0.34))
+            .frame(height: size)
+            .background(
+                RoundedRectangle(cornerRadius: max(3, size * 0.22), style: .continuous)
+                    .fill(Palette.flacBg.opacity(dimmed ? 0.35 : 0.80))
+            )
+            .fixedSize()
+            .accessibilityLabel("Lossless качество")
     }
 }
 
@@ -752,5 +746,14 @@ struct LiquidGlassStyle: ViewModifier {
 extension View {
     func liquidGlass(cornerRadius: CGFloat = 24, tintOpacity: Double = 0.08) -> some View {
         modifier(LiquidGlassStyle(cornerRadius: cornerRadius, tintOpacity: tintOpacity))
+    }
+
+    /// Unified native glass card wrapper matching `docs/DESIGN_SYSTEM.md`.
+    func nativeGlassCard(cornerRadius: CGFloat = Palette.Radius.lg) -> some View {
+        modifier(LiquidGlassStyle(cornerRadius: cornerRadius, tintOpacity: 0.06))
+            .overlay(
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .stroke(Palette.surfaceBorder, lineWidth: 1)
+            )
     }
 }

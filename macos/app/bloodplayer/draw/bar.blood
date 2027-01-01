@@ -77,7 +77,8 @@ fn draw_bar(mut v: ui.View<Msg>, look: Look, s: State) {
     let goal = if s.drag is .Some(d) && d.live { s.target(d) is .LineEnd && d.y >= s.h - BAR_H } else { false }
     v.stack("bar", ui.Box { h: px(BAR_H + 6.0), style: v.style(ui.Style { bg: .None }) }) { v =>
         v.col("back", ui.Box { h: .Fill, pad: ui.Insets { left: 0.0, top: 8.0, right: 0.0, bottom: 0.0 } }) { v =>
-            v.rect("b", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(if goal { ink(0x2a0b11) } else { ink(0x0e0a0b) }) }) })
+            v.rect("edge", ui.Box { h: px(1.0), style: v.style(ui.Style { bg: .Some(white(0.08)) }) })
+            v.rect("b", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(if goal { ink(0x2a0b11) } else { ink(BAR_BG) }) }) })
         }
         // Beside the line only the time moves, once a second.
         let at = if s.play.held is .Some(x) { bits(x) } else { s.play.at_ms / 1000 + 1 }
@@ -146,12 +147,8 @@ fn draw_parts(mut v: ui.View<Msg>, look: Look, s: State, side: f32) {
                 v.col("w", ui.Box { w: .Hug, max_w: std.f32.max(side - if s.slim() { 134.0 } else { 226.0 }, 60.0) }) { v =>
                     v.row("trow", ui.Box { w: .Hug, gap: 6.0, align: .Center }) { v =>
                         words_button(mut v, "t", song.name, type_of(16.0, MEDIUM, TEXT), .Act(.Album))
-                        if song.explicit {
-                            v.col("e", ui.Box { w: px(16.0), h: px(16.0), align: .Center, justify: .Center, style: v.style(ui.Style { radius: 3.0, bg: .Some(white(0.24)) }) }) { v => v.text("e", "E", v.style(ui.Style { color: .Some(ink(TEXT)), font: ui.Font.aligned(10.0, BOLD, .Center) })) }
-                        }
-                        if song.lossless || song.uri.lower().ends_with(".flac") {
-                            v.col("fl", ui.Box { w: px(36.0), h: px(16.0), align: .Center, justify: .Center, style: v.style(ui.Style { radius: 3.0, bg: .Some(ink(0x16a34a, 0.78)) }) }) { v => v.text("fl", "FLAC", v.style(ui.Style { color: .Some(ink(0xd8ffe6)), font: ui.Font.aligned(9.0, BOLD, .Center) })) }
-                        }
+                        if song.explicit { badge_e(mut v, false) }
+                        if song.lossless || song.uri.lower().ends_with(".flac") { badge_flac(mut v, false) }
                     }
                     if s.play.loading && s.play.waited >= WAIT_LONG && !song.uri.starts_with("file:") {
                         line(mut v, "b", if s.play.waited < 12 { "Загрузка трека…" } else { "Всё ещё загружается…" }, .Hug, type_of(14.0, REGULAR, DIM))
@@ -171,7 +168,7 @@ fn draw_parts(mut v: ui.View<Msg>, look: Look, s: State, side: f32) {
                         if s.downloading_ids.contains(cur_ym) {
                             v.col("dl_sp_box", ui.Box { w: px(34.0), h: px(34.0), align: .Center, justify: .Center }) { v => spinner(mut v, "dl_sp", 24.0, ink(BLOOD)) }
                         } else if s.offline_ids.contains(cur_ym) {
-                            icon(mut v, s.way(), "dl", "checkmark.circle.fill", "Скачано офлайн (нажмите, чтобы удалить)", 34.0, 18.0, 0x22c55e, .RemoveOffline(cur_n))
+                            icon(mut v, s.way(), "dl", "checkmark.circle.fill", "Скачано офлайн (нажмите, чтобы удалить)", 34.0, 18.0, SUCCESS, .RemoveOffline(cur_n))
                         } else if !s.offline {
                             icon(mut v, s.way(), "dl", "arrow.down.circle", "Скачать офлайн", 34.0, 18.0, DIM, .DownloadOffline(cur_n))
                         }

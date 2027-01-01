@@ -78,7 +78,8 @@ fn draw_sidebar(mut v: ui.View<Msg>, look: Look, s: State) {
     let w = s.side_w()
     let small = w == SIDE_SMALL
     let here = s.place.key()
-    v.col("side", ui.Box { w: px(w), h: .Fill, style: v.style(ui.Style { bg: .Some(ink(0x070505)) }) }) { v =>
+    v.row("side_wrap", ui.Box { w: px(w), h: .Fill }) { v =>
+    v.col("side", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(ink(SIDE_BG)) }) }) { v =>
         if small {
             v.col("nav", ui.Box { h: px(144.0), gap: 4.0, pad: ui.Insets { left: 14.0, top: 48.0, right: 14.0, bottom: 0.0 } }) { v =>
                 draw_nav(mut v, s.way(), "home", "house.fill", "Главная", s.place is .Home, true, .Home)
@@ -109,6 +110,8 @@ fn draw_sidebar(mut v: ui.View<Msg>, look: Look, s: State) {
             v.col("none", ui.Box { h: px(120.0), align: .Center, justify: .Center }) { v => v.text("t", "Nothing like that here", v.style(type_of(14.0, REGULAR, FAINT))) }
         }
         v.on_input { move e => list_input(e, s, .SideScroll(wheel_of(e))) }
+    }
+    v.rect("div", ui.Box { w: px(1.0), h: .Fill, style: v.style(ui.Style { bg: .Some(white(0.07)) }) })
     }
 }
 

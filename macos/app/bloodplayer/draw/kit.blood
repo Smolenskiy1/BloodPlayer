@@ -33,6 +33,8 @@ fn white(a: f32) -> ui.Color { ui.Color.from_rgb(0xffffff, a * a) }
 
 /// Nearly black, a little warm.
 const BACK: u32 = 0x0a0708
+const SIDE_BG: u32 = 0x070505
+const BAR_BG: u32 = 0x0e0a0b
 const RAISED: u32 = 0x171213
 const TEXT: u32 = 0xf6f0f0
 const DIM: u32 = 0xb5aaac
@@ -40,6 +42,13 @@ const FAINT: u32 = 0x8b7f81
 /// Blood: what is chosen, what plays, what is loved. Nothing else.
 const BLOOD: u32 = 0xe0122f
 const BRIGHT: u32 = 0xff3550
+/// Semantic status & badge tokens (unified with iOS Palette.swift & docs/DESIGN_SYSTEM.md).
+const SUCCESS: u32 = 0x22c55e
+const FLAC_BG: u32 = 0x16a34a
+const FLAC_FG: u32 = 0xd8ffe6
+const R_SM: f32 = 6.0
+const R_MD: f32 = 8.0
+const R_LG: f32 = 12.0
 
 /// What `draw` reads besides the state: pictures that have been loaded. Where the song is stands in the state alone: a click
 /// changes it and is drawn in the same breath.
@@ -239,11 +248,27 @@ fn pill(mut v: ui.View<Msg>, key: str, label: str, symbol_name: str, strong: boo
         bg: .Some(if strong { ink(BLOOD) } else { white(0.09) })
         hover_bg: .Some(if strong { ink(BRIGHT) } else { white(0.15) })
         pressed_bg: .Some(if strong { ink(0xb80d24) } else { white(0.2) })
+        border_w: if strong { 0.0 } else { 1.0 }
+        border: .Some(white(0.08))
     })
     v.row(key, ui.Box { w: .Hug, h: px(36.0), gap: 8.0, align: .Center, pad: ui.Insets.xy(18.0, 0.0), style: st }) { v =>
         v.on_click(msg)
         if !symbol_name.is_empty() { symbol(mut v, Way { still: false, k: 0.0 }, "i", symbol_name, 16.0, 13.0, 2, ink(fg)) }
         v.text("t", label, v.style(type_of(14.5, HALF, fg)))
+    }
+}
+
+/// Unified Explicit (`E`) badge shared across track rows and player bar.
+fn badge_e(mut v: ui.View<Msg>, dimmed: bool) {
+    v.col("e", ui.Box { w: px(16.0), h: px(16.0), align: .Center, justify: .Center, style: v.style(ui.Style { radius: 3.0, bg: .Some(white(if dimmed { 0.10 } else { 0.24 })) }) }) { v =>
+        v.text("e", "E", v.style(ui.Style { color: .Some(ink(if dimmed { DIM } else { TEXT })), font: ui.Font.aligned(10.0, BOLD, .Center) }))
+    }
+}
+
+/// Unified Lossless (`FLAC`) badge shared across track rows and player bar.
+fn badge_flac(mut v: ui.View<Msg>, dimmed: bool) {
+    v.col("fl", ui.Box { w: px(36.0), h: px(16.0), align: .Center, justify: .Center, style: v.style(ui.Style { radius: 3.0, bg: .Some(ink(FLAC_BG, if dimmed { 0.35 } else { 0.80 })) }) }) { v =>
+        v.text("fl", "FLAC", v.style(ui.Style { color: .Some(ink(FLAC_FG)), font: ui.Font.aligned(9.0, BOLD, .Center) }))
     }
 }
 

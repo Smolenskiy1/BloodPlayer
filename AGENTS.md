@@ -5,6 +5,7 @@
 ## Обязательный порядок работы
 1. Перед крупной задачей или переносом фич прочитай:
    - [docs/SPEC.md](docs/SPEC.md) — единая спецификация (URI-схемы, API, кэш, UX-инварианты).
+   - [docs/DESIGN_SYSTEM.md](docs/DESIGN_SYSTEM.md) — единая дизайн-система **Blood Obsidian + Native Glass** (токены цветов, типографика, радиусы, нативные материалы).
    - [docs/FEATURE_MATRIX.md](docs/FEATURE_MATRIX.md) — актуальный статус паритета между iOS, macOS и Windows.
 2. После реализации любой фичи или багфикса:
    - **Обнови [docs/FEATURE_MATRIX.md](docs/FEATURE_MATRIX.md)**: поставь `✅` на текущей платформе и `⏳` на остальных, если изменение туда ещё не перенесено.
