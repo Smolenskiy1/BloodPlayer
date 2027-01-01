@@ -46,5 +46,5 @@ curl -fL "https://github.com/Smolenskiy1/BloodPlayer/releases/latest/download/bl
 ### Windows 11 (x64)
 Установка одной командой в PowerShell:
 ```powershell
-$d="$env:LOCALAPPDATA\bloodPlayer"; mkdir $d -Force | Out-Null; irm "https://github.com/Smolenskiy1/BloodPlayer/releases/latest/download/bloodPlayer-1.1.0-win-x64.zip" -OutFile "$d\bp.zip"; Expand-Archive "$d\bp.zip" $d -Force; rm "$d\bp.zip"; Start-Process "$d\bloodPlayer.exe"
+$d="$env:LOCALAPPDATA\bloodPlayer"; Stop-Process -Name bloodPlayer -ErrorAction SilentlyContinue; mkdir $d -Force | Out-Null; curl.exe -fL "https://github.com/Smolenskiy1/BloodPlayer/releases/latest/download/bloodPlayer-1.1.0-win-x64.zip" -o "$d\bp.zip"; Expand-Archive "$d\bp.zip" $d -Force; rm "$d\bp.zip"; Start-Process "$d\bloodPlayer.exe" -WorkingDirectory $d
 ```
