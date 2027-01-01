@@ -319,7 +319,7 @@ fn draw_settings(mut v: ui.View<Msg>, look: Look, s: State) {
         }
         v.rect("l_upd", ui.Box { h: px(1.0), style: v.style(ui.Style { bg: .Some(white(0.07)) }) })
         v.row("upd", ui.Box { h: px(68.0), gap: 12.0, align: .Center }) { v =>
-            let about = if s.update_installing { "Скачиваю и устанавливаю v${s.update_ver}…" } else if !s.update_ver.is_empty() { "Доступна версия v${s.update_ver} (сейчас v1.0.0)" } else if s.update_checking { "Проверяю обновления на GitHub…" } else { "Текущая версия: v1.0.0" }
+            let about = if s.update_installing { "Скачиваю и устанавливаю v${s.update_ver}…" } else if !s.update_ver.is_empty() { "Доступна версия v${s.update_ver} (сейчас v1.1.0)" } else if s.update_checking { "Проверяю обновления на GitHub…" } else { "Текущая версия: v1.1.0" }
             setting(mut v, "s", "Обновления", about)
             if !s.update_ver.is_empty() && !s.update_installing {
                 pill(mut v, "upd_go", "Обновить", "", true, .UpdateInstall)
