@@ -8,6 +8,7 @@ struct LinkImportSheet: View {
     @State private var downloadMode = false
     @State private var playlistName = ""
     @State private var isLoading = false
+    @State private var errorMessage: String?
 
     var body: some View {
         NavigationStack {
@@ -59,6 +60,19 @@ struct LinkImportSheet: View {
                         .background(Palette.surfaceElevated, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                 }
 
+                if let errorMessage, !errorMessage.isEmpty {
+                    HStack(alignment: .top, spacing: 8) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(Palette.bright)
+                        Text(errorMessage)
+                            .font(.system(size: 13))
+                            .foregroundStyle(Palette.bright)
+                    }
+                    .padding(12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Palette.blood.opacity(0.14), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+
                 Spacer()
 
                 Button {
@@ -101,15 +115,20 @@ struct LinkImportSheet: View {
     private func submit() {
         let target = urlText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !target.isEmpty else { return }
+        errorMessage = nil
         isLoading = true
         Task {
-            await store.importFromLink(
+            let err = await store.importFromLink(
                 urlString: target,
                 downloadToLibrary: downloadMode,
                 targetPlaylistTitle: playlistName.isEmpty ? nil : playlistName
             )
             isLoading = false
-            dismiss()
+            if let err {
+                errorMessage = err
+            } else {
+                dismiss()
+            }
         }
     }
 }

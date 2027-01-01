@@ -4,6 +4,7 @@ import UniformTypeIdentifiers
 struct LibraryView: View {
     @Environment(PlayerStore.self) private var store
     @State private var showNewPlaylistAlert = false
+    @State private var openLinkImportAfterDismiss = false
     @State private var newPlaylistTitle = ""
     @State private var renameTarget: Playlist?
     @State private var renameText = ""
@@ -672,7 +673,13 @@ struct LibraryView: View {
                 }
             }
         }
-        .sheet(isPresented: $showNewPlaylistAlert) {
+        .sheet(isPresented: $showNewPlaylistAlert, onDismiss: {
+            if openLinkImportAfterDismiss {
+                openLinkImportAfterDismiss = false
+                store.prefilledLinkURL = ""
+                store.isLinkImportPresented = true
+            }
+        }) {
             NavigationStack {
                 VStack(alignment: .leading, spacing: 16) {
                     HStack(spacing: 10) {
@@ -683,9 +690,8 @@ struct LibraryView: View {
                             .background(Palette.surfaceElevated, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
 
                         Button {
+                            openLinkImportAfterDismiss = true
                             showNewPlaylistAlert = false
-                            store.prefilledLinkURL = ""
-                            store.isLinkImportPresented = true
                         } label: {
                             Image(systemName: "link.circle.fill")
                                 .font(.system(size: 30, weight: .semibold))

@@ -2696,11 +2696,13 @@ final class PlayerStore {
 
     // MARK: - Link Import (Stream or Download)
 
-    func importFromLink(urlString: String, downloadToLibrary: Bool, targetPlaylistTitle: String?) async {
-        let clean = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let parsed = URL(string: clean), parsed.scheme != nil else {
-            showToast("Введите корректную ссылку", systemImage: "exclamationmark.triangle", style: .error)
-            return
+    @discardableResult
+    func importFromLink(urlString: String, downloadToLibrary: Bool, targetPlaylistTitle: String?) async -> String? {
+        let clean = StreamExtractorClient.normalizeInputURL(urlString)
+        guard let parsed = URL(string: clean), let scheme = parsed.scheme?.lowercased(), scheme == "http" || scheme == "https" else {
+            let msg = "Введите корректную ссылку (http:// или https://)"
+            showToast(msg, systemImage: "exclamationmark.triangle", style: .error)
+            return msg
         }
 
         do {
@@ -2742,7 +2744,9 @@ final class PlayerStore {
                     let pl = createLocalPlaylist(title: title, initialSongIDs: savedIDs)
                     showToast("Сохранено в «\(pl.title)»: \(savedIDs.count)/\(playlistResp.items.count)", systemImage: "arrow.down.circle.fill", style: .success)
                 } else {
-                    showToast("Не удалось скачать треки из плейлиста", systemImage: "exclamationmark.triangle.fill", style: .error)
+                    let msg = "Не удалось скачать треки из плейлиста"
+                    showToast(msg, systemImage: "exclamationmark.triangle.fill", style: .error)
+                    return msg
                 }
             } else {
                 // Save imported link playlist into Library so it can be replayed or deleted later
@@ -2765,12 +2769,17 @@ final class PlayerStore {
                     playPlaylist(uri: pl.uri, songIDs: ids, startAt: 0, shuffled: false)
                     showToast("Сохранено в медиатеку: «\(pl.title)»", systemImage: "bookmark.fill", style: .success)
                 } else {
-                    showToast("Не удалось найти треки по ссылке", systemImage: "exclamationmark.triangle", style: .warning)
+                    let msg = "Не удалось найти треки по ссылке"
+                    showToast(msg, systemImage: "exclamationmark.triangle", style: .warning)
+                    return msg
                 }
             }
             schedulePersist()
+            return nil
         } catch {
-            showToast(error.localizedDescription, systemImage: "exclamationmark.triangle.fill", style: .error)
+            let msg = error.localizedDescription
+            showToast(msg, systemImage: "exclamationmark.triangle.fill", style: .error)
+            return msg
         }
     }
 

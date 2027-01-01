@@ -117,8 +117,22 @@ actor StreamExtractorClient {
 
     // MARK: - Public API (Native by default, Backend when configured)
 
+    static func normalizeInputURL(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        if let extracted = firstRegexCapture(pattern: #"(https?://\S+)"#, in: trimmed) {
+            return extracted.trimmingCharacters(in: CharacterSet(charactersIn: ".,;)>]\"'"))
+        }
+        let lower = trimmed.lowercased()
+        let bareDomains = ["youtu.be/", "youtube.com/", "www.youtube.com/", "music.youtube.com/", "m.youtube.com/", "soundcloud.com/", "www.soundcloud.com/", "m.soundcloud.com/", "on.soundcloud.com/", "music.yandex."]
+        if bareDomains.contains(where: { lower.hasPrefix($0) }) {
+            return "https://" + trimmed
+        }
+        return trimmed
+    }
+
     func fetchPlaylist(baseURL: String, targetURL: String) async throws -> BackendPlaylistResponse {
-        let clean = targetURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        let clean = Self.normalizeInputURL(targetURL)
         guard let url = URL(string: clean), let scheme = url.scheme?.lowercased(),
               scheme == "http" || scheme == "https" else {
             throw StreamExtractorError.invalidURL
@@ -220,7 +234,7 @@ actor StreamExtractorClient {
     }
 
     func resolveStream(baseURL: String, targetURL: String, mode: String = "stream") async throws -> ResolvedAudioStream {
-        let clean = targetURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        let clean = Self.normalizeInputURL(targetURL)
         guard let url = URL(string: clean), let scheme = url.scheme?.lowercased(),
               scheme == "http" || scheme == "https" else {
             throw StreamExtractorError.invalidURL
@@ -507,14 +521,6 @@ actor StreamExtractorClient {
             androidSdkVersion: nil
         ),
         InnerTubeProfile(
-            clientName: "TVHTML5_SIMPLY_EMBEDDED_PLAYER",
-            clientVersion: "2.0",
-            clientNameHeader: "85",
-            userAgent: "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version",
-            extraClientFields: [:],
-            androidSdkVersion: nil
-        ),
-        InnerTubeProfile(
             clientName: "ANDROID_VR",
             clientVersion: "1.65.10",
             clientNameHeader: "28",
@@ -526,6 +532,19 @@ actor StreamExtractorClient {
                 "osVersion": "12L"
             ],
             androidSdkVersion: 32
+        ),
+        InnerTubeProfile(
+            clientName: "IOS",
+            clientVersion: "19.45.4",
+            clientNameHeader: "5",
+            userAgent: "com.google.ios.youtube/19.45.4 (iPhone16,2; U; CPU iOS 18_1_0 like Mac OS X;)",
+            extraClientFields: [
+                "deviceMake": "Apple",
+                "deviceModel": "iPhone16,2",
+                "osName": "iPhone",
+                "osVersion": "18.1.0.22B83"
+            ],
+            androidSdkVersion: nil
         )
     ]
 
@@ -610,6 +629,20 @@ actor StreamExtractorClient {
                   let urlStr = format["url"] as? String,
                   let audioURL = URL(string: urlStr) else {
                 continue
+            }
+
+            // Probe a 1 KB range to make sure this profile's signed URL isn't rejected with 403
+            let sep = urlStr.contains("?") ? "&" : "?"
+            if let probeURL = URL(string: "\(urlStr)\(sep)range=0-1023") {
+                var probeReq = URLRequest(url: probeURL)
+                probeReq.timeoutInterval = 8
+                probeReq.setValue(profile.userAgent, forHTTPHeaderField: "User-Agent")
+                if let (_, probeResp) = try? await session.data(for: probeReq),
+                   let pHttp = probeResp as? HTTPURLResponse,
+                   pHttp.statusCode == 403 || pHttp.statusCode == 404 || pHttp.statusCode == 410 {
+                    lastReason = "Поток отклонил доступ (HTTP \(pHttp.statusCode))"
+                    continue
+                }
             }
 
             let vd = json["videoDetails"] as? [String: Any] ?? [:]
@@ -775,7 +808,7 @@ actor StreamExtractorClient {
     // MARK: - Native SoundCloud Parser
 
     private func fetchSoundCloudPlaylist(url: URL) async throws -> BackendPlaylistResponse {
-        let html = try await fetchText(url: url, userAgent: browserUA)
+        let html = try await fetchText(url: url, userAgent: desktopUA)
         guard let hydration = Self.extractSoundCloudHydration(from: html) else {
             throw StreamExtractorError.extractionFailed("SoundCloud: не удалось разобрать страницу")
         }
@@ -829,7 +862,7 @@ actor StreamExtractorClient {
     }
 
     private func resolveSoundCloudTrack(url: URL) async throws -> ResolvedAudioStream {
-        let html = try await fetchText(url: url, userAgent: browserUA)
+        let html = try await fetchText(url: url, userAgent: desktopUA)
         guard let hydration = Self.extractSoundCloudHydration(from: html),
               let sound = hydration.first(where: { ($0["hydratable"] as? String) == "sound" })?["data"] as? [String: Any] else {
             throw StreamExtractorError.extractionFailed("SoundCloud: трек не найден")
@@ -911,12 +944,12 @@ actor StreamExtractorClient {
             return cached
         }
         let scripts = Self.regexMatches(pattern: #"https://a-v2\.sndcdn\.com/assets/[^"]+\.js"#, in: html)
-        for scriptURLStr in scripts.reversed().prefix(8) {
+        for scriptURLStr in scripts.reversed().prefix(12) {
             guard let scriptURL = URL(string: scriptURLStr),
-                  let js = try? await fetchText(url: scriptURL, userAgent: browserUA) else {
+                  let js = try? await fetchText(url: scriptURL, userAgent: desktopUA) else {
                 continue
             }
-            if let match = Self.firstRegexCapture(pattern: #"client_id:"([a-zA-Z0-9]{20,40})""#, in: js) {
+            if let match = Self.firstRegexCapture(pattern: #"client_id\s*[:=]\s*["']([a-zA-Z0-9]{20,40})["']"#, in: js) {
                 cachedSoundCloudClientID = match
                 return match
             }
@@ -1046,8 +1079,10 @@ actor StreamExtractorClient {
     private static func extractSoundCloudHydration(from html: String) -> [[String: Any]]? {
         guard let marker = html.range(of: "window.__sc_hydration = ") else { return nil }
         let after = html[marker.upperBound...]
-        guard let end = after.range(of: ";</script>") else { return nil }
+        guard let end = after.range(of: "</script>") else { return nil }
         let jsonStr = String(after[..<end.lowerBound])
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: ";"))
         guard let data = jsonStr.data(using: .utf8),
               let arr = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
             return nil
