@@ -83,6 +83,8 @@ class YandexMusicApi(
             .build()
     }
 
+    private enum class RetryMarker { RETRY }
+
     private fun execute(request: Request, retries: Int = 2): JsonObject {
         var attempt = 0
         while (true) {
@@ -92,7 +94,7 @@ class YandexMusicApi(
                     if (retryable && attempt < retries) {
                         attempt++
                         Thread.sleep(if (attempt == 1) 300L else 800L)
-                        continue
+                        return@use RetryMarker.RETRY
                     }
                     throw YmError.HttpStatus(response.code)
                 }
@@ -213,7 +215,7 @@ class YandexMusicApi(
         val json = execute(makeRequest("/users/$uid/playlists/$kind"))
         val tracks = json.obj("result")?.arr("tracks") ?: return emptyList()
         return tracks.mapNotNull { item ->
-            val track = item.jsonObject.obj("track") ?: item
+            val track = item.jsonObject.obj("track") ?: item.jsonObject
             parseTrack(track)
         }
     }
@@ -243,7 +245,7 @@ class YandexMusicApi(
 
     fun searchArtistId(name: String): String? = runCatching {
         val json = execute(makeRequest("/search", query = mapOf("type" to "artist", "text" to name.trim(), "page" to "0")))
-        json.obj("result")?.obj("artists")?.arr("results")?.firstOrNull()?.let { it["id"].idString() }
+        json.obj("result")?.obj("artists")?.arr("results")?.firstOrNull()?.let { it.jsonObject["id"].idString() }
     }.getOrNull()
 
     fun fetchArtistCover(artistId: String?, name: String): String? {
@@ -254,7 +256,7 @@ class YandexMusicApi(
                 val results = json.obj("result")?.obj("artists")?.arr("results") ?: emptyList()
                 if (results.isNotEmpty()) {
                     val matched = if (!artistId.isNullOrEmpty()) {
-                        results.firstOrNull { it["id"].idString() == artistId }
+                        results.firstOrNull { it.jsonObject["id"].idString() == artistId }
                             ?: results.firstOrNull { it.jsonObject.str("name")?.equals(query, ignoreCase = true) == true }
                             ?: results.first()
                     } else {
@@ -290,24 +292,26 @@ class YandexMusicApi(
         val monthlyListeners = result.obj("stats")?.int("lastMonthListeners")
         val popularTracks = result.arr("popularTracks")?.mapNotNull { parseTrack(it.jsonObject) } ?: emptyList()
         val albums = result.arr("albums")?.mapNotNull { dict ->
-            val id = dict["id"].idString() ?: return@mapNotNull null
-            val title = dict.jsonObject.str("title") ?: "Альбом"
-            val artists = dict.jsonObject.arr("artists")?.mapNotNull { it.jsonObject.str("name") } ?: emptyList()
+            val d = dict.jsonObject
+            val id = d["id"].idString() ?: return@mapNotNull null
+            val title = d.str("title") ?: "Альбом"
+            val artists = d.arr("artists")?.mapNotNull { it.jsonObject.str("name") } ?: emptyList()
             val aName = if (artists.isEmpty()) name else artists.joinToString(", ")
             YmAlbumSummary(
                 id = id,
                 title = title,
                 artist = aName,
-                year = dict.jsonObject.int("year"),
-                trackCount = dict.jsonObject.int("trackCount") ?: 0,
-                coverRef = dict.jsonObject.str("coverUri")?.takeIf { it.isNotEmpty() }
+                year = d.int("year"),
+                trackCount = d.int("trackCount") ?: 0,
+                coverRef = d.str("coverUri")?.takeIf { it.isNotEmpty() }
                     ?.let { "https://" + it.replace("%%", "400x400") }
-                    ?: extractCoverUri(dict.jsonObject.obj("cover")),
+                    ?: extractCoverUri(d.obj("cover")),
             )
         } ?: emptyList()
         val similar = result.arr("similarArtists")?.mapNotNull { dict ->
-            val id = dict["id"].idString() ?: return@mapNotNull null
-            val sName = dict.jsonObject.str("name") ?: return@mapNotNull null
+            val d = dict.jsonObject
+            val id = d["id"].idString() ?: return@mapNotNull null
+            val sName = d.str("name") ?: return@mapNotNull null
             Song(
                 id = "ym_artist:$id:$sName",
                 uri = "ym_artist:$id:$sName",
@@ -483,8 +487,9 @@ class YandexMusicApi(
             var bestDurationDiff = Int.MAX_VALUE
 
             for (dict in results) {
-                if (dict.bool("available") == false) continue
-                val candidate = parseTrack(dict) ?: continue
+                val d = dict.jsonObject
+                if (d.bool("available") == false) continue
+                val candidate = parseTrack(d) ?: continue
                 val candId = candidate.ymId ?: continue
                 if (candId == origId || candidate.isExplicit != true) continue
                 val candTitleLower = candidate.title.lowercase()
@@ -547,7 +552,7 @@ class YandexMusicApi(
         val artists = dict.arr("artists") ?: JsonArray(emptyList())
         val artistNames = artists.mapNotNull { it.jsonObject.str("name") }
         val artist = if (artistNames.isEmpty()) "Неизвестный исполнитель" else artistNames.joinToString(", ")
-        val primaryArtistId = artists.firstOrNull()?.let { it["id"].idString() }
+        val primaryArtistId = artists.firstOrNull()?.let { it.jsonObject["id"].idString() }
         val albums = dict.arr("albums") ?: JsonArray(emptyList())
         val albumTitle = albums.firstOrNull()?.let { it.jsonObject.str("title") } ?: ""
         val durationMs = dict.int("durationMs") ?: 0
