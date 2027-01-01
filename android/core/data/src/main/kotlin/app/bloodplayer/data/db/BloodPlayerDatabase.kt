@@ -14,7 +14,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         PlaylistSongEntity::class,
         RecentEntity::class,
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class BloodPlayerDatabase : RoomDatabase() {
@@ -33,13 +33,20 @@ abstract class BloodPlayerDatabase : RoomDatabase() {
             }
         }
 
+        /** v2 → v3: добавлен coverRef для обложек плейлистов. */
+        private val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE playlists ADD COLUMN coverRef TEXT DEFAULT NULL")
+            }
+        }
+
         fun build(context: Context): BloodPlayerDatabase =
             Room.databaseBuilder(
                 context.applicationContext,
                 BloodPlayerDatabase::class.java,
                 "bloodplayer.db"
             )
-                .addMigrations(MIGRATION_1_2)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                 .build()
     }
 }

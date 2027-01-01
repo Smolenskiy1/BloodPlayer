@@ -18,8 +18,10 @@ android {
         applicationId = "app.bloodplayer"
         minSdk = 26
         targetSdk = 35
-        versionCode = releaseTag?.let(::parseVersionCode) ?: 1
+        val runNumber: Int = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull()?.coerceIn(0, 999) ?: 0
+        versionCode = releaseTag?.let { parseVersionCode(it) * 1000 + runNumber } ?: 1
         versionName = releaseTag?.removePrefix("v") ?: "0.1.0"
+        buildConfigField("long", "BUILD_TIME_MS", "${System.currentTimeMillis()}L")
         vectorDrawables {
             useSupportLibrary = true
         }
@@ -67,6 +69,7 @@ android {
     }
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 }
 

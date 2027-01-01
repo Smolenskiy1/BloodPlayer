@@ -52,6 +52,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -88,10 +90,12 @@ fun PlayerScreen(
 
     var showQueue by remember { mutableStateOf(false) }
     var showLyrics by remember { mutableStateOf(false) }
-    var showVisualizer by remember { mutableStateOf(false) }
+    var showVisualizer by remember { mutableStateOf(true) }
     var visualizerMode by remember { mutableStateOf(VisualizerMode.CIRCULAR_HALO) }
 
     val visualizerActive = showVisualizer && !energySaving
+    val fgPrimary = if (visualizerActive) Color.White else MaterialTheme.colorScheme.onSurface
+    val fgSecondary = if (visualizerActive) Color.White.copy(alpha = 0.78f) else MaterialTheme.colorScheme.onSurfaceVariant
 
     LaunchedEffect(state.connected, state.isPlaying) {
         while (state.connected && state.isPlaying) {
@@ -100,171 +104,231 @@ fun PlayerScreen(
         }
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
-            .padding(horizontal = 24.dp),
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            IconButton(onClick = onBack) {
-                Icon(Icons.Filled.ArrowBack, contentDescription = "Назад", tint = MaterialTheme.colorScheme.onSurface)
-            }
-            Spacer(modifier = Modifier.weight(1f))
-            IconButton(
-                onClick = { showVisualizer = !showVisualizer },
-                enabled = !energySaving,
-            ) {
-                Icon(
-                    Icons.Filled.AutoAwesome,
-                    contentDescription = "Визуализатор",
-                    tint = if (visualizerActive) BloodPalette.Blood else MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            IconButton(onClick = { showLyrics = true }, enabled = state.title.isNotBlank()) {
-                Icon(
-                    Icons.Filled.FormatQuote,
-                    contentDescription = "Текст песни",
-                    tint = if (showLyrics) BloodPalette.Blood else MaterialTheme.colorScheme.onSurface,
-                )
-            }
-            IconButton(onClick = onOpenEqualizer) {
-                Icon(Icons.Filled.Equalizer, contentDescription = "Эквалайзер", tint = MaterialTheme.colorScheme.onSurface)
-            }
-            IconButton(onClick = { showQueue = true }) {
-                Icon(Icons.Filled.QueueMusic, contentDescription = "Очередь", tint = MaterialTheme.colorScheme.onSurface)
-            }
-        }
-
-        Spacer(modifier = Modifier.weight(1f))
-
+    Box(modifier = Modifier.fillMaxSize()) {
+        // Слой 1: полноэкранный фон с эффектами позади обложки
         if (visualizerActive) {
+            VisualizerView(
+                mode = visualizerMode,
+                isPlaying = state.isPlaying,
+                modifier = Modifier.fillMaxSize(),
+            )
             Box(
                 modifier = Modifier
-                    .size(280.dp)
-                    .align(Alignment.CenterHorizontally)
-                    .clip(RoundedCornerShape(28.dp))
-                    .clickable { visualizerMode = visualizerMode.next() },
-            ) {
-                VisualizerView(
-                    mode = visualizerMode,
-                    isPlaying = state.isPlaying,
-                    modifier = Modifier.fillMaxSize(),
-                )
-                Text(
-                    text = visualizerMode.title,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = Color.White.copy(alpha = 0.9f),
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .padding(bottom = 12.dp)
-                        .background(Color.Black.copy(alpha = 0.45f), RoundedCornerShape(50))
-                        .padding(horizontal = 12.dp, vertical = 4.dp),
-                )
-            }
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                Color.Black.copy(alpha = 0.45f),
+                                Color.Black.copy(alpha = 0.16f),
+                                Color.Black.copy(alpha = 0.62f),
+                            ),
+                        ),
+                    ),
+            )
         } else {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(MaterialTheme.colorScheme.background)
+                    .background(
+                        Brush.radialGradient(
+                            colors = listOf(
+                                BloodPalette.Blood.copy(alpha = 0.18f),
+                                Color.Transparent,
+                            ),
+                            radius = 900f,
+                        ),
+                    ),
+            )
+        }
+
+        // Слой 2: элементы плеера поверх эффектов
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 24.dp),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(onClick = onBack) {
+                    Icon(Icons.Filled.ArrowBack, contentDescription = "Назад", tint = fgPrimary)
+                }
+                Spacer(modifier = Modifier.weight(1f))
+                IconButton(
+                    onClick = { showVisualizer = !showVisualizer },
+                    enabled = !energySaving,
+                ) {
+                    Icon(
+                        Icons.Filled.AutoAwesome,
+                        contentDescription = "Визуализатор",
+                        tint = if (visualizerActive) BloodPalette.Bright else fgSecondary,
+                    )
+                }
+                IconButton(onClick = { showLyrics = true }, enabled = state.title.isNotBlank()) {
+                    Icon(
+                        Icons.Filled.FormatQuote,
+                        contentDescription = "Текст песни",
+                        tint = if (showLyrics) BloodPalette.Bright else fgPrimary,
+                    )
+                }
+                IconButton(onClick = onOpenEqualizer) {
+                    Icon(Icons.Filled.Equalizer, contentDescription = "Эквалайзер", tint = fgPrimary)
+                }
+                IconButton(onClick = { showQueue = true }) {
+                    Icon(Icons.Filled.QueueMusic, contentDescription = "Очередь", tint = fgPrimary)
+                }
+            }
+
+            Spacer(modifier = Modifier.weight(1f))
+
             CoverImage(
                 coverRef = state.artworkUri,
                 seed = state.title,
                 size = 280.dp,
                 radius = 28.dp,
-                modifier = Modifier.align(Alignment.CenterHorizontally),
+                modifier = Modifier
+                    .align(Alignment.CenterHorizontally)
+                    .shadow(24.dp, RoundedCornerShape(28.dp)),
             )
-        }
 
-        Spacer(modifier = Modifier.size(32.dp))
-
-        Text(
-            text = state.title.ifBlank { "Ничего не играет" },
-            style = MaterialTheme.typography.displaySmall,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-            color = MaterialTheme.colorScheme.onSurface,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.fillMaxWidth(),
-        )
-        Text(
-            text = state.artist,
-            style = MaterialTheme.typography.bodyLarge,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.fillMaxWidth(),
-        )
-
-        Spacer(modifier = Modifier.weight(1f))
-
-        Slider(
-            value = state.positionMs.toFloat(),
-            onValueChange = { viewModel.seekTo(it.toLong()) },
-            valueRange = 0f..state.durationMs.coerceAtLeast(1).toFloat(),
-            enabled = state.durationMs > 0,
-        )
-        Row(modifier = Modifier.fillMaxWidth()) {
-            Text(
-                text = formatMs(state.positionMs),
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Spacer(modifier = Modifier.weight(1f))
-            Text(
-                text = formatMs(state.durationMs),
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(vertical = 16.dp),
-            horizontalArrangement = Arrangement.SpaceEvenly,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            IconButton(onClick = { viewModel.toggleShuffle() }, enabled = state.queueSize > 1) {
-                Icon(
-                    Icons.Filled.Shuffle,
-                    contentDescription = "Перемешать",
-                    tint = if (state.shuffle) BloodPalette.Blood else MaterialTheme.colorScheme.onSurfaceVariant,
+            if (visualizerActive) {
+                Spacer(modifier = Modifier.height(14.dp))
+                Text(
+                    text = visualizerMode.title,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = Color.White.copy(alpha = 0.92f),
+                    modifier = Modifier
+                        .align(Alignment.CenterHorizontally)
+                        .clip(RoundedCornerShape(50))
+                        .background(Color.Black.copy(alpha = 0.38f))
+                        .clickable { visualizerMode = visualizerMode.next() }
+                        .padding(horizontal = 14.dp, vertical = 5.dp),
                 )
             }
-            IconButton(onClick = { viewModel.previous() }, enabled = state.queueSize > 0) {
-                Icon(Icons.Filled.SkipPrevious, contentDescription = "Предыдущий", tint = MaterialTheme.colorScheme.onSurface)
-            }
-            FilledIconButton(
-                onClick = { viewModel.playPause() },
-                enabled = state.queueSize > 0,
-                modifier = Modifier.size(72.dp),
-                colors = IconButtonDefaults.filledIconButtonColors(
-                    containerColor = BloodPalette.Blood,
-                    contentColor = MaterialTheme.colorScheme.onPrimary,
-                ),
+
+            Spacer(modifier = Modifier.size(24.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(
-                    imageVector = if (state.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                    contentDescription = if (state.isPlaying) "Пауза" else "Играть",
-                    modifier = Modifier.size(36.dp),
+                Text(
+                    text = state.title.ifBlank { "Ничего не играет" },
+                    style = MaterialTheme.typography.displaySmall,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    color = fgPrimary,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.weight(1f, fill = false),
                 )
+                if (state.isExplicit) {
+                    Spacer(modifier = Modifier.size(8.dp))
+                    Text(
+                        text = "E",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = fgSecondary,
+                        modifier = Modifier
+                            .background(BloodPalette.ExplicitBg.copy(alpha = 0.28f), RoundedCornerShape(4.dp))
+                            .padding(horizontal = 5.dp, vertical = 1.dp),
+                    )
+                }
+                if (state.isLossless) {
+                    Spacer(modifier = Modifier.size(6.dp))
+                    Text(
+                        text = "FLAC",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = BloodPalette.FlacFg,
+                        modifier = Modifier
+                            .background(BloodPalette.FlacBg.copy(alpha = 0.85f), RoundedCornerShape(4.dp))
+                            .padding(horizontal = 5.dp, vertical = 1.dp),
+                    )
+                }
             }
-            IconButton(onClick = { viewModel.next() }, enabled = state.queueSize > 0) {
-                Icon(Icons.Filled.SkipNext, contentDescription = "Следующий", tint = MaterialTheme.colorScheme.onSurface)
-            }
-            IconButton(onClick = { viewModel.cycleRepeat() }, enabled = state.queueSize > 0) {
-                Icon(
-                    imageVector = if (state.repeat == 2) Icons.Filled.RepeatOne else Icons.Filled.Repeat,
-                    contentDescription = "Повтор",
-                    tint = if (state.repeat != 0) BloodPalette.Blood else MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        }
+            Text(
+                text = state.artist,
+                style = MaterialTheme.typography.bodyLarge,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                color = fgSecondary,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth(),
+            )
 
-        Spacer(modifier = Modifier.size(16.dp))
+            Spacer(modifier = Modifier.weight(1f))
+
+            Slider(
+                value = state.positionMs.toFloat(),
+                onValueChange = { viewModel.seekTo(it.toLong()) },
+                valueRange = 0f..state.durationMs.coerceAtLeast(1).toFloat(),
+                enabled = state.durationMs > 0,
+            )
+            Row(modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    text = formatMs(state.positionMs),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = fgSecondary,
+                )
+                Spacer(modifier = Modifier.weight(1f))
+                Text(
+                    text = formatMs(state.durationMs),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = fgSecondary,
+                )
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 16.dp),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(onClick = { viewModel.toggleShuffle() }, enabled = state.queueSize > 1) {
+                    Icon(
+                        Icons.Filled.Shuffle,
+                        contentDescription = "Перемешать",
+                        tint = if (state.shuffle) BloodPalette.Bright else fgSecondary,
+                    )
+                }
+                IconButton(onClick = { viewModel.previous() }, enabled = state.queueSize > 0) {
+                    Icon(Icons.Filled.SkipPrevious, contentDescription = "Предыдущий", tint = fgPrimary)
+                }
+                FilledIconButton(
+                    onClick = { viewModel.playPause() },
+                    enabled = state.queueSize > 0,
+                    modifier = Modifier.size(72.dp),
+                    colors = IconButtonDefaults.filledIconButtonColors(
+                        containerColor = BloodPalette.Blood,
+                        contentColor = Color.White,
+                    ),
+                ) {
+                    Icon(
+                        imageVector = if (state.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                        contentDescription = if (state.isPlaying) "Пауза" else "Играть",
+                        modifier = Modifier.size(36.dp),
+                    )
+                }
+                IconButton(onClick = { viewModel.next() }, enabled = state.queueSize > 0) {
+                    Icon(Icons.Filled.SkipNext, contentDescription = "Следующий", tint = fgPrimary)
+                }
+                IconButton(onClick = { viewModel.cycleRepeat() }, enabled = state.queueSize > 0) {
+                    Icon(
+                        imageVector = if (state.repeat == 2) Icons.Filled.RepeatOne else Icons.Filled.Repeat,
+                        contentDescription = "Повтор",
+                        tint = if (state.repeat != 0) BloodPalette.Bright else fgSecondary,
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.size(16.dp))
+        }
     }
 
     if (showQueue) {

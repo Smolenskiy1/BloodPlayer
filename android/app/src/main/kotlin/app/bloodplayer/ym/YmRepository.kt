@@ -72,27 +72,40 @@ class YmRepository(
             _account.value = user
             val uid = user.uid
 
-            // 1. «Мне нравится» (Яндекс): чанки, первые 50 — сразу.
+            // 1. «Мне нравится» (Яндекс): чанки, первые 50 — сразу, с прогрессивным сохранением.
             val likedIds = api.fetchLikedTrackIds(uid)
             val likedSongs = mutableListOf<Song>()
-            api.fetchTracksBatch(likedIds) { _, songs -> likedSongs += songs }
-            songRepository.upsertAll(likedSongs)
-            playlistRepository.upsertYmPlaylist(
-                id = "ym:liked",
-                name = "Мне нравится (Яндекс)",
-                songIds = likedSongs.map { it.id },
-            )
-
-            // 2. Плейлисты пользователя.
-            val metas = api.fetchUserPlaylists(uid)
-            for (meta in metas) {
-                val songs = api.fetchPlaylistTracks(uid, meta.kind)
+            api.fetchTracksBatch(likedIds) { _, songs ->
                 songRepository.upsertAll(songs)
+                likedSongs += songs
+            }
+            if (likedSongs.isNotEmpty()) {
                 playlistRepository.upsertYmPlaylist(
-                    id = meta.uri,
-                    name = meta.title,
-                    songIds = songs.map { it.id },
+                    id = "ym:liked",
+                    name = "Мне нравится (Яндекс)",
+                    songIds = likedSongs.map { it.id },
+                    coverRef = likedSongs.firstOrNull()?.coverRef,
                 )
+            }
+
+            // 2. Плейлисты пользователя + понравившиеся (чужие) плейлисты.
+            val ownMetas = runCatching { api.fetchUserPlaylists(uid) }.getOrDefault(emptyList())
+            val likedMetas = runCatching { api.fetchLikedPlaylists(uid) }.getOrDefault(emptyList())
+            val metas = (ownMetas + likedMetas).distinctBy { it.uri }
+
+            for (meta in metas) {
+                runCatching {
+                    val songs = api.fetchPlaylistTracks(meta.ownerUid, meta.kind)
+                    if (songs.isNotEmpty()) {
+                        songRepository.upsertAll(songs)
+                    }
+                    playlistRepository.upsertYmPlaylist(
+                        id = meta.uri,
+                        name = meta.title,
+                        songIds = songs.map { it.id },
+                        coverRef = meta.coverRef ?: songs.firstOrNull()?.coverRef,
+                    )
+                }
             }
             Result.success(Unit)
         } catch (e: Exception) {
@@ -118,7 +131,11 @@ class YmRepository(
         val ymId = song.ymId ?: return@withContext null
         runCatching {
             val altId = api.findExplicitAlternative(song) ?: ymId
-            api.resolveStream(altId).urls.firstOrNull()
+            val resolved = api.resolveStream(altId)
+            if (resolved.isLossless) {
+                songRepository.markLossless(song.id)
+            }
+            resolved.urls.firstOrNull()
         }.getOrNull()
     }
 

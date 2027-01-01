@@ -81,6 +81,8 @@ fun LibraryScreen(
 ) {
     val filter by libraryViewModel.filter.collectAsState()
     val query by libraryViewModel.searchQuery.collectAsState()
+    val allSongs by libraryViewModel.songs.collectAsState()
+    val songsById = remember(allSongs) { allSongs.associateBy { it.id } }
     val songs by libraryViewModel.filteredSongs.collectAsState()
     val localMatches by libraryViewModel.filteredLocalSongs.collectAsState()
     val ymMatches by libraryViewModel.ymSearchMatches.collectAsState()
@@ -89,8 +91,8 @@ fun LibraryScreen(
     val playlists by libraryViewModel.visiblePlaylists.collectAsState()
     val playlistMatches by libraryViewModel.filteredPlaylists.collectAsState()
     val albumMatches by libraryViewModel.filteredAlbums.collectAsState()
-    val albums by libraryViewModel.albums.collectAsState()
-    val artists by libraryViewModel.artists.collectAsState()
+    val albumEntries by libraryViewModel.albumEntries.collectAsState()
+    val artistEntries by libraryViewModel.artistEntries.collectAsState()
     val offlineIds by libraryViewModel.offlineIds.collectAsState()
     val downloadingIds by libraryViewModel.downloadingIds.collectAsState()
     val offlineMode by libraryViewModel.offlineMode.collectAsState()
@@ -204,6 +206,7 @@ fun LibraryScreen(
                 albumMatches = albumMatches,
                 localMatches = localMatches,
                 ymMatches = ymMatches,
+                songsById = songsById,
                 ymEnabled = ymEnabled,
                 ymSearching = ymSearching,
                 offlineIds = offlineIds,
@@ -258,14 +261,21 @@ fun LibraryScreen(
 
                 LibraryFilter.PLAYLISTS, LibraryFilter.HIDDEN -> PlaylistList(
                     playlists = playlists,
+                    songsById = songsById,
                     showOfflineRow = filter == LibraryFilter.PLAYLISTS && offlineIds.isNotEmpty(),
                     offlineCount = offlineIds.size,
                     onOpen = onOpenPlaylist,
                     onMenu = { playlistMenu = it },
                 )
 
-                LibraryFilter.ALBUMS -> TextList(items = albums)
-                LibraryFilter.ARTISTS -> TextList(items = artists)
+                LibraryFilter.ALBUMS -> AlbumList(
+                    albums = albumEntries,
+                    onPlay = { playerViewModel.playSongs(it.songs) },
+                )
+                LibraryFilter.ARTISTS -> ArtistList(
+                    artists = artistEntries,
+                    onPlay = { playerViewModel.playSongs(it.songs) },
+                )
             }
         }
     }
@@ -363,6 +373,7 @@ private fun UnifiedSearchResults(
     albumMatches: List<LibraryAlbum>,
     localMatches: List<Song>,
     ymMatches: List<Song>,
+    songsById: Map<String, Song>,
     ymEnabled: Boolean,
     ymSearching: Boolean,
     offlineIds: Set<String>,
@@ -382,19 +393,26 @@ private fun UnifiedSearchResults(
         if (playlistMatches.isNotEmpty()) {
             item { SearchSectionTitle("Плейлисты") }
             items(playlistMatches, key = { "pl:${it.id}" }) { pl ->
+                val firstSong = pl.songIds.firstNotNullOfOrNull { songsById[it] }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clickable { onOpenPlaylist(pl.id) }
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(Icons.Filled.PlayArrow, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    CoverImage(
+                        coverRef = pl.coverRef ?: firstSong?.coverRef,
+                        ymId = firstSong?.ymId,
+                        seed = pl.name,
+                        size = 48.dp,
+                        radius = 8.dp,
+                    )
                     Spacer(modifier = Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(pl.name, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(
-                            if (pl.id.startsWith("ym:")) "Плейлист · Я.Музыка" else "Плейлист · ${pl.songIds.size} треков",
+                            if (pl.id.startsWith("ym:")) "Плейлист · Я.Музыка · ${pl.songIds.size} треков" else "Плейлист · ${pl.songIds.size} треков",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -598,6 +616,7 @@ private fun SongList(
 @Composable
 private fun PlaylistList(
     playlists: List<Playlist>,
+    songsById: Map<String, Song>,
     showOfflineRow: Boolean,
     offlineCount: Int,
     onOpen: (String) -> Unit,
@@ -610,10 +629,23 @@ private fun PlaylistList(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clickable { onOpen(PlaylistRepository.OFFLINE_PLAYLIST_ID) }
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = BloodPalette.Success)
+                    Box(
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(BloodPalette.Success.copy(alpha = 0.16f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            Icons.Filled.CheckCircle,
+                            contentDescription = null,
+                            tint = BloodPalette.Success,
+                            modifier = Modifier.size(26.dp),
+                        )
+                    }
                     Spacer(modifier = Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
@@ -635,14 +667,21 @@ private fun PlaylistList(
             item { EmptyHint("Плейлистов пока нет") }
         }
         items(playlists, key = { it.id }) { playlist ->
+            val firstSong = playlist.songIds.firstNotNullOfOrNull { songsById[it] }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clickable { onOpen(playlist.id) }
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(Icons.Filled.PlayArrow, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                CoverImage(
+                    coverRef = playlist.coverRef ?: firstSong?.coverRef,
+                    ymId = firstSong?.ymId,
+                    seed = playlist.name,
+                    size = 48.dp,
+                    radius = 8.dp,
+                )
                 Spacer(modifier = Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
@@ -666,21 +705,96 @@ private fun PlaylistList(
 }
 
 @Composable
-private fun TextList(items: List<String>) {
-    if (items.isEmpty()) {
+private fun AlbumList(
+    albums: List<LibraryAlbum>,
+    onPlay: (LibraryAlbum) -> Unit,
+) {
+    if (albums.isEmpty()) {
         EmptyHint("Пусто")
         return
     }
     LazyColumn {
-        items(items) { item ->
-            Text(
-                text = item,
-                style = MaterialTheme.typography.bodyLarge,
-                color = MaterialTheme.colorScheme.onSurface,
+        items(albums, key = { "${it.name}:${it.artist}" }) { album ->
+            val first = album.songs.firstOrNull { !it.coverRef.isNullOrBlank() } ?: album.songs.firstOrNull()
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
-            )
+                    .clickable { onPlay(album) }
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                CoverImage(
+                    coverRef = first?.coverRef,
+                    ymId = first?.ymId,
+                    seed = album.name,
+                    size = 48.dp,
+                    radius = 8.dp,
+                )
+                Spacer(modifier = Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = album.name,
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = "${album.artist} · ${album.songs.size} треков",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ArtistList(
+    artists: List<LibraryArtist>,
+    onPlay: (LibraryArtist) -> Unit,
+) {
+    if (artists.isEmpty()) {
+        EmptyHint("Пусто")
+        return
+    }
+    LazyColumn {
+        items(artists, key = { it.name.lowercase() }) { artist ->
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onPlay(artist) }
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                CoverImage(
+                    coverRef = artist.coverRef,
+                    ymId = artist.ymId,
+                    seed = artist.name,
+                    size = 48.dp,
+                    radius = 24.dp,
+                )
+                Spacer(modifier = Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = artist.name,
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = "${artist.songs.size} треков",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
         }
     }
 }

@@ -22,6 +22,12 @@ interface SongDao {
     @Upsert
     suspend fun upsertAll(songs: List<SongEntity>)
 
+    @Query("UPDATE songs SET isLossless = 1 WHERE id = :id")
+    suspend fun markLossless(id: String)
+
+    @Query("SELECT id FROM songs WHERE isLossless = 1")
+    suspend fun losslessIds(): List<String>
+
     @Query("DELETE FROM songs WHERE id = :id")
     suspend fun deleteById(id: String)
 }

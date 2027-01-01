@@ -10,4 +10,5 @@ data class Playlist(
     val isHidden: Boolean = false,
     val createdAt: Long,
     val songIds: List<String> = emptyList(),
+    val coverRef: String? = null,
 )

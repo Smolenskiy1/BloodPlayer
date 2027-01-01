@@ -111,7 +111,10 @@ fun BloodPlayerApp() {
                 modifier = Modifier.padding(innerPadding),
             ) {
                 composable(Destination.Home.route) {
-                    HomeScreen(playerViewModel = playerViewModel)
+                    HomeScreen(
+                        playerViewModel = playerViewModel,
+                        onOpenPlaylist = { id -> navController.navigate(Routes.playlist(id)) },
+                    )
                 }
                 composable(Destination.Library.route) {
                     LibraryScreen(

@@ -44,6 +44,7 @@ fun PlaylistEntity.toDomain(songIds: List<String>): Playlist = Playlist(
     isHidden = isHidden,
     createdAt = createdAt,
     songIds = songIds,
+    coverRef = coverRef,
 )
 
 fun PlaylistSongEntity.isFor(playlistId: String): Boolean = this.playlistId == playlistId

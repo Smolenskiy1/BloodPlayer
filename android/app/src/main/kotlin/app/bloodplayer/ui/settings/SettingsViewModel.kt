@@ -3,13 +3,18 @@ package app.bloodplayer.ui.settings
 import android.app.Application
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import app.bloodplayer.BloodPlayerApplication
+import app.bloodplayer.BuildConfig
 import app.bloodplayer.model.AppTheme
 import app.bloodplayer.network.AppUpdateInfo
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -17,7 +22,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
-/** Настройки: тема, экономия энергии, офлайн-режим, кэш, автообновление APK. */
+/** Настройки: тема, экономия энергии, локальная музыка, офлайн-режим, кэш, автообновление APK. */
 class SettingsViewModel(app: Application) : AndroidViewModel(app) {
 
     private val container = (app as BloodPlayerApplication).container
@@ -34,6 +39,12 @@ class SettingsViewModel(app: Application) : AndroidViewModel(app) {
     val offlineIds: StateFlow<Set<String>> = container.offlineManager.offlineIds
     val offlineBytes: StateFlow<Long> = container.offlineManager.offlineBytes
     val cacheBytes: StateFlow<Long> = container.offlineManager.cacheBytes
+
+    private val _localScanBusy = MutableStateFlow(false)
+    val localScanBusy: StateFlow<Boolean> = _localScanBusy.asStateFlow()
+
+    private val _localScanStatus = MutableStateFlow<String?>(null)
+    val localScanStatus: StateFlow<String?> = _localScanStatus.asStateFlow()
 
     private val _updateChecking = MutableStateFlow(false)
     val updateChecking: StateFlow<Boolean> = _updateChecking.asStateFlow()
@@ -75,19 +86,72 @@ class SettingsViewModel(app: Application) : AndroidViewModel(app) {
         container.offlineManager.refreshSizes()
     }
 
+    fun rescanMediaStore(context: Context) {
+        if (_localScanBusy.value) return
+        viewModelScope.launch {
+            _localScanBusy.value = true
+            _localScanStatus.value = "Сканирую устройство…"
+            runCatching { container.songRepository.scanFromMediaStore(context) }
+                .onSuccess { count ->
+                    _localScanStatus.value = if (count > 0) "Найдено треков: $count" else "Локальные треки не найдены"
+                }
+                .onFailure { e ->
+                    _localScanStatus.value = e.message ?: "Ошибка сканирования"
+                }
+            _localScanBusy.value = false
+        }
+    }
+
+    fun importFolder(context: Context, treeUri: Uri) {
+        if (_localScanBusy.value) return
+        viewModelScope.launch {
+            _localScanBusy.value = true
+            _localScanStatus.value = "Импортирую папку…"
+            runCatching { container.songRepository.scanFolderTree(context, treeUri) }
+                .onSuccess { count ->
+                    _localScanStatus.value = if (count > 0) "Добавлено треков: $count" else "В папке не найдено аудиофайлов"
+                }
+                .onFailure { e ->
+                    _localScanStatus.value = e.message ?: "Не удалось прочитать папку"
+                }
+            _localScanBusy.value = false
+        }
+    }
+
+    fun importAudioFiles(context: Context, uris: List<Uri>) {
+        if (uris.isEmpty() || _localScanBusy.value) return
+        viewModelScope.launch {
+            _localScanBusy.value = true
+            _localScanStatus.value = "Добавляю треки…"
+            runCatching { container.songRepository.importAudioUris(context, uris) }
+                .onSuccess { count ->
+                    _localScanStatus.value = if (count > 0) "Добавлено треков: $count" else "Не удалось импортировать файлы"
+                }
+                .onFailure { e ->
+                    _localScanStatus.value = e.message ?: "Ошибка импорта файлов"
+                }
+            _localScanBusy.value = false
+        }
+    }
+
     fun checkForUpdates(context: Context) {
         if (_updateChecking.value) return
         viewModelScope.launch {
             _updateChecking.value = true
             _updateStatus.value = "Проверяю обновления на GitHub…"
             val current = currentVersionName(context)
-            container.updateChecker.checkLatest(current)
+            container.updateChecker.checkLatest(current, BuildConfig.BUILD_TIME_MS)
                 .onSuccess { info ->
                     _availableUpdate.value = info
-                    _updateStatus.value = if (info != null) {
-                        "Доступна версия v${info.version} (сейчас $current)"
-                    } else {
-                        "Установлена актуальная версия ($current)"
+                    _updateStatus.value = when {
+                        info == null -> "Установлена актуальная версия ($current)"
+                        info.isNewer && !info.isSameVersionRebuild ->
+                            "Доступна версия v${info.version} (сейчас $current)"
+                        info.isNewer && info.isSameVersionRebuild -> {
+                            val formatted = formatBuildTime(info.assetUpdatedAtMs)
+                            "Доступна новая сборка v${info.version} (от $formatted)"
+                        }
+                        else -> "Установлена актуальная сборка v$current"
                     }
                 }
                 .onFailure { e ->
@@ -95,6 +159,13 @@ class SettingsViewModel(app: Application) : AndroidViewModel(app) {
                 }
             _updateChecking.value = false
         }
+    }
+
+    private fun formatBuildTime(ms: Long): String {
+        if (ms <= 0L) return "недавно"
+        return runCatching {
+            SimpleDateFormat("dd.MM HH:mm", Locale.getDefault()).format(Date(ms))
+        }.getOrDefault("недавно")
     }
 
     fun downloadAndInstallUpdate(context: Context) {

@@ -1,10 +1,14 @@
 package app.bloodplayer.ui.settings
 
+import android.Manifest
 import android.annotation.SuppressLint
+import android.os.Build
 import android.webkit.CookieManager
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -69,11 +73,35 @@ fun SettingsScreen(
     val offlineIds by settingsViewModel.offlineIds.collectAsState()
     val offlineBytes by settingsViewModel.offlineBytes.collectAsState()
     val cacheBytes by settingsViewModel.cacheBytes.collectAsState()
+    val localScanBusy by settingsViewModel.localScanBusy.collectAsState()
+    val localScanStatus by settingsViewModel.localScanStatus.collectAsState()
     val updateChecking by settingsViewModel.updateChecking.collectAsState()
     val updateInstalling by settingsViewModel.updateInstalling.collectAsState()
     val availableUpdate by settingsViewModel.availableUpdate.collectAsState()
     val updateStatus by settingsViewModel.updateStatus.collectAsState()
     val context = LocalContext.current
+
+    val audioPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) {
+            settingsViewModel.rescanMediaStore(context)
+        }
+    }
+    val folderPickerLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree(),
+    ) { uri ->
+        if (uri != null) {
+            settingsViewModel.importFolder(context, uri)
+        }
+    }
+    val filesPickerLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenMultipleDocuments(),
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            settingsViewModel.importAudioFiles(context, uris)
+        }
+    }
 
     val ymEnabled by ymViewModel.moduleEnabled.collectAsState()
     val account by ymViewModel.account.collectAsState()
@@ -160,6 +188,51 @@ fun SettingsScreen(
             }
             OutlinedButton(onClick = onOpenEqualizer) {
                 Text("Открыть")
+            }
+        }
+
+        HorizontalDivider(modifier = Modifier.padding(vertical = 16.dp))
+
+        SectionLabel("Локальная музыка")
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = localScanStatus ?: "Сканирование устройства, выбор папки или отдельных аудиофайлов",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = {
+                        val perm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            Manifest.permission.READ_MEDIA_AUDIO
+                        } else {
+                            Manifest.permission.READ_EXTERNAL_STORAGE
+                        }
+                        audioPermissionLauncher.launch(perm)
+                    },
+                    enabled = !localScanBusy,
+                ) {
+                    Text(if (localScanBusy) "Сканирую…" else "Сканировать")
+                }
+                OutlinedButton(
+                    onClick = { folderPickerLauncher.launch(null) },
+                    enabled = !localScanBusy,
+                ) {
+                    Text("Выбрать папку")
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                    onClick = { filesPickerLauncher.launch(arrayOf("audio/*")) },
+                    enabled = !localScanBusy,
+                ) {
+                    Text("Добавить треки")
+                }
             }
         }
 
@@ -285,9 +358,19 @@ fun SettingsScreen(
                 ) {
                     Text(if (updateChecking) "Проверяю…" else "Проверить")
                 }
-                if (availableUpdate != null && !updateInstalling) {
-                    Button(onClick = { settingsViewModel.downloadAndInstallUpdate(context) }) {
-                        Text("Установить v${availableUpdate!!.version}")
+                val u = availableUpdate
+                if (u != null && !updateInstalling) {
+                    if (u.isNewer) {
+                        Button(onClick = { settingsViewModel.downloadAndInstallUpdate(context) }) {
+                            Text(
+                                if (u.isSameVersionRebuild) "Обновить сборку"
+                                else "Установить v${u.version}",
+                            )
+                        }
+                    } else {
+                        TextButton(onClick = { settingsViewModel.downloadAndInstallUpdate(context) }) {
+                            Text("Переустановить v${u.version}")
+                        }
                     }
                 }
             }

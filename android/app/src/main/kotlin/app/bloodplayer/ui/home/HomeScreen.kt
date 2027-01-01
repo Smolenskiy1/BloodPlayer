@@ -21,8 +21,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import app.bloodplayer.model.Playlist
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -78,6 +80,7 @@ import kotlin.math.sin
 @Composable
 fun HomeScreen(
     playerViewModel: PlayerViewModel,
+    onOpenPlaylist: (String) -> Unit = {},
     homeViewModel: HomeViewModel = viewModel(),
     ymViewModel: YmViewModel = viewModel(),
 ) {
@@ -85,6 +88,10 @@ fun HomeScreen(
     val recent by homeViewModel.recent.collectAsState()
     val albums by homeViewModel.albums.collectAsState()
     val songs by homeViewModel.songs.collectAsState()
+    val songsById by homeViewModel.songsById.collectAsState()
+    val ymPlaylists by homeViewModel.ymPlaylists.collectAsState()
+    val ymChart by homeViewModel.ymChart.collectAsState()
+    val artists by homeViewModel.artists.collectAsState()
 
     val ymEnabled by ymViewModel.moduleEnabled.collectAsState()
     val ymAccount by ymViewModel.account.collectAsState()
@@ -176,7 +183,49 @@ fun HomeScreen(
                 }
             }
 
-            if (recent.isEmpty() && albums.isEmpty()) {
+            // Полка «Яндекс Музыка · Плейлисты»
+            if (ymEnabled && ymPlaylists.isNotEmpty()) {
+                SectionTitle("Яндекс Музыка · Плейлисты")
+                LazyRow(contentPadding = PaddingValues(horizontal = 16.dp)) {
+                    items(ymPlaylists, key = { it.id }) { pl ->
+                        val firstSong = pl.songIds.firstNotNullOfOrNull { songsById[it] }
+                        PlaylistCard(
+                            playlist = pl,
+                            coverRef = pl.coverRef ?: firstSong?.coverRef,
+                            ymId = firstSong?.ymId,
+                            onClick = { onOpenPlaylist(pl.id) },
+                        )
+                    }
+                }
+            }
+
+            // Полка «Новое и популярное» (чарт Яндекс Музыки)
+            if (ymEnabled && ymChart.isNotEmpty()) {
+                SectionTitle("Новое и популярное")
+                LazyRow(contentPadding = PaddingValues(horizontal = 16.dp)) {
+                    itemsIndexed(ymChart, key = { idx, s -> "${s.id}:$idx" }) { index, song ->
+                        SongCard(
+                            song = song,
+                            onClick = { playerViewModel.playSongs(ymChart, startIndex = index) },
+                        )
+                    }
+                }
+            }
+
+            // Полка «Авторы» (круглые аватарки)
+            if (artists.isNotEmpty()) {
+                SectionTitle("Авторы")
+                LazyRow(contentPadding = PaddingValues(horizontal = 16.dp)) {
+                    items(artists, key = { it.name.lowercase() }) { artist ->
+                        ArtistCircleCard(
+                            artist = artist,
+                            onClick = { playerViewModel.playSongs(artist.songs) },
+                        )
+                    }
+                }
+            }
+
+            if (recent.isEmpty() && albums.isEmpty() && !(ymEnabled && ymPlaylists.isNotEmpty()) && !(ymEnabled && ymChart.isNotEmpty())) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -496,6 +545,76 @@ private fun AlbumCard(album: Album, onClick: () -> Unit) {
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+@Composable
+private fun PlaylistCard(
+    playlist: Playlist,
+    coverRef: String?,
+    ymId: String?,
+    onClick: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .padding(end = 12.dp)
+            .clickable(onClick = onClick)
+            .width(140.dp),
+    ) {
+        CoverImage(
+            coverRef = coverRef,
+            ymId = ymId,
+            seed = playlist.name,
+            size = 140.dp,
+            radius = 14.dp,
+        )
+        Spacer(modifier = Modifier.height(6.dp))
+        Text(
+            text = playlist.name,
+            style = MaterialTheme.typography.bodyMedium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            color = MaterialTheme.colorScheme.onSurface,
+        )
+        Text(
+            text = "${playlist.songIds.size} треков",
+            style = MaterialTheme.typography.bodyMedium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+@Composable
+private fun ArtistCircleCard(
+    artist: HomeArtist,
+    onClick: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .padding(end = 14.dp)
+            .clickable(onClick = onClick)
+            .width(110.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        CoverImage(
+            coverRef = artist.coverRef,
+            ymId = artist.ymId,
+            seed = artist.name,
+            size = 110.dp,
+            radius = 55.dp,
+        )
+        Spacer(modifier = Modifier.height(6.dp))
+        Text(
+            text = artist.name,
+            style = MaterialTheme.typography.bodyMedium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.Center,
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.fillMaxWidth(),
         )
     }
 }

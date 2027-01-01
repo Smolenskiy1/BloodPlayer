@@ -28,6 +28,7 @@ data class PlaylistEntity(
     val name: String,
     val isHidden: Boolean = false,
     val createdAt: Long,
+    val coverRef: String? = null,
 )
 
 @Entity(tableName = "playlist_songs", primaryKeys = ["playlistId", "position"])

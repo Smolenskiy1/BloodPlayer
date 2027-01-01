@@ -61,11 +61,26 @@ class PlaylistRepository(
      * Плейлист Яндекс Музыки (id = URI `ym:pl:...` / `ym:liked`): пересоздание состава.
      * Скрытые (isHidden) сохраняются и не возвращаются после повторного синка.
      */
-    suspend fun upsertYmPlaylist(id: String, name: String, songIds: List<String>, hidden: Boolean = false) {
+    suspend fun upsertYmPlaylist(
+        id: String,
+        name: String,
+        songIds: List<String>,
+        hidden: Boolean = false,
+        coverRef: String? = null,
+    ) {
         val existing = playlistDao.byId(id)
         val keepHidden = existing?.isHidden ?: hidden
         val createdAt = existing?.createdAt ?: System.currentTimeMillis()
-        playlistDao.insert(PlaylistEntity(id = id, name = name, isHidden = keepHidden, createdAt = createdAt))
+        val keepCover = coverRef ?: existing?.coverRef
+        playlistDao.insert(
+            PlaylistEntity(
+                id = id,
+                name = name,
+                isHidden = keepHidden,
+                createdAt = createdAt,
+                coverRef = keepCover,
+            )
+        )
         if (songIds.isNotEmpty()) {
             playlistSongDao.deleteForPlaylist(id)
             songIds.forEachIndexed { index, songId ->

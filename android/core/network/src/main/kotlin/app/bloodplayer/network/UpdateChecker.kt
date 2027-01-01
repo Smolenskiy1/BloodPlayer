@@ -15,10 +15,14 @@ data class AppUpdateInfo(
     val version: String,
     val downloadUrl: String,
     val releaseNotes: String,
+    val isSameVersionRebuild: Boolean = false,
+    val assetUpdatedAtMs: Long = 0L,
+    val isNewer: Boolean = true,
 )
 
 /**
  * Проверка и скачивание обновлений APK через GitHub Releases API (Этап 6).
+ * Поддерживает обнаружение новых сборок даже с тем же номером версии (по `updated_at` ассета).
  */
 class UpdateChecker(
     private val repo: String = "Smolenskiy1/BloodPlayer",
@@ -34,7 +38,10 @@ class UpdateChecker(
         .followRedirects(true)
         .build()
 
-    suspend fun checkLatest(currentVersion: String): Result<AppUpdateInfo?> = withContext(Dispatchers.IO) {
+    suspend fun checkLatest(
+        currentVersion: String,
+        currentBuildTimeMs: Long = 0L,
+    ): Result<AppUpdateInfo?> = withContext(Dispatchers.IO) {
         runCatching {
             val req = Request.Builder()
                 .url("https://api.github.com/repos/$repo/releases/latest")
@@ -47,21 +54,34 @@ class UpdateChecker(
                 val body = resp.body?.string() ?: error("Пустой ответ GitHub API")
                 val obj = json.parseToJsonElement(body).jsonObject
                 val tag = obj["tag_name"]?.jsonPrimitive?.content.orEmpty().removePrefix("v")
-                if (tag.isBlank() || compareSemver(tag, currentVersion) <= 0) {
+                if (tag.isBlank()) {
                     return@runCatching null
                 }
                 val notes = obj["body"]?.jsonPrimitive?.content.orEmpty()
                 val assets = obj["assets"]?.jsonArray.orEmpty()
-                val apkUrl = assets
+                val apkAsset = assets
                     .mapNotNull { it.jsonObject }
                     .firstOrNull { it["name"]?.jsonPrimitive?.content.orEmpty().endsWith(".apk") }
-                    ?.get("browser_download_url")?.jsonPrimitive?.content
                     ?: return@runCatching null
+                val apkUrl = apkAsset["browser_download_url"]?.jsonPrimitive?.content
+                    ?: return@runCatching null
+                val updatedAtStr = apkAsset["updated_at"]?.jsonPrimitive?.content.orEmpty()
+                val assetUpdatedAtMs = runCatching {
+                    if (updatedAtStr.isBlank()) 0L else java.time.Instant.parse(updatedAtStr).toEpochMilli()
+                }.getOrDefault(0L)
+
+                val cmp = compareSemver(tag, currentVersion)
+                val isNewerVersion = cmp > 0
+                val isNewerBuild = cmp == 0 && assetUpdatedAtMs > 0L &&
+                    (currentBuildTimeMs <= 0L || assetUpdatedAtMs > currentBuildTimeMs + 120_000L)
 
                 AppUpdateInfo(
                     version = tag,
                     downloadUrl = apkUrl,
                     releaseNotes = notes,
+                    isSameVersionRebuild = !isNewerVersion && isNewerBuild,
+                    assetUpdatedAtMs = assetUpdatedAtMs,
+                    isNewer = isNewerVersion || isNewerBuild,
                 )
             }
         }

@@ -3,6 +3,7 @@ package app.bloodplayer.player
 import android.app.Application
 import android.content.ComponentName
 import android.net.Uri
+import android.os.Bundle
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -34,6 +35,8 @@ data class PlayerUiState(
     val repeat: Int = Player.REPEAT_MODE_OFF,
     val queueSize: Int = 0,
     val errorMessage: String? = null,
+    val isExplicit: Boolean = false,
+    val isLossless: Boolean = false,
 )
 
 /**
@@ -95,6 +98,8 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
             shuffle = c.shuffleModeEnabled,
             repeat = c.repeatMode,
             queueSize = c.mediaItemCount,
+            isExplicit = c.currentMediaItem?.mediaMetadata?.extras?.getBoolean("isExplicit", false) ?: false,
+            isLossless = c.currentMediaItem?.mediaMetadata?.extras?.getBoolean("isLossless", false) ?: false,
         )
     }
 
@@ -172,15 +177,24 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     private suspend fun Song.toPlayableMediaItem(offlineOn: Boolean): MediaItem? {
         val localCover = ymId?.takeIf { it.isNotBlank() }?.let { container.offlineManager.localCoverFor(it) }
         var resolvedArtwork = localCover?.let { Uri.fromFile(it) } ?: coverRef?.let { Uri.parse(it) }
+        var effectiveLossless = this.isLossless
         val resolvedUri = when {
             uri.startsWith("ym:") -> {
                 val localFile = ymId?.takeIf { it.isNotBlank() }?.let { container.offlineManager.localFileFor(it) }
                 if (localFile != null) {
+                    if (localFile.extension.lowercase() in setOf("flac", "alac", "wav", "aiff", "aif")) {
+                        effectiveLossless = true
+                        container.songRepository.markLossless(id)
+                    }
                     Uri.fromFile(localFile).toString()
                 } else if (offlineOn) {
                     return null
                 } else {
-                    ymResolver(this) ?: return null
+                    val url = ymResolver(this) ?: return null
+                    if (!effectiveLossless && container.songRepository.isLossless(id)) {
+                        effectiveLossless = true
+                    }
+                    url
                 }
             }
             uri.startsWith("yt:") -> {
@@ -194,6 +208,10 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
             }
             else -> uri
         }
+        val extras = Bundle().apply {
+            putBoolean("isExplicit", isExplicit)
+            putBoolean("isLossless", effectiveLossless)
+        }
         return MediaItem.Builder()
             .setMediaId(id)
             .setUri(resolvedUri)
@@ -202,6 +220,7 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
                     .setTitle(title)
                     .setArtist(artist)
                     .setAlbumTitle(album)
+                    .setExtras(extras)
                     .apply { resolvedArtwork?.let { setArtworkUri(it) } }
                     .build()
             )

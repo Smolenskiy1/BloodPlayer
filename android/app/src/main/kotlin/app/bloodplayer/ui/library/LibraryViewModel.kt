@@ -25,6 +25,13 @@ data class LibraryAlbum(
     val songs: List<Song>,
 )
 
+data class LibraryArtist(
+    val name: String,
+    val coverRef: String?,
+    val ymId: String?,
+    val songs: List<Song>,
+)
+
 /**
  * Медиатека (паритет с iOS LibraryView):
  * - встроенный поиск (локальные треки, альбомы, плейлисты + Яндекс Музыка API)
@@ -100,6 +107,22 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
 
     val artists: StateFlow<List<String>> = songs.map { list ->
         list.map { it.artist }.filter { it.isNotBlank() }.distinct().sorted()
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val artistEntries: StateFlow<List<LibraryArtist>> = songs.map { list ->
+        list.filter { it.artist.isNotBlank() }
+            .groupBy { it.artist.lowercase() }
+            .values
+            .map { group ->
+                val withCover = group.firstOrNull { !it.coverRef.isNullOrBlank() } ?: group.first()
+                LibraryArtist(
+                    name = group.first().artist,
+                    coverRef = withCover.coverRef,
+                    ymId = withCover.ymId,
+                    songs = group,
+                )
+            }
+            .sortedBy { it.name.lowercase() }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val filteredLocalSongs: StateFlow<List<Song>> =

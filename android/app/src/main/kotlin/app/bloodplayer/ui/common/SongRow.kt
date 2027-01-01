@@ -47,28 +47,18 @@ fun SongRow(
         )
         Spacer(modifier = Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = song.title,
-                style = MaterialTheme.typography.bodyLarge,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                color = titleColor,
-            )
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
                 Text(
-                    text = song.artist,
-                    style = MaterialTheme.typography.bodyMedium,
+                    text = song.title,
+                    style = MaterialTheme.typography.bodyLarge,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    color = artistColor,
+                    color = titleColor,
+                    modifier = Modifier.weight(1f, fill = false),
                 )
-                if (song.isLossless) {
-                    Badge(
-                        text = "FLAC",
-                        background = app.bloodplayer.designsystem.BloodPalette.FlacBg.copy(alpha = if (dimmed) 0.35f else 0.8f),
-                        foreground = app.bloodplayer.designsystem.BloodPalette.FlacFg,
-                    )
-                }
                 if (song.isExplicit) {
                     Badge(
                         text = "E",
@@ -76,7 +66,21 @@ fun SongRow(
                         foreground = artistColor,
                     )
                 }
+                if (song.isLossless) {
+                    Badge(
+                        text = "FLAC",
+                        background = app.bloodplayer.designsystem.BloodPalette.FlacBg.copy(alpha = if (dimmed) 0.35f else 0.85f),
+                        foreground = app.bloodplayer.designsystem.BloodPalette.FlacFg,
+                    )
+                }
             }
+            Text(
+                text = song.artist,
+                style = MaterialTheme.typography.bodyMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                color = artistColor,
+            )
         }
         trailing()
     }

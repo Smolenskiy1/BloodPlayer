@@ -136,7 +136,9 @@ class YandexMusicApi(
     fun fetchLikedTrackIds(uid: String): List<String> {
         val json = execute(makeRequest("/users/$uid/likes/tracks"))
         val tracks = json.obj("result")?.obj("library")?.arr("tracks") ?: return emptyList()
-        return tracks.mapNotNull { it.idString() }
+        return tracks.mapNotNull { item ->
+            (item as? JsonObject)?.get("id")?.idString() ?: item.idString()
+        }
     }
 
     /** Детали треков батчами (SPEC: сначала 50 — быстрый старт UI, далее по 100). */
@@ -211,12 +213,49 @@ class YandexMusicApi(
         execute(makeRequest("/users/$uid/likes/playlists/remove", method = "POST", form = mapOf("playlist-ids" to "$ownerUid:$kind")))
     }
 
-    fun fetchPlaylistTracks(uid: String, kind: String): List<Song> {
-        val json = execute(makeRequest("/users/$uid/playlists/$kind"))
+    fun fetchPlaylistTracks(ownerUid: String, kind: String): List<Song> {
+        val json = execute(makeRequest("/users/$ownerUid/playlists/$kind"))
         val tracks = json.obj("result")?.arr("tracks") ?: return emptyList()
-        return tracks.mapNotNull { item ->
-            val track = item.jsonObject.obj("track") ?: item.jsonObject
-            parseTrack(track)
+        val parsedSlots = arrayOfNulls<Song>(tracks.size)
+        val stubIdsByIndex = mutableListOf<Pair<Int, String>>()
+
+        tracks.forEachIndexed { index, item ->
+            val obj = item as? JsonObject ?: return@forEachIndexed
+            val trackObj = obj.obj("track")
+            val hasFullMeta = trackObj != null && !trackObj.str("title").isNullOrBlank()
+            if (hasFullMeta) {
+                parsedSlots[index] = parseTrack(trackObj!!)
+            } else {
+                val idObj = trackObj ?: obj
+                val stubId = idObj["id"].idString() ?: idObj["realId"].idString()
+                if (!stubId.isNullOrBlank()) {
+                    stubIdsByIndex += index to stubId
+                } else {
+                    parsedSlots[index] = parseTrack(idObj)
+                }
+            }
+        }
+
+        if (stubIdsByIndex.isNotEmpty()) {
+            val hydratedByYmId = mutableMapOf<String, Song>()
+            val uniqueMissingIds = stubIdsByIndex.map { it.second }.distinct()
+            fetchTracksBatch(uniqueMissingIds) { _, songs ->
+                for (song in songs) {
+                    song.ymId?.let { hydratedByYmId[it] = song }
+                    hydratedByYmId[song.id.removePrefix("ym:")] = song
+                }
+            }
+            for ((index, stubId) in stubIdsByIndex) {
+                val cleanId = stubId.substringBefore(":")
+                parsedSlots[index] = hydratedByYmId[stubId] ?: hydratedByYmId[cleanId]
+            }
+        }
+
+        val seen = mutableSetOf<String>()
+        return buildList {
+            for (song in parsedSlots) {
+                if (song != null && seen.add(song.id)) add(song)
+            }
         }
     }
 
@@ -545,38 +584,53 @@ class YandexMusicApi(
     // MARK: - Парсинг треков (ориентир на realId — без дубликатов)
 
     fun parseTrack(dict: JsonObject): Song? {
+        val sub = dict.obj("substituted")
         val ymId = dict["realId"].idString()
             ?: dict["id"].idString()
+            ?: sub?.get("realId").idString()
+            ?: sub?.get("id").idString()
             ?: return null
-        val title = dict.str("title") ?: "Без названия"
-        val artists = dict.arr("artists") ?: JsonArray(emptyList())
-        val artistNames = artists.mapNotNull { it.jsonObject.str("name") }
+        val title = dict.str("title")?.takeIf { it.isNotBlank() }
+            ?: sub?.str("title")?.takeIf { it.isNotBlank() }
+            ?: "Без названия"
+        val artists = dict.arr("artists")?.takeIf { it.isNotEmpty() }
+            ?: sub?.arr("artists")
+            ?: JsonArray(emptyList())
+        val artistNames = artists.mapNotNull { (it as? JsonObject)?.str("name") }
         val artist = if (artistNames.isEmpty()) "Неизвестный исполнитель" else artistNames.joinToString(", ")
-        val primaryArtistId = artists.firstOrNull()?.let { it.jsonObject["id"].idString() }
-        val albums = dict.arr("albums") ?: JsonArray(emptyList())
-        val albumTitle = albums.firstOrNull()?.let { it.jsonObject.str("title") } ?: ""
-        val durationMs = dict.int("durationMs") ?: 0
+        val primaryArtistId = artists.firstOrNull()?.let { (it as? JsonObject)?.get("id").idString() }
+        val albums = dict.arr("albums")?.takeIf { it.isNotEmpty() }
+            ?: sub?.arr("albums")
+            ?: JsonArray(emptyList())
+        val albumTitle = albums.firstOrNull()?.let { (it as? JsonObject)?.str("title") } ?: ""
+        val durationMs = dict.int("durationMs")?.takeIf { it > 0 }
+            ?: sub?.int("durationMs")
+            ?: 0
         val contentWarning = dict.str("contentWarning")?.lowercase()
-        val disclaimers = dict.arr("disclaimers")?.mapNotNull { (it as? kotlinx.serialization.json.JsonPrimitive)?.content?.lowercase() } ?: emptyList()
+            ?: sub?.str("contentWarning")?.lowercase()
+        val disclaimers = (dict.arr("disclaimers") ?: sub?.arr("disclaimers"))
+            ?.mapNotNull { (it as? kotlinx.serialization.json.JsonPrimitive)?.content?.lowercase() }
+            ?: emptyList()
         val isExplicit = contentWarning == "explicit" || disclaimers.contains("explicit")
-        val version = dict.str("version")
+        val version = dict.str("version") ?: sub?.str("version")
 
         var isLossless: Boolean? = null
         for (key in listOf("derivedQuality", "bestQuality", "availableQuality")) {
-            val q = dict.str(key)?.lowercase()
+            val q = (dict.str(key) ?: sub?.str(key))?.lowercase()
             if (q != null && (q.contains("lossless") || q.contains("flac"))) { isLossless = true; break }
         }
 
-        var coverUrl: String? = null
-        val coverUri = dict.str("coverUri")?.takeIf { it.isNotEmpty() }
-        if (coverUri != null) {
-            coverUrl = "https://" + coverUri.replace("%%", coverSize)
-        } else {
-            albums.firstOrNull()?.let { a ->
-                a.jsonObject.str("coverUri")?.takeIf { it.isNotEmpty() }?.let {
-                    coverUrl = "https://" + it.replace("%%", coverSize)
-                }
-            }
+        val firstAlbum = albums.firstOrNull() as? JsonObject
+        val rawCover = dict.str("coverUri")?.takeIf { it.isNotBlank() }
+            ?: dict.str("ogImage")?.takeIf { it.isNotBlank() }
+            ?: firstAlbum?.str("coverUri")?.takeIf { it.isNotBlank() }
+            ?: firstAlbum?.str("ogImage")?.takeIf { it.isNotBlank() }
+            ?: sub?.str("coverUri")?.takeIf { it.isNotBlank() }
+            ?: sub?.str("ogImage")?.takeIf { it.isNotBlank() }
+            ?: (sub?.arr("albums")?.firstOrNull() as? JsonObject)?.str("coverUri")?.takeIf { it.isNotBlank() }
+        val coverUrl = rawCover?.let { raw ->
+            val normalized = raw.replace("%%", coverSize)
+            if (normalized.startsWith("http://") || normalized.startsWith("https://")) normalized else "https://$normalized"
         }
 
         val uri = "ym:$ymId"
