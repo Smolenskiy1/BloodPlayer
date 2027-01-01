@@ -19,3 +19,8 @@ android {
         jvmTarget = "17"
     }
 }
+
+dependencies {
+    implementation(libs.androidx.media3.common)
+    implementation(libs.kotlinx.coroutines.android)
+}
