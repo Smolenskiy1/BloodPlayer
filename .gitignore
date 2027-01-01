@@ -1,8 +1,10 @@
 # Build outputs & archives
 dist/
 build/
+build_ios/
 out/
 macos/out/
+windows/out/
 DerivedData/
 *.ipa
 *.app
@@ -21,6 +23,7 @@ xcuserdata/
 
 # Secrets & env
 .env
+manager_config.json
 *.p8
 *.p12
 *.mobileprovision
