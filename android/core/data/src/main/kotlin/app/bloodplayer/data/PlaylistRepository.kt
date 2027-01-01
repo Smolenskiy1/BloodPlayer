@@ -59,13 +59,23 @@ class PlaylistRepository(
 
     /**
      * Плейлист Яндекс Музыки (id = URI `ym:pl:...` / `ym:liked`): пересоздание состава.
-     * Скрытые (ymHidden/ymUnpinned) не возвращаются после синка — Этап 4.
+     * Скрытые (isHidden) сохраняются и не возвращаются после повторного синка.
      */
     suspend fun upsertYmPlaylist(id: String, name: String, songIds: List<String>, hidden: Boolean = false) {
-        playlistDao.insert(PlaylistEntity(id = id, name = name, isHidden = hidden, createdAt = System.currentTimeMillis()))
-        playlistSongDao.deleteForPlaylist(id)
-        songIds.forEachIndexed { index, songId ->
-            playlistSongDao.insert(PlaylistSongEntity(playlistId = id, songId = songId, position = index))
+        val existing = playlistDao.byId(id)
+        val keepHidden = existing?.isHidden ?: hidden
+        val createdAt = existing?.createdAt ?: System.currentTimeMillis()
+        playlistDao.insert(PlaylistEntity(id = id, name = name, isHidden = keepHidden, createdAt = createdAt))
+        if (songIds.isNotEmpty()) {
+            playlistSongDao.deleteForPlaylist(id)
+            songIds.forEachIndexed { index, songId ->
+                playlistSongDao.insert(PlaylistSongEntity(playlistId = id, songId = songId, position = index))
+            }
         }
+    }
+
+    companion object {
+        const val OFFLINE_PLAYLIST_ID = "bloodplayer:offline"
+        const val LIKED_PLAYLIST_ID = "bloodplayer:liked"
     }
 }

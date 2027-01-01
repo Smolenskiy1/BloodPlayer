@@ -1,11 +1,12 @@
 # bloodPlayer — план переноса на Android
 
-> Статус: **утверждён · Этап 4 следующий** · Целевая платформа: Android (`android/` в монорепозитории)
+> Статус: **утверждён · Этап 5 следующий** · Целевая платформа: Android (`android/` в монорепозитории)
 > Источники требований: `docs/SPEC.md`, `docs/DESIGN_SYSTEM.md`, `docs/FEATURE_MATRIX.md`, `docs/QA_CHECKLIST.md`, `AGENTS.md`
 > Этап 0 (каркас + CI + токены): выполнено 2027-01-01 — модуль `android/`, `release-android.yml`, столбец Android в `FEATURE_MATRIX.md`, release-keystore (base64 в GitHub Secrets).
 > Этап 1 (аудиодвижок): выполнено 2027-01-02 — Media3 + MediaSessionService (фон, экран блокировки, гарнитура, аудиофокус, `ACTION_AUDIO_BECOMING_NOISY`), `PlaybackHistory`, демо-очередь из WAV-тонов.
 > Этап 2 (локальная медиатека и навигация): выполнено 2027-01-02 — Room + DataStore, MediaStore-сканер, «Недавнее»/«Альбомы», Медиатека (фильтры/поиск/CRUD плейлистов), полноэкранный плеер + мини-плеер, тема в Настройках.
 > Этап 3 (Яндекс Музыка и «Моя волна»): выполнено 2027-01-02 — `YandexMusicApi` (порт Swift-клиента: OkHttp + Kotlinx Serialization), токен в Keystore/EncryptedSharedPreferences, вход/синхронизация (лайки чанками, плейлисты), стриминг Lossless FLAC + fallback MP3 320, анти-цензура, глобальный поиск, волна (Я.Музыка ↔ локальная).
+> Этап 4 (офлайн-режим, обложки и скрытые плейлисты): выполнено 2027-01-02 — Coil 3 (`CoverImage`), `OfflineManager` (`offline/` + `offline_covers/`), скачивание/удаление треков и плейлистов, раздел «Скачанные треки» (`bloodplayer:offline`), сохранение `isHidden` при синке, офлайн-режим и Snackbar-ошибки, размер кэша и офлайн-файлов в Настройках.
 
 Android — **4-я платформа** в монорепозитории, рядом с `bloodPlayer/` (iOS), `macos/` и `windows/`.
 Перенос **ручной** (переписывание логики с Swift на Kotlin) — декларативный подход SwiftUI и Jetpack Compose

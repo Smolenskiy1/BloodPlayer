@@ -17,12 +17,15 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
@@ -44,6 +47,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import app.bloodplayer.data.PlaylistRepository
+import app.bloodplayer.designsystem.BloodPalette
 import app.bloodplayer.model.Playlist
 import app.bloodplayer.model.Song
 import app.bloodplayer.player.PlayerViewModel
@@ -65,6 +70,9 @@ fun LibraryScreen(
     val playlists by libraryViewModel.visiblePlaylists.collectAsState()
     val albums by libraryViewModel.albums.collectAsState()
     val artists by libraryViewModel.artists.collectAsState()
+    val offlineIds by libraryViewModel.offlineIds.collectAsState()
+    val downloadingIds by libraryViewModel.downloadingIds.collectAsState()
+    val offlineMode by libraryViewModel.offlineMode.collectAsState()
 
     var showCreateDialog by remember { mutableStateOf(false) }
     var playlistToAddTo by remember { mutableStateOf<Song?>(null) }
@@ -120,12 +128,19 @@ fun LibraryScreen(
         when (filter) {
             LibraryFilter.ALL -> SongList(
                 songs = songs,
+                offlineIds = offlineIds,
+                downloadingIds = downloadingIds,
+                offlineMode = offlineMode,
                 onPlay = { playerViewModel.playSong(it) },
+                onDownload = { libraryViewModel.downloadSong(it) },
+                onRemoveOffline = { id -> libraryViewModel.removeOffline(id) },
                 onMenu = { songMenu = it },
             )
 
             LibraryFilter.PLAYLISTS, LibraryFilter.HIDDEN -> PlaylistList(
                 playlists = playlists,
+                showOfflineRow = filter == LibraryFilter.PLAYLISTS && offlineIds.isNotEmpty(),
+                offlineCount = offlineIds.size,
                 onCreate = { showCreateDialog = true },
                 onOpen = onOpenPlaylist,
                 onMenu = { playlistMenu = it },
@@ -190,7 +205,12 @@ fun LibraryScreen(
 @Composable
 private fun SongList(
     songs: List<Song>,
+    offlineIds: Set<String>,
+    downloadingIds: Set<String>,
+    offlineMode: Boolean,
     onPlay: (Song) -> Unit,
+    onDownload: (Song) -> Unit,
+    onRemoveOffline: (String) -> Unit,
     onMenu: (Song) -> Unit,
 ) {
     if (songs.isEmpty()) {
@@ -199,12 +219,42 @@ private fun SongList(
     }
     LazyColumn {
         items(songs, key = { it.id }) { song ->
+            val ymId = song.ymId
+            val isOffline = ymId != null && offlineIds.contains(ymId)
+            val isDownloading = ymId != null && downloadingIds.contains(ymId)
+            val dimmed = offlineMode && ymId != null && !isOffline
             SongRow(
                 song = song,
+                dimmed = dimmed,
                 onClick = { onPlay(song) },
                 trailing = {
-                    IconButton(onClick = { onMenu(song) }) {
-                        Icon(Icons.Filled.MoreVert, contentDescription = "Действия")
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (ymId != null) {
+                            when {
+                                isDownloading -> CircularProgressIndicator(
+                                    modifier = Modifier.size(20.dp),
+                                    strokeWidth = 2.dp,
+                                    color = BloodPalette.Blood,
+                                )
+                                isOffline -> IconButton(onClick = { onRemoveOffline(ymId) }) {
+                                    Icon(
+                                        Icons.Filled.CheckCircle,
+                                        contentDescription = "Удалить из скачанных",
+                                        tint = BloodPalette.Success,
+                                    )
+                                }
+                                !offlineMode -> IconButton(onClick = { onDownload(song) }) {
+                                    Icon(
+                                        Icons.Filled.Download,
+                                        contentDescription = "Скачать офлайн",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                        }
+                        IconButton(onClick = { onMenu(song) }) {
+                            Icon(Icons.Filled.MoreVert, contentDescription = "Действия")
+                        }
                     }
                 },
             )
@@ -215,6 +265,8 @@ private fun SongList(
 @Composable
 private fun PlaylistList(
     playlists: List<Playlist>,
+    showOfflineRow: Boolean,
+    offlineCount: Int,
     onCreate: () -> Unit,
     onOpen: (String) -> Unit,
     onMenu: (Playlist) -> Unit,
@@ -232,7 +284,34 @@ private fun PlaylistList(
                 Text("Создать плейлист")
             }
         }
-        if (playlists.isEmpty()) {
+        if (showOfflineRow) {
+            item(key = PlaylistRepository.OFFLINE_PLAYLIST_ID) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onOpen(PlaylistRepository.OFFLINE_PLAYLIST_ID) }
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = BloodPalette.Success)
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Скачанные треки",
+                            style = MaterialTheme.typography.bodyLarge,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = "$offlineCount треков · офлайн",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        }
+        if (playlists.isEmpty() && !showOfflineRow) {
             item { EmptyHint("Плейлистов пока нет") }
         }
         items(playlists, key = { it.id }) { playlist ->
@@ -363,7 +442,7 @@ private fun PlaylistMenu(
     DropdownMenu(expanded = true, onDismissRequest = onDismiss) {
         DropdownMenuItem(text = { Text("Переименовать") }, onClick = onRename)
         DropdownMenuItem(
-            text = { Text(if (playlist.isHidden) "Показать" else "Скрыть") },
+            text = { Text(if (playlist.isHidden) "Убрать из скрытых" else "Добавить в скрытые") },
             onClick = onToggleHidden,
         )
         DropdownMenuItem(text = { Text("Удалить") }, onClick = onDelete)

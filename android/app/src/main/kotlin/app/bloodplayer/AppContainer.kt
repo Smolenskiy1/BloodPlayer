@@ -1,6 +1,7 @@
 package app.bloodplayer
 
 import android.content.Context
+import android.net.Uri
 import app.bloodplayer.data.PlaylistRepository
 import app.bloodplayer.data.RecentRepository
 import app.bloodplayer.data.SettingsRepository
@@ -8,12 +9,14 @@ import app.bloodplayer.data.SongRepository
 import app.bloodplayer.data.db.BloodPlayerDatabase
 import app.bloodplayer.model.Song
 import app.bloodplayer.network.YandexMusicApi
+import app.bloodplayer.offline.OfflineManager
 import app.bloodplayer.security.TokenStore
 import app.bloodplayer.ym.YmRepository
+import kotlinx.coroutines.flow.first
 
 /**
  * Простой ручной DI-контейнер. Единая точка доступа к базе, репозиториям,
- * хранилищу токенов и API Яндекс Музыки.
+ * хранилищу токенов, офлайн-хранилищу и API Яндекс Музыки.
  */
 class AppContainer(context: Context) {
 
@@ -31,6 +34,11 @@ class AppContainer(context: Context) {
 
     val yandexMusicApi = YandexMusicApi(tokenProvider = { tokenStore.yandexMusicToken })
 
+    val offlineManager = OfflineManager(
+        context = context.applicationContext,
+        api = yandexMusicApi,
+    )
+
     val ymRepository = YmRepository(
         api = yandexMusicApi,
         songRepository = songRepository,
@@ -39,8 +47,16 @@ class AppContainer(context: Context) {
         settingsRepository = settingsRepository,
     )
 
-    /** Резолвер URL для воспроизведения: ym:-треки → стрим (анти-цензура + Lossless). */
+    /** Резолвер URL для воспроизведения: сначала локальный офлайн-файл, иначе стрим ЯМ. */
     val ymPlaybackUrlResolver: suspend (Song) -> String? = { song ->
-        ymRepository.resolveStreamUrl(song)
+        val ymId = song.ymId
+        val local = if (!ymId.isNullOrBlank()) offlineManager.localFileFor(ymId) else null
+        if (local != null) {
+            Uri.fromFile(local).toString()
+        } else if (settingsRepository.offlineMode.first()) {
+            null
+        } else {
+            ymRepository.resolveStreamUrl(song)
+        }
     }
 }

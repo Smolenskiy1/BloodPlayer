@@ -30,6 +30,11 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
     val playlists: StateFlow<List<Playlist>> = container.playlistRepository.playlists
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    val offlineIds: StateFlow<Set<String>> = container.offlineManager.offlineIds
+    val downloadingIds: StateFlow<Set<String>> = container.offlineManager.downloadingIds
+    val offlineMode: StateFlow<Boolean> = container.settingsRepository.offlineMode
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
     private val _searchQuery = MutableStateFlow("")
     val searchQuery: StateFlow<String> = _searchQuery
 
@@ -119,5 +124,13 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
         val byId = songs.value.associateBy { it.id }
         val items = playlist.songIds.mapNotNull { byId[it] }
         player.playSongs(items)
+    }
+
+    fun downloadSong(song: Song) {
+        viewModelScope.launch { container.offlineManager.downloadSong(song) }
+    }
+
+    fun removeOffline(ymId: String) {
+        viewModelScope.launch { container.offlineManager.removeOffline(ymId) }
     }
 }

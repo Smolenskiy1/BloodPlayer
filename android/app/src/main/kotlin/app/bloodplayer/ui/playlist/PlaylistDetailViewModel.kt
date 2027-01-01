@@ -5,6 +5,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import app.bloodplayer.BloodPlayerApplication
+import app.bloodplayer.data.PlaylistRepository
 import app.bloodplayer.model.Playlist
 import app.bloodplayer.model.Song
 import kotlinx.coroutines.flow.SharingStarted
@@ -14,7 +15,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
-/** Экран плейлиста: состав, «Играть все», редактирование/удаление/скрытие. */
+/** Экран плейлиста (в т.ч. `bloodplayer:offline`): состав, «Играть все», офлайн-управление, скрытие. */
 class PlaylistDetailViewModel(
     app: Application,
     savedStateHandle: SavedStateHandle,
@@ -23,17 +24,29 @@ class PlaylistDetailViewModel(
     private val container = (app as BloodPlayerApplication).container
 
     val playlistId: String = savedStateHandle.get<String>("playlistId").orEmpty()
+    val isOfflinePlaylist: Boolean = playlistId == PlaylistRepository.OFFLINE_PLAYLIST_ID
+
+    val offlineIds: StateFlow<Set<String>> = container.offlineManager.offlineIds
+    val downloadingIds: StateFlow<Set<String>> = container.offlineManager.downloadingIds
+    val offlineMode: StateFlow<Boolean> = container.settingsRepository.offlineMode
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
 
     val playlist: StateFlow<Playlist?> = container.playlistRepository.playlists
         .map { list -> list.find { it.id == playlistId } }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
     val songs: StateFlow<List<Song>> =
-        combine(container.songRepository.songs, playlist) { all, pl ->
-            val ids = pl?.songIds ?: emptyList()
-            val byId = all.associateBy { it.id }
-            ids.mapNotNull { byId[it] }
-        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+        if (isOfflinePlaylist) {
+            combine(container.songRepository.songs, offlineIds) { all, ids ->
+                all.filter { !it.ymId.isNullOrBlank() && ids.contains(it.ymId) }
+            }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+        } else {
+            combine(container.songRepository.songs, playlist) { all, pl ->
+                val ids = pl?.songIds ?: emptyList()
+                val byId = all.associateBy { it.id }
+                ids.mapNotNull { byId[it] }
+            }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+        }
 
     fun rename(name: String) {
         viewModelScope.launch { container.playlistRepository.rename(playlistId, name) }
@@ -49,5 +62,21 @@ class PlaylistDetailViewModel(
 
     fun removeSong(songId: String) {
         viewModelScope.launch { container.playlistRepository.removeSong(playlistId, songId) }
+    }
+
+    fun downloadSong(song: Song) {
+        viewModelScope.launch { container.offlineManager.downloadSong(song) }
+    }
+
+    fun downloadAll() {
+        viewModelScope.launch { container.offlineManager.downloadSongs(songs.value) }
+    }
+
+    fun removeOffline(ymId: String) {
+        viewModelScope.launch { container.offlineManager.removeOffline(ymId) }
+    }
+
+    fun clearAllOffline() {
+        viewModelScope.launch { container.offlineManager.clearAllOffline() }
     }
 }

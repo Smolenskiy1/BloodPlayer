@@ -14,6 +14,7 @@ private val Context.settingsDataStore by preferencesDataStore(name = "settings")
 private val KEY_THEME = stringPreferencesKey("theme")
 private val KEY_ENERGY_SAVING = booleanPreferencesKey("energy_saving")
 private val KEY_YM_ENABLED = booleanPreferencesKey("ym_enabled")
+private val KEY_OFFLINE_MODE = booleanPreferencesKey("offline_mode")
 
 /** Настройки в DataStore (тема, экономия энергии/трафика — Этапы 2, 5). */
 class SettingsRepository(private val context: Context) {
@@ -30,6 +31,10 @@ class SettingsRepository(private val context: Context) {
     val ymEnabled: Flow<Boolean> =
         context.settingsDataStore.data.map { prefs -> prefs[KEY_YM_ENABLED] ?: false }
 
+    /** Офлайн-режим: играют только локальные и скачанные треки. */
+    val offlineMode: Flow<Boolean> =
+        context.settingsDataStore.data.map { prefs -> prefs[KEY_OFFLINE_MODE] ?: false }
+
     suspend fun setTheme(theme: AppTheme) {
         context.settingsDataStore.edit { it[KEY_THEME] = theme.name }
     }
@@ -40,5 +45,9 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setYmEnabled(enabled: Boolean) {
         context.settingsDataStore.edit { it[KEY_YM_ENABLED] = enabled }
+    }
+
+    suspend fun setOfflineMode(enabled: Boolean) {
+        context.settingsDataStore.edit { it[KEY_OFFLINE_MODE] = enabled }
     }
 }

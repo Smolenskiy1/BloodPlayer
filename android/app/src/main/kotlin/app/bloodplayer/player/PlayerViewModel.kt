@@ -18,6 +18,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -25,12 +26,14 @@ data class PlayerUiState(
     val connected: Boolean = false,
     val title: String = "",
     val artist: String = "",
+    val artworkUri: String? = null,
     val isPlaying: Boolean = false,
     val positionMs: Long = 0,
     val durationMs: Long = 0,
     val shuffle: Boolean = false,
     val repeat: Int = Player.REPEAT_MODE_OFF,
     val queueSize: Int = 0,
+    val errorMessage: String? = null,
 )
 
 /**
@@ -81,10 +84,11 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun refresh(c: MediaController? = controller) {
         c ?: return
-        _state.value = PlayerUiState(
+        _state.value = _state.value.copy(
             connected = true,
             title = c.currentMediaItem?.mediaMetadata?.title?.toString().orEmpty(),
             artist = c.currentMediaItem?.mediaMetadata?.artist?.toString().orEmpty(),
+            artworkUri = c.currentMediaItem?.mediaMetadata?.artworkUri?.toString(),
             isPlaying = c.isPlaying,
             positionMs = c.currentPosition,
             durationMs = c.duration.coerceAtLeast(0),
@@ -92,6 +96,10 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
             repeat = c.repeatMode,
             queueSize = c.mediaItemCount,
         )
+    }
+
+    fun clearError() {
+        _state.value = _state.value.copy(errorMessage = null)
     }
 
     fun playPause() {
@@ -130,12 +138,29 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Воспроизведение библиотеки: трек или список (плейлист/альбом) с указанной позиции. */
     fun playSongs(songs: List<Song>, startIndex: Int = 0) {
+        if (songs.isEmpty()) return
         viewModelScope.launch {
-            val items = songs.map { song ->
-                withContext(Dispatchers.IO) { song.toPlayableMediaItem() }
+            val offlineOn = container.settingsRepository.offlineMode.first()
+            val targetSong = songs.getOrNull(startIndex) ?: songs.first()
+            if (offlineOn && !container.offlineManager.isOfflineAvailable(targetSong)) {
+                controller?.pause()
+                _state.value = _state.value.copy(
+                    errorMessage = "Трек «${targetSong.title}» недоступен в офлайн-режиме",
+                )
+                return@launch
             }
+            val items = songs.mapNotNull { song ->
+                withContext(Dispatchers.IO) { song.toPlayableMediaItem(offlineOn) }
+            }
+            if (items.isEmpty()) {
+                controller?.pause()
+                _state.value = _state.value.copy(errorMessage = "Нет доступных треков для воспроизведения")
+                return@launch
+            }
+            val safeIndex = startIndex.coerceIn(0, items.lastIndex)
             val c = controller ?: return@launch
-            c.setMediaItems(items, startIndex, 0)
+            _state.value = _state.value.copy(errorMessage = null)
+            c.setMediaItems(items, safeIndex, 0)
             c.prepare()
             c.play()
         }
@@ -143,18 +168,31 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
 
     fun playSong(song: Song) = playSongs(listOf(song), 0)
 
-    /** Для ym:-треков URI заменяется на реальный URL стрима. */
-    private suspend fun Song.toPlayableMediaItem(): MediaItem {
-        val streamUrl = if (uri.startsWith("ym:")) ymResolver(this) else null
+    /** Для ym:-треков проверяется локальный офлайн-файл, иначе — стрим-URL. */
+    private suspend fun Song.toPlayableMediaItem(offlineOn: Boolean): MediaItem? {
+        val localCover = ymId?.takeIf { it.isNotBlank() }?.let { container.offlineManager.localCoverFor(it) }
+        val resolvedArtwork = localCover?.let { Uri.fromFile(it) } ?: coverRef?.let { Uri.parse(it) }
+        val resolvedUri = if (uri.startsWith("ym:")) {
+            val localFile = ymId?.takeIf { it.isNotBlank() }?.let { container.offlineManager.localFileFor(it) }
+            if (localFile != null) {
+                Uri.fromFile(localFile).toString()
+            } else if (offlineOn) {
+                return null
+            } else {
+                ymResolver(this) ?: return null
+            }
+        } else {
+            uri
+        }
         return MediaItem.Builder()
             .setMediaId(id)
-            .setUri(streamUrl ?: uri)
+            .setUri(resolvedUri)
             .setMediaMetadata(
                 MediaMetadata.Builder()
                     .setTitle(title)
                     .setArtist(artist)
                     .setAlbumTitle(album)
-                    .apply { coverRef?.let { setArtworkUri(Uri.parse(it)) } }
+                    .apply { resolvedArtwork?.let { setArtworkUri(it) } }
                     .build()
             )
             .build()

@@ -20,14 +20,17 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.bloodplayer.model.Song
 
-/** Строка трека: обложка-заглушка, название, исполнитель, бейджи E/FLAC, trailing-слот. */
+/** Строка трека: обложка (офлайн/Coil), название, исполнитель, бейджи E/FLAC, trailing-слот. */
 @Composable
 fun SongRow(
     song: Song,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    dimmed: Boolean = false,
     trailing: @Composable () -> Unit = {},
 ) {
+    val titleColor = if (dimmed) MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f) else MaterialTheme.colorScheme.onSurface
+    val artistColor = if (dimmed) MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f) else MaterialTheme.colorScheme.onSurfaceVariant
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -35,7 +38,13 @@ fun SongRow(
             .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        CoverPlaceholder(seed = song.title, size = 48.dp, radius = 8.dp)
+        CoverImage(
+            coverRef = song.coverRef,
+            ymId = song.ymId,
+            seed = song.title,
+            size = 48.dp,
+            radius = 8.dp,
+        )
         Spacer(modifier = Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(
@@ -43,7 +52,7 @@ fun SongRow(
                 style = MaterialTheme.typography.bodyLarge,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                color = MaterialTheme.colorScheme.onSurface,
+                color = titleColor,
             )
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
@@ -51,13 +60,21 @@ fun SongRow(
                     style = MaterialTheme.typography.bodyMedium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = artistColor,
                 )
                 if (song.isLossless) {
-                    Badge(text = "FLAC", background = app.bloodplayer.designsystem.BloodPalette.FlacBg, foreground = app.bloodplayer.designsystem.BloodPalette.FlacFg)
+                    Badge(
+                        text = "FLAC",
+                        background = app.bloodplayer.designsystem.BloodPalette.FlacBg.copy(alpha = if (dimmed) 0.35f else 0.8f),
+                        foreground = app.bloodplayer.designsystem.BloodPalette.FlacFg,
+                    )
                 }
                 if (song.isExplicit) {
-                    Badge(text = "E", background = app.bloodplayer.designsystem.BloodPalette.ExplicitBg, foreground = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Badge(
+                        text = "E",
+                        background = app.bloodplayer.designsystem.BloodPalette.ExplicitBg.copy(alpha = if (dimmed) 0.10f else 0.24f),
+                        foreground = artistColor,
+                    )
                 }
             }
         }

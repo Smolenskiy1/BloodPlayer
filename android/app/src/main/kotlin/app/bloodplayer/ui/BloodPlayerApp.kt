@@ -8,10 +8,14 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -48,14 +52,23 @@ fun BloodPlayerApp() {
 
     BloodTheme(darkTheme = darkTheme) {
         val playerViewModel: PlayerViewModel = viewModel()
+        val playerState by playerViewModel.state.collectAsState()
+        val snackbarHostState = remember { SnackbarHostState() }
         val navController = rememberNavController()
         val backStackEntry by navController.currentBackStackEntryAsState()
         val currentDestination = backStackEntry?.destination
         val currentRoute = currentDestination?.route
         val isTab = Destination.entries.any { it.route == currentRoute }
 
+        LaunchedEffect(playerState.errorMessage) {
+            val msg = playerState.errorMessage ?: return@LaunchedEffect
+            snackbarHostState.showSnackbar(msg)
+            playerViewModel.clearError()
+        }
+
         Scaffold(
             containerColor = MaterialTheme.colorScheme.background,
+            snackbarHost = { SnackbarHost(snackbarHostState) },
             bottomBar = {
                 if (isTab) {
                     Column {

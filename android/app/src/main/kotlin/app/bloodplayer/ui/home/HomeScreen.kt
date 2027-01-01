@@ -38,7 +38,7 @@ import app.bloodplayer.designsystem.LocalWaveGradient
 import app.bloodplayer.designsystem.YmWaveGradient
 import app.bloodplayer.model.Song
 import app.bloodplayer.player.PlayerViewModel
-import app.bloodplayer.ui.common.CoverPlaceholder
+import app.bloodplayer.ui.common.CoverImage
 import app.bloodplayer.ym.YmViewModel
 
 /**
@@ -184,7 +184,13 @@ private fun SongCard(song: Song, onClick: () -> Unit) {
             .clickable(onClick = onClick)
             .width(140.dp),
     ) {
-        CoverPlaceholder(seed = song.title, size = 140.dp, radius = 14.dp)
+        CoverImage(
+            coverRef = song.coverRef,
+            ymId = song.ymId,
+            seed = song.title,
+            size = 140.dp,
+            radius = 14.dp,
+        )
         Spacer(modifier = Modifier.height(6.dp))
         Text(
             text = song.title,
@@ -211,7 +217,14 @@ private fun AlbumCard(album: Album, onClick: () -> Unit) {
             .clickable(onClick = onClick)
             .width(140.dp),
     ) {
-        CoverPlaceholder(seed = album.name, size = 140.dp, radius = 14.dp)
+        val firstSong = album.songs.firstOrNull()
+        CoverImage(
+            coverRef = firstSong?.coverRef,
+            ymId = firstSong?.ymId,
+            seed = album.name,
+            size = 140.dp,
+            radius = 14.dp,
+        )
         Spacer(modifier = Modifier.height(6.dp))
         Text(
             text = album.name,

@@ -45,7 +45,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.bloodplayer.designsystem.BloodPalette
 import app.bloodplayer.player.PlayerViewModel
-import app.bloodplayer.ui.common.CoverPlaceholder
+import app.bloodplayer.ui.common.CoverImage
 import kotlinx.coroutines.delay
 
 private fun formatMs(ms: Long): String = "%d:%02d".format(ms / 60000, (ms % 60000) / 1000)
@@ -95,7 +95,8 @@ fun PlayerScreen(viewModel: PlayerViewModel, onBack: () -> Unit) {
 
         Spacer(modifier = Modifier.weight(1f))
 
-        CoverPlaceholder(
+        CoverImage(
+            coverRef = state.artworkUri,
             seed = state.title,
             size = 280.dp,
             radius = 28.dp,
@@ -216,7 +217,12 @@ private fun QueueSheet(viewModel: PlayerViewModel, onDismiss: () -> Unit) {
                         .padding(horizontal = 24.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    CoverPlaceholder(seed = item.mediaId, size = 40.dp, radius = 8.dp)
+                    CoverImage(
+                        coverRef = item.mediaMetadata.artworkUri?.toString(),
+                        seed = item.mediaId,
+                        size = 40.dp,
+                        radius = 8.dp,
+                    )
                     Spacer(modifier = Modifier.size(12.dp))
                     Column {
                         Text(

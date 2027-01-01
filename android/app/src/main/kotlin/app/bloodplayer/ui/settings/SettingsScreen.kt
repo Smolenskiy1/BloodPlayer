@@ -8,6 +8,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material3.AlertDialog
@@ -23,6 +25,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -35,12 +38,12 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import app.bloodplayer.model.AppTheme
+import app.bloodplayer.offline.OfflineManager
 import app.bloodplayer.ym.YmSyncState
 import app.bloodplayer.ym.YmViewModel
 
 /**
- * Настройки: тема, экономия энергии, модуль Яндекс Музыки (вход/синхронизация/выход).
- * Кэш/офлайн/обновления — Этапы 4–6.
+ * Настройки: тема, экономия энергии, офлайн-режим, кэш и офлайн-треки, модуль Яндекс Музыки.
  */
 @Composable
 fun SettingsScreen(
@@ -49,13 +52,25 @@ fun SettingsScreen(
 ) {
     val theme by settingsViewModel.theme.collectAsState()
     val energySaving by settingsViewModel.energySaving.collectAsState()
+    val offlineMode by settingsViewModel.offlineMode.collectAsState()
+    val offlineIds by settingsViewModel.offlineIds.collectAsState()
+    val offlineBytes by settingsViewModel.offlineBytes.collectAsState()
+    val cacheBytes by settingsViewModel.cacheBytes.collectAsState()
 
     val ymEnabled by ymViewModel.moduleEnabled.collectAsState()
     val account by ymViewModel.account.collectAsState()
     val syncState by ymViewModel.syncState.collectAsState()
     var showTokenDialog by remember { mutableStateOf(false) }
 
-    Column(modifier = Modifier.fillMaxSize()) {
+    LaunchedEffect(Unit) {
+        settingsViewModel.refreshSizes()
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState()),
+    ) {
         Text(
             text = "Настройки",
             style = MaterialTheme.typography.headlineSmall,
@@ -163,12 +178,54 @@ fun SettingsScreen(
 
         HorizontalDivider(modifier = Modifier.padding(vertical = 16.dp))
 
+        SectionLabel("Офлайн-режим и кэш")
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("Офлайн-режим", style = MaterialTheme.typography.bodyLarge)
+                Text(
+                    if (offlineMode) "Играют только локальные и скачанные треки" else "Доступны потоковые и локальные треки",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Switch(checked = offlineMode, onCheckedChange = { settingsViewModel.setOfflineMode(it) })
+        }
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = "Кэш: ${OfflineManager.formatSize(cacheBytes)} · Офлайн: ${offlineIds.size} треков (${OfflineManager.formatSize(offlineBytes)})",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = { settingsViewModel.clearCache() }) {
+                    Text("Очистить кэш")
+                }
+                if (offlineIds.isNotEmpty()) {
+                    TextButton(onClick = { settingsViewModel.clearAllOffline() }) {
+                        Text("Удалить скачанные")
+                    }
+                }
+            }
+        }
+
+        HorizontalDivider(modifier = Modifier.padding(vertical = 16.dp))
+
         SectionLabel("О приложении")
         Text(
-            text = "bloodPlayer · Android · версия 0.3.0",
+            text = "bloodPlayer · Android · версия 0.4.0",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(horizontal = 16.dp),
+            modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 24.dp),
         )
     }
 

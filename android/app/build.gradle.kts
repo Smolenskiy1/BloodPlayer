@@ -98,6 +98,11 @@ dependencies {
     // Безопасное хранилище токена (Этап 3)
     implementation(libs.androidx.security.crypto)
 
+    // Обложки и дисковый кэш (Этап 4)
+    implementation(libs.coil.compose)
+    implementation(libs.coil.network.okhttp)
+    implementation(libs.okhttp)
+
     debugImplementation(libs.androidx.ui.tooling)
 
     testImplementation(libs.junit)

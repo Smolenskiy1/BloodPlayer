@@ -24,7 +24,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.bloodplayer.designsystem.BloodPalette
 import app.bloodplayer.player.PlayerViewModel
-import app.bloodplayer.ui.common.CoverPlaceholder
+import app.bloodplayer.ui.common.CoverImage
 
 /**
  * Плавающий мини-плеер над таб-баром (DESIGN_SYSTEM: Player Bar / R_XL).
@@ -53,7 +53,8 @@ fun MiniPlayer(
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            CoverPlaceholder(
+            CoverImage(
+                coverRef = state.artworkUri,
                 seed = state.title,
                 size = 44.dp,
                 radius = 10.dp,
