@@ -32,7 +32,7 @@ jobs:
 
       - name: Build release APK
         env:
-          TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+          TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.tag }}
           # Подпись: если секреты заданы — APK подписывается release-keystore,
           # иначе автоматически используется debug-подпись (fallback).
           BLOODPLAYER_KEYSTORE_BASE64: ${{ secrets.BLOODPLAYER_KEYSTORE_BASE64 }}
@@ -54,7 +54,7 @@ jobs:
         if: ${{ github.event_name == 'push' || inputs.tag != '' }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+          TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.tag }}
         run: |
           cd android/app/build/outputs/apk/release
           if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then

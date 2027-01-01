@@ -97,9 +97,11 @@ fun signingEnv(name: String): String? =
     System.getenv(name)?.takeIf { it.isNotBlank() }
         ?: (project.findProperty(name) as String?)?.takeIf { it.isNotBlank() }
 
-/** v1.2.3 → 10203; без тега → 1. */
+/** v1.2.3 → 10203; некорректный/пустой тег → 1. */
 fun parseVersionCode(tag: String): Int {
     val parts = tag.removePrefix("v").substringBefore("-").split(".")
-        .mapNotNull { it.toIntOrNull() } + listOf(0, 0, 0)
-    return parts[0] * 10000 + parts[1] * 100 + parts[2]
+        .mapNotNull { it.toIntOrNull() }
+    if (parts.isEmpty()) return 1
+    val padded = parts + listOf(0, 0, 0)
+    return padded[0] * 10000 + padded[1] * 100 + padded[2]
 }
