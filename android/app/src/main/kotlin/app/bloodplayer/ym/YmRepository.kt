@@ -23,7 +23,7 @@ class YmRepository(
     private val songRepository: SongRepository,
     private val playlistRepository: PlaylistRepository,
     private val tokenStore: TokenStore,
-    settingsRepository: SettingsRepository,
+    private val settingsRepository: SettingsRepository,
 ) {
     private val _account = MutableStateFlow<YMUser?>(null)
     val account: StateFlow<YMUser?> = _account.asStateFlow()
