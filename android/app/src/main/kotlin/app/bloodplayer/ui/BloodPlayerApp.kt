@@ -30,6 +30,7 @@ import app.bloodplayer.BloodPlayerApplication
 import app.bloodplayer.designsystem.BloodTheme
 import app.bloodplayer.model.AppTheme
 import app.bloodplayer.player.PlayerViewModel
+import app.bloodplayer.ui.eq.EqualizerScreen
 import app.bloodplayer.ui.home.HomeScreen
 import app.bloodplayer.ui.library.LibraryScreen
 import app.bloodplayer.ui.navigation.Destination
@@ -122,11 +123,21 @@ fun BloodPlayerApp() {
                 composable(Destination.Search.route) {
                     SearchScreen(playerViewModel = playerViewModel)
                 }
-                composable(Destination.Settings.route) { SettingsScreen() }
+                composable(Destination.Settings.route) {
+                    SettingsScreen(
+                        onOpenEqualizer = { navController.navigate(Routes.Equalizer) },
+                    )
+                }
 
                 composable(Routes.Player) {
                     PlayerScreen(
                         viewModel = playerViewModel,
+                        onBack = { navController.popBackStack() },
+                        onOpenEqualizer = { navController.navigate(Routes.Equalizer) },
+                    )
+                }
+                composable(Routes.Equalizer) {
+                    EqualizerScreen(
                         onBack = { navController.popBackStack() },
                     )
                 }

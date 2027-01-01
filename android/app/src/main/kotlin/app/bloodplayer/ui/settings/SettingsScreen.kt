@@ -47,6 +47,7 @@ import app.bloodplayer.ym.YmViewModel
  */
 @Composable
 fun SettingsScreen(
+    onOpenEqualizer: () -> Unit = {},
     settingsViewModel: SettingsViewModel = viewModel(),
     ymViewModel: YmViewModel = viewModel(),
 ) {
@@ -114,12 +115,34 @@ fun SettingsScreen(
             Column(modifier = Modifier.weight(1f)) {
                 Text("Экономить энергию в фоне", style = MaterialTheme.typography.bodyLarge)
                 Text(
-                    "Снижать нагрузку визуализатора и сети (Этап 5)",
+                    "Отключает GLSL-визуализатор и снижает нагрузку",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
             Switch(checked = energySaving, onCheckedChange = { settingsViewModel.setEnergySaving(it) })
+        }
+
+        HorizontalDivider(modifier = Modifier.padding(vertical = 16.dp))
+
+        SectionLabel("Звук")
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("Эквалайзер", style = MaterialTheme.typography.bodyLarge)
+                Text(
+                    "10-полосный EQ, 12 пресетов и кривая АЧХ",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            OutlinedButton(onClick = onOpenEqualizer) {
+                Text("Открыть")
+            }
         }
 
         HorizontalDivider(modifier = Modifier.padding(vertical = 16.dp))
@@ -222,7 +245,7 @@ fun SettingsScreen(
 
         SectionLabel("О приложении")
         Text(
-            text = "bloodPlayer · Android · версия 0.4.0",
+            text = "bloodPlayer · Android · версия 0.5.0",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 24.dp),

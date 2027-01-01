@@ -19,9 +19,10 @@ enum class Destination(
     Settings("settings", "Настройки", Icons.Filled.Settings),
 }
 
-/** Маршруты поверх таб-бара (плеер, плейлист). */
+/** Маршруты поверх таб-бара (плеер, плейлист, эквалайзер). */
 object Routes {
     const val Player = "player"
+    const val Equalizer = "equalizer"
     const val Playlist = "playlist/{playlistId}"
     fun playlist(id: String) = "playlist/$id"
 }

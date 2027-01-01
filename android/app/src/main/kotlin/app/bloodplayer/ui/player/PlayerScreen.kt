@@ -1,19 +1,29 @@
 package app.bloodplayer.ui.player
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Equalizer
+import androidx.compose.material.icons.filled.FormatQuote
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.QueueMusic
@@ -22,6 +32,7 @@ import androidx.compose.material.icons.filled.RepeatOne
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
@@ -40,24 +51,47 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import app.bloodplayer.BloodPlayerApplication
 import app.bloodplayer.designsystem.BloodPalette
+import app.bloodplayer.network.LyricsResult
 import app.bloodplayer.player.PlayerViewModel
 import app.bloodplayer.ui.common.CoverImage
+import app.bloodplayer.visualizers.VisualizerMode
+import app.bloodplayer.visualizers.VisualizerView
 import kotlinx.coroutines.delay
 
 private fun formatMs(ms: Long): String = "%d:%02d".format(ms / 60000, (ms % 60000) / 1000)
 
 /**
- * Полноэкранный плеер (Этап 2): крупная обложка-заглушка, прогресс, управление,
- * очередь. При выключенных шейдерах — квадратная обложка по центру (SPEC §6).
+ * Полноэкранный плеер (Этапы 2 + 5):
+ * обложка или GLSL ES 3.0 визуализатор (отключается при экономии энергии),
+ * прогресс, управление, тексты LRCLIB (подгружаются только при открытии панели),
+ * эквалайзер и очередь.
  */
 @Composable
-fun PlayerScreen(viewModel: PlayerViewModel, onBack: () -> Unit) {
+fun PlayerScreen(
+    viewModel: PlayerViewModel,
+    onBack: () -> Unit,
+    onOpenEqualizer: () -> Unit = {},
+) {
+    val app = LocalContext.current.applicationContext as BloodPlayerApplication
     val state by viewModel.state.collectAsState()
+    val energySaving by app.container.settingsRepository.energySaving.collectAsState(initial = false)
+    val offlineMode by app.container.settingsRepository.offlineMode.collectAsState(initial = false)
+
     var showQueue by remember { mutableStateOf(false) }
+    var showLyrics by remember { mutableStateOf(false) }
+    var showVisualizer by remember { mutableStateOf(false) }
+    var visualizerMode by remember { mutableStateOf(VisualizerMode.CIRCULAR_HALO) }
+
+    val visualizerActive = showVisualizer && !energySaving
 
     LaunchedEffect(state.connected, state.isPlaying) {
         while (state.connected && state.isPlaying) {
@@ -81,13 +115,27 @@ fun PlayerScreen(viewModel: PlayerViewModel, onBack: () -> Unit) {
             IconButton(onClick = onBack) {
                 Icon(Icons.Filled.ArrowBack, contentDescription = "Назад", tint = MaterialTheme.colorScheme.onSurface)
             }
-            Text(
-                text = "Сейчас играет",
-                style = MaterialTheme.typography.bodyLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.weight(1f),
-                textAlign = TextAlign.Center,
-            )
+            Spacer(modifier = Modifier.weight(1f))
+            IconButton(
+                onClick = { showVisualizer = !showVisualizer },
+                enabled = !energySaving,
+            ) {
+                Icon(
+                    Icons.Filled.AutoAwesome,
+                    contentDescription = "Визуализатор",
+                    tint = if (visualizerActive) BloodPalette.Blood else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            IconButton(onClick = { showLyrics = true }, enabled = state.title.isNotBlank()) {
+                Icon(
+                    Icons.Filled.FormatQuote,
+                    contentDescription = "Текст песни",
+                    tint = if (showLyrics) BloodPalette.Blood else MaterialTheme.colorScheme.onSurface,
+                )
+            }
+            IconButton(onClick = onOpenEqualizer) {
+                Icon(Icons.Filled.Equalizer, contentDescription = "Эквалайзер", tint = MaterialTheme.colorScheme.onSurface)
+            }
             IconButton(onClick = { showQueue = true }) {
                 Icon(Icons.Filled.QueueMusic, contentDescription = "Очередь", tint = MaterialTheme.colorScheme.onSurface)
             }
@@ -95,13 +143,39 @@ fun PlayerScreen(viewModel: PlayerViewModel, onBack: () -> Unit) {
 
         Spacer(modifier = Modifier.weight(1f))
 
-        CoverImage(
-            coverRef = state.artworkUri,
-            seed = state.title,
-            size = 280.dp,
-            radius = 28.dp,
-            modifier = Modifier.align(Alignment.CenterHorizontally),
-        )
+        if (visualizerActive) {
+            Box(
+                modifier = Modifier
+                    .size(280.dp)
+                    .align(Alignment.CenterHorizontally)
+                    .clip(RoundedCornerShape(28.dp))
+                    .clickable { visualizerMode = visualizerMode.next() },
+            ) {
+                VisualizerView(
+                    mode = visualizerMode,
+                    isPlaying = state.isPlaying,
+                    modifier = Modifier.fillMaxSize(),
+                )
+                Text(
+                    text = visualizerMode.title,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = Color.White.copy(alpha = 0.9f),
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 12.dp)
+                        .background(Color.Black.copy(alpha = 0.45f), RoundedCornerShape(50))
+                        .padding(horizontal = 12.dp, vertical = 4.dp),
+                )
+            }
+        } else {
+            CoverImage(
+                coverRef = state.artworkUri,
+                seed = state.title,
+                size = 280.dp,
+                radius = 28.dp,
+                modifier = Modifier.align(Alignment.CenterHorizontally),
+            )
+        }
 
         Spacer(modifier = Modifier.size(32.dp))
 
@@ -195,6 +269,136 @@ fun PlayerScreen(viewModel: PlayerViewModel, onBack: () -> Unit) {
 
     if (showQueue) {
         QueueSheet(viewModel = viewModel, onDismiss = { showQueue = false })
+    }
+
+    if (showLyrics) {
+        LyricsSheet(
+            title = state.title,
+            artist = state.artist,
+            positionMs = state.positionMs,
+            offlineOnly = offlineMode,
+            onSeek = { viewModel.seekTo(it) },
+            onDismiss = { showLyrics = false },
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun LyricsSheet(
+    title: String,
+    artist: String,
+    positionMs: Long,
+    offlineOnly: Boolean,
+    onSeek: (Long) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val app = LocalContext.current.applicationContext as BloodPlayerApplication
+    var loading by remember(title, artist) { mutableStateOf(true) }
+    var result by remember(title, artist) { mutableStateOf<LyricsResult?>(null) }
+
+    // Загрузка выполняется ТОЛЬКО при открытии панели текста (инвариант)
+    LaunchedEffect(title, artist, offlineOnly) {
+        loading = true
+        result = app.container.lyricsClient.fetchLyrics(
+            rawTitle = title,
+            rawArtist = artist,
+            offlineOnly = offlineOnly,
+        )
+        loading = false
+    }
+
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 240.dp, max = 520.dp)
+                .padding(horizontal = 24.dp),
+        ) {
+            Text(
+                text = "Текст песни",
+                style = MaterialTheme.typography.headlineSmall,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Text(
+                text = "$artist — $title",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(modifier = Modifier.height(16.dp))
+
+            when {
+                loading -> Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(220.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    CircularProgressIndicator(color = BloodPalette.Blood)
+                }
+
+                result?.hasSynced == true -> {
+                    val lines = result!!.syncedLines
+                    val activeIndex = lines.indexOfLast { it.timeMs <= positionMs + 250L }.coerceAtLeast(0)
+                    val listState = rememberLazyListState()
+                    LaunchedEffect(activeIndex) {
+                        if (activeIndex >= 0 && activeIndex < lines.size) {
+                            listState.animateScrollToItem((activeIndex - 2).coerceAtLeast(0))
+                        }
+                    }
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 24.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        itemsIndexed(lines) { idx, line ->
+                            val isCurrent = idx == activeIndex
+                            Text(
+                                text = line.text.ifBlank { "♪" },
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal,
+                                color = if (isCurrent) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable { onSeek(line.timeMs) }
+                                    .padding(vertical = 4.dp, horizontal = 4.dp),
+                            )
+                        }
+                    }
+                }
+
+                !result?.plainText.isNullOrBlank() -> Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .padding(bottom = 24.dp),
+                ) {
+                    Text(
+                        text = result!!.plainText!!,
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+
+                else -> Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(180.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = if (offlineOnly) "Текст не найден в офлайн-кэше" else "Нет текста для этого трека",
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
     }
 }
 
