@@ -33,3 +33,8 @@ cookies.txt
 __pycache__/
 *.pyc
 .venv/
+
+# Android
+*.apk
+.idea/
+android/keystore/
