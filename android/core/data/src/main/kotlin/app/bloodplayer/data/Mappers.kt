@@ -18,6 +18,8 @@ fun SongEntity.toDomain(): Song = Song(
     ymId = ymId,
     isExplicit = isExplicit,
     isLossless = isLossless,
+    version = version,
+    ymArtistId = ymArtistId,
 )
 
 fun Song.toEntity(): SongEntity = SongEntity(
@@ -32,6 +34,8 @@ fun Song.toEntity(): SongEntity = SongEntity(
     ymId = ymId,
     isExplicit = isExplicit,
     isLossless = isLossless,
+    version = version,
+    ymArtistId = ymArtistId,
 )
 
 fun PlaylistEntity.toDomain(songIds: List<String>): Playlist = Playlist(

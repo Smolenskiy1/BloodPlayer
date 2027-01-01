@@ -56,4 +56,16 @@ class PlaylistRepository(
     suspend fun removeSong(playlistId: String, songId: String) {
         playlistSongDao.removeSong(playlistId, songId)
     }
+
+    /**
+     * Плейлист Яндекс Музыки (id = URI `ym:pl:...` / `ym:liked`): пересоздание состава.
+     * Скрытые (ymHidden/ymUnpinned) не возвращаются после синка — Этап 4.
+     */
+    suspend fun upsertYmPlaylist(id: String, name: String, songIds: List<String>, hidden: Boolean = false) {
+        playlistDao.insert(PlaylistEntity(id = id, name = name, isHidden = hidden, createdAt = System.currentTimeMillis()))
+        playlistSongDao.deleteForPlaylist(id)
+        songIds.forEachIndexed { index, songId ->
+            playlistSongDao.insert(PlaylistSongEntity(playlistId = id, songId = songId, position = index))
+        }
+    }
 }

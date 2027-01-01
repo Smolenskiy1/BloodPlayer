@@ -13,6 +13,7 @@ private val Context.settingsDataStore by preferencesDataStore(name = "settings")
 
 private val KEY_THEME = stringPreferencesKey("theme")
 private val KEY_ENERGY_SAVING = booleanPreferencesKey("energy_saving")
+private val KEY_YM_ENABLED = booleanPreferencesKey("ym_enabled")
 
 /** Настройки в DataStore (тема, экономия энергии/трафика — Этапы 2, 5). */
 class SettingsRepository(private val context: Context) {
@@ -25,11 +26,19 @@ class SettingsRepository(private val context: Context) {
     val energySaving: Flow<Boolean> =
         context.settingsDataStore.data.map { prefs -> prefs[KEY_ENERGY_SAVING] ?: false }
 
+    /** Модуль Яндекс Музыки: при выключении UI ЯМ полностью скрывается (инвариант AGENTS.md). */
+    val ymEnabled: Flow<Boolean> =
+        context.settingsDataStore.data.map { prefs -> prefs[KEY_YM_ENABLED] ?: false }
+
     suspend fun setTheme(theme: AppTheme) {
         context.settingsDataStore.edit { it[KEY_THEME] = theme.name }
     }
 
     suspend fun setEnergySaving(enabled: Boolean) {
         context.settingsDataStore.edit { it[KEY_ENERGY_SAVING] = enabled }
+    }
+
+    suspend fun setYmEnabled(enabled: Boolean) {
+        context.settingsDataStore.edit { it[KEY_YM_ENABLED] = enabled }
     }
 }

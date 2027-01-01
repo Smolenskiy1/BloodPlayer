@@ -106,7 +106,9 @@ fun BloodPlayerApp() {
                         onOpenPlaylist = { id -> navController.navigate(Routes.playlist(id)) },
                     )
                 }
-                composable(Destination.Search.route) { SearchScreen() }
+                composable(Destination.Search.route) {
+                    SearchScreen(playerViewModel = playerViewModel)
+                }
                 composable(Destination.Settings.route) { SettingsScreen() }
 
                 composable(Routes.Player) {

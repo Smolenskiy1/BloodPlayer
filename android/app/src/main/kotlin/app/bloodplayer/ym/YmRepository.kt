@@ -1,0 +1,125 @@
+package app.bloodplayer.ym
+
+import app.bloodplayer.data.PlaylistRepository
+import app.bloodplayer.data.SettingsRepository
+import app.bloodplayer.data.SongRepository
+import app.bloodplayer.model.Song
+import app.bloodplayer.network.YMUser
+import app.bloodplayer.network.YandexMusicApi
+import app.bloodplayer.network.YmError
+import app.bloodplayer.security.TokenStore
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.withContext
+
+/**
+ * Оркестрация Яндекс Музыки: модуль, токен, аккаунт, синхронизация (лайки/плейлисты),
+ * волна, поиск, стриминг. Все сетевые вызовы — на Dispatchers.IO.
+ */
+class YmRepository(
+    private val api: YandexMusicApi,
+    private val songRepository: SongRepository,
+    private val playlistRepository: PlaylistRepository,
+    private val tokenStore: TokenStore,
+    settingsRepository: SettingsRepository,
+) {
+    private val _account = MutableStateFlow<YMUser?>(null)
+    val account: StateFlow<YMUser?> = _account.asStateFlow()
+
+    /** Дедупликация Я.Волны внутри сессии (ymWaveSeen). */
+    private val waveSeen = mutableSetOf<String>()
+
+    fun isLoggedIn(): Boolean = tokenStore.hasToken()
+
+    /** При включении модуля токен сохраняется (удаляется только кнопкой «Выйти»). */
+    suspend fun setModuleEnabled(enabled: Boolean) = withContext(Dispatchers.IO) {
+        settingsRepository.setYmEnabled(enabled)
+    }
+
+    /** Сохраняет токен только после успешной проверки /account/status. */
+    suspend fun saveToken(token: String): Result<YMUser> = withContext(Dispatchers.IO) {
+        runCatching {
+            val user = api.fetchAccountStatusWithToken(token)
+            tokenStore.yandexMusicToken = token
+            _account.value = user
+            user
+        }
+    }
+
+    suspend fun logout() = withContext(Dispatchers.IO) {
+        tokenStore.clear()
+        _account.value = null
+        waveSeen.clear()
+    }
+
+    suspend fun refreshAccount() = withContext(Dispatchers.IO) {
+        runCatching { api.fetchAccountStatus() }
+            .onSuccess { _account.value = it }
+    }
+
+    /**
+     * Синхронизация «Мне нравится» (чанки 50+100) и плейлистов в Room.
+     * Токен при выключенном модуле не удаляется (инвариант).
+     */
+    suspend fun syncLibrary(): Result<Unit> = withContext(Dispatchers.IO) {
+        try {
+            val user = api.fetchAccountStatus()
+            _account.value = user
+            val uid = user.uid
+
+            // 1. «Мне нравится» (Яндекс): чанки, первые 50 — сразу.
+            val likedIds = api.fetchLikedTrackIds(uid)
+            val likedSongs = mutableListOf<Song>()
+            api.fetchTracksBatch(likedIds) { _, songs -> likedSongs += songs }
+            songRepository.upsertAll(likedSongs)
+            playlistRepository.upsertYmPlaylist(
+                id = "ym:liked",
+                name = "Мне нравится (Яндекс)",
+                songIds = likedSongs.map { it.id },
+            )
+
+            // 2. Плейлисты пользователя.
+            val metas = api.fetchUserPlaylists(uid)
+            for (meta in metas) {
+                val songs = api.fetchPlaylistTracks(uid, meta.kind)
+                songRepository.upsertAll(songs)
+                playlistRepository.upsertYmPlaylist(
+                    id = meta.uri,
+                    name = meta.title,
+                    songIds = songs.map { it.id },
+                )
+            }
+            Result.success(Unit)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    /** «Моя волна»: свежая пачка без автозапуска при старте (SPEC §6). */
+    suspend fun fetchWave(queueLastTrackId: String? = null): List<Song> = withContext(Dispatchers.IO) {
+        api.fetchMyWave(queueLastTrackId).filter { waveSeen.add(it.id) }
+    }
+
+    fun clearWaveSeen() {
+        waveSeen.clear()
+    }
+
+    suspend fun searchTracks(query: String): List<Song> = withContext(Dispatchers.IO) {
+        api.searchTracks(query)
+    }
+
+    /** Разрешение потока для воспроизведения ym:-трека (анти-цензура + Lossless). */
+    suspend fun resolveStreamUrl(song: Song): String? = withContext(Dispatchers.IO) {
+        val ymId = song.ymId ?: return@withContext null
+        runCatching {
+            val altId = api.findExplicitAlternative(song) ?: ymId
+            api.resolveStream(altId).urls.firstOrNull()
+        }.getOrNull()
+    }
+
+    suspend fun syncDataSaver(enabled: Boolean) = withContext(Dispatchers.IO) {
+        api.setDataSaver(enabled)
+    }
+}

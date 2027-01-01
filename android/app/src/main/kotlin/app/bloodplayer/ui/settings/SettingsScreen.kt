@@ -7,28 +7,53 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ContentPaste
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import app.bloodplayer.model.AppTheme
+import app.bloodplayer.ym.YmSyncState
+import app.bloodplayer.ym.YmViewModel
 
 /**
- * Настройки (Этап 2): тема (Адаптивная/Тёмная/Светлая), экономия энергии.
+ * Настройки: тема, экономия энергии, модуль Яндекс Музыки (вход/синхронизация/выход).
  * Кэш/офлайн/обновления — Этапы 4–6.
  */
 @Composable
-fun SettingsScreen(settingsViewModel: SettingsViewModel = viewModel()) {
+fun SettingsScreen(
+    settingsViewModel: SettingsViewModel = viewModel(),
+    ymViewModel: YmViewModel = viewModel(),
+) {
     val theme by settingsViewModel.theme.collectAsState()
     val energySaving by settingsViewModel.energySaving.collectAsState()
+
+    val ymEnabled by ymViewModel.moduleEnabled.collectAsState()
+    val account by ymViewModel.account.collectAsState()
+    val syncState by ymViewModel.syncState.collectAsState()
+    var showTokenDialog by remember { mutableStateOf(false) }
 
     Column(modifier = Modifier.fillMaxSize()) {
         Text(
@@ -84,14 +109,118 @@ fun SettingsScreen(settingsViewModel: SettingsViewModel = viewModel()) {
 
         HorizontalDivider(modifier = Modifier.padding(vertical = 16.dp))
 
+        SectionLabel("Яндекс Музыка")
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("Модуль Яндекс Музыки", style = MaterialTheme.typography.bodyLarge)
+                Text(
+                    "При выключении UI ЯМ полностью скрывается",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Switch(checked = ymEnabled, onCheckedChange = { ymViewModel.setModuleEnabled(it) })
+        }
+
+        if (ymEnabled) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (account != null) {
+                    Text(
+                        text = "Вы вошли как ${account!!.displayName}",
+                        style = MaterialTheme.typography.bodyLarge,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = { ymViewModel.sync() }) {
+                            Text(if (syncState is YmSyncState.Working) "Синхронизация…" else "Синхронизировать сейчас")
+                        }
+                        TextButton(onClick = { ymViewModel.logout() }) { Text("Выйти") }
+                    }
+                } else {
+                    Button(onClick = { showTokenDialog = true }) {
+                        Text("Войти по токену")
+                    }
+                }
+                when (val s = syncState) {
+                    is YmSyncState.Message -> Text(
+                        text = s.text,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    else -> Unit
+                }
+            }
+        }
+
+        HorizontalDivider(modifier = Modifier.padding(vertical = 16.dp))
+
         SectionLabel("О приложении")
         Text(
-            text = "bloodPlayer · Android · версия 0.2.0",
+            text = "bloodPlayer · Android · версия 0.3.0",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(horizontal = 16.dp),
         )
     }
+
+    if (showTokenDialog) {
+        TokenDialog(
+            onDismiss = { showTokenDialog = false },
+            onSubmit = { token ->
+                ymViewModel.saveToken(token)
+                showTokenDialog = false
+            },
+        )
+    }
+}
+
+@Composable
+private fun TokenDialog(onDismiss: () -> Unit, onSubmit: (String) -> Unit) {
+    var token by remember { mutableStateOf("") }
+    val clipboard = LocalClipboardManager.current
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Вход в Яндекс Музыку") },
+        text = {
+            Column {
+                Text(
+                    "Вставьте OAuth-токен. Он сохранится в защищённом хранилище и не попадёт в базу или Git.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(modifier = Modifier.width(0.dp))
+                OutlinedTextField(
+                    value = token,
+                    onValueChange = { token = it },
+                    singleLine = true,
+                    placeholder = { Text("OAuth-токен") },
+                    trailingIcon = {
+                        IconButton(onClick = {
+                            clipboard.getText()?.let { token = it.text }
+                        }) {
+                            Icon(Icons.Filled.ContentPaste, contentDescription = "Вставить из буфера")
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { if (token.isNotBlank()) onSubmit(token.trim()) }, enabled = token.isNotBlank()) {
+                Text("Войти")
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Отмена") } },
+    )
 }
 
 @Composable

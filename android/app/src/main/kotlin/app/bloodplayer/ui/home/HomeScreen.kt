@@ -15,7 +15,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -24,26 +28,36 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import app.bloodplayer.designsystem.LocalWaveGradient
+import app.bloodplayer.designsystem.YmWaveGradient
 import app.bloodplayer.model.Song
 import app.bloodplayer.player.PlayerViewModel
 import app.bloodplayer.ui.common.CoverPlaceholder
+import app.bloodplayer.ym.YmViewModel
 
 /**
- * Главная: aurora-волна без рамок, «Недавнее» и «Альбомы» (Этап 2).
- * «Моя волна» с градиентами и модулем ЯМ — Этап 3.
+ * Главная: aurora-волна без рамок, «Моя волна» (Я.Музыка ↔ локальная),
+ * «Недавнее» и «Альбомы».
  */
 @Composable
 fun HomeScreen(
     playerViewModel: PlayerViewModel,
     homeViewModel: HomeViewModel = viewModel(),
+    ymViewModel: YmViewModel = viewModel(),
 ) {
     val recent by homeViewModel.recent.collectAsState()
     val albums by homeViewModel.albums.collectAsState()
+    val songs by homeViewModel.songs.collectAsState()
+
+    val ymEnabled by ymViewModel.moduleEnabled.collectAsState()
+    val ymAccount by ymViewModel.account.collectAsState()
+    val isYmWave = ymEnabled && ymAccount != null
 
     Column(
         modifier = Modifier
@@ -65,6 +79,14 @@ fun HomeScreen(
                 color = MaterialTheme.colorScheme.onBackground,
             )
         }
+
+        WaveCard(
+            isYmWave = isYmWave,
+            onPlay = {
+                if (isYmWave) ymViewModel.playWave(playerViewModel)
+                else ymViewModel.playLocalWave(songs, playerViewModel)
+            },
+        )
 
         if (recent.isNotEmpty()) {
             SectionTitle("Недавнее")
@@ -105,6 +127,42 @@ fun HomeScreen(
             }
         }
         Spacer(modifier = Modifier.height(16.dp))
+    }
+}
+
+/** Карточка «Моя волна»: Я.Музыка (жёлто-оранжевый) ↔ локальная (синий) — DESIGN_SYSTEM §2. */
+@Composable
+private fun WaveCard(isYmWave: Boolean, onPlay: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 12.dp)
+            .height(120.dp)
+            .clip(RoundedCornerShape(24.dp))
+            .background(if (isYmWave) YmWaveGradient else LocalWaveGradient)
+            .clickable(onClick = onPlay)
+            .padding(20.dp),
+    ) {
+        Row(modifier = Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = if (isYmWave) "Я.Музыка" else "Локальная волна",
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = Color.White,
+                )
+                Text(
+                    text = if (isYmWave) "Моя волна — свежая подборка" else "Локальные и скачанные треки",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = Color.White.copy(alpha = 0.8f),
+                )
+            }
+            Icon(
+                imageVector = Icons.Filled.PlayArrow,
+                contentDescription = "Играть волну",
+                tint = Color.White,
+                modifier = Modifier.size(40.dp),
+            )
+        }
     }
 }
 

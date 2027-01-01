@@ -14,10 +14,12 @@ import androidx.media3.session.SessionToken
 import app.bloodplayer.BloodPlayerApplication
 import app.bloodplayer.audio.BloodPlayerService
 import app.bloodplayer.model.Song
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 data class PlayerUiState(
     val connected: Boolean = false,
@@ -123,15 +125,40 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         controller?.seekTo(positionMs)
     }
 
+    /** Резолвер URL для воспроизведения ym:-треков (стрим + анти-цензура). */
+    private val ymResolver: suspend (Song) -> String? = container.ymPlaybackUrlResolver
+
     /** Воспроизведение библиотеки: трек или список (плейлист/альбом) с указанной позиции. */
     fun playSongs(songs: List<Song>, startIndex: Int = 0) {
-        val c = controller ?: return
-        c.setMediaItems(songs.map { it.toMediaItem() }, startIndex, 0)
-        c.prepare()
-        c.play()
+        viewModelScope.launch {
+            val items = songs.map { song ->
+                withContext(Dispatchers.IO) { song.toPlayableMediaItem() }
+            }
+            val c = controller ?: return@launch
+            c.setMediaItems(items, startIndex, 0)
+            c.prepare()
+            c.play()
+        }
     }
 
     fun playSong(song: Song) = playSongs(listOf(song), 0)
+
+    /** Для ym:-треков URI заменяется на реальный URL стрима. */
+    private suspend fun Song.toPlayableMediaItem(): MediaItem {
+        val streamUrl = if (uri.startsWith("ym:")) ymResolver(this) else null
+        return MediaItem.Builder()
+            .setMediaId(id)
+            .setUri(streamUrl ?: uri)
+            .setMediaMetadata(
+                MediaMetadata.Builder()
+                    .setTitle(title)
+                    .setArtist(artist)
+                    .setAlbumTitle(album)
+                    .apply { coverRef?.let { setArtworkUri(Uri.parse(it)) } }
+                    .build()
+            )
+            .build()
+    }
 
     /** Снимок текущей очереди для экрана «Очередь». */
     fun queueSnapshot(): List<MediaItem> = controller?.let { c ->
@@ -152,17 +179,3 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         super.onCleared()
     }
 }
-
-/** Маппинг Song → MediaItem (URI + метаданные + обложка, если есть). */
-fun Song.toMediaItem(): MediaItem = MediaItem.Builder()
-    .setMediaId(id)
-    .setUri(uri)
-    .setMediaMetadata(
-        MediaMetadata.Builder()
-            .setTitle(title)
-            .setArtist(artist)
-            .setAlbumTitle(album)
-            .apply { coverRef?.let { setArtworkUri(Uri.parse(it)) } }
-            .build()
-    )
-    .build()

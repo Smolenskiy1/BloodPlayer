@@ -75,6 +75,7 @@ dependencies {
     implementation(project(":core:audio"))
     implementation(project(":core:model"))
     implementation(project(":core:data"))
+    implementation(project(":core:network"))
 
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.core.ktx)
@@ -93,6 +94,9 @@ dependencies {
     implementation(libs.androidx.media3.session)
     implementation(libs.androidx.media3.common)
     implementation(libs.kotlinx.coroutines.android)
+
+    // Безопасное хранилище токена (Этап 3)
+    implementation(libs.androidx.security.crypto)
 
     debugImplementation(libs.androidx.ui.tooling)
 

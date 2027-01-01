@@ -22,4 +22,6 @@ data class Song(
     val ymId: String? = null,
     val isExplicit: Boolean = false,
     val isLossless: Boolean = false,
+    val version: String? = null,
+    val ymArtistId: String? = null,
 )
