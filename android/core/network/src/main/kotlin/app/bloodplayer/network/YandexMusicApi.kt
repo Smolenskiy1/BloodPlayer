@@ -47,7 +47,7 @@ class YandexMusicApi(
     private val streamCache = mutableMapOf<String, Pair<ResolvedStream, Long>>()
     private val streamTtlMs = 10 * 60 * 1000L
 
-    private fun token(): String = tokenProvider()?.trim()?.takeIf { it.isNotEmpty() }
+    private fun token(): String = tokenProvider()?.let(::normalizeToken)?.takeIf { it.isNotEmpty() }
         ?: throw YmError.MissingToken
 
     private fun buildUrl(path: String, query: Map<String, String> = emptyMap()): HttpUrl {
@@ -109,11 +109,13 @@ class YandexMusicApi(
         return parseAccount(json)
     }
 
-    /** Проверка токена ДО сохранения (при входе). */
+    /** Проверка токена ДО сохранения (при входе). Принимает как сам токен, так и полную OAuth-ссылку. */
     fun fetchAccountStatusWithToken(overrideToken: String): YMUser {
+        val clean = normalizeToken(overrideToken)
+        require(clean.isNotEmpty()) { "Не удалось извлечь OAuth-токен" }
         val request = Request.Builder()
             .url(buildUrl("/account/status"))
-            .addHeader("Authorization", "OAuth ${overrideToken.trim()}")
+            .addHeader("Authorization", "OAuth $clean")
             .addHeader("X-Yandex-Music-Client", "YandexMusicAndroid/24023621")
             .addHeader("Accept-Language", "ru")
             .build()
@@ -659,5 +661,27 @@ class YandexMusicApi(
     private fun md5Hex(input: String): String {
         val digest = MessageDigest.getInstance("MD5").digest(input.toByteArray(Charsets.UTF_8))
         return digest.joinToString("") { "%02x".format(it) }
+    }
+
+    companion object {
+        private val ACCESS_TOKEN_REGEX = Regex("""(?:[#?&]|\b)access_token=([^&\s#]+)""")
+
+        /**
+         * Извлекает чистый OAuth-токен из:
+         * - полной redirect-ссылки (`https://music.yandex.ru/#access_token=...&token_type=...`)
+         * - строки с префиксом `OAuth ...` или `Bearer ...`
+         * - самого токена (обрезая пробелы, переводы строк и кавычки).
+         * Никогда не логирует токен.
+         */
+        fun normalizeToken(raw: String): String {
+            var s = raw.trim().trim('"', '\'', '`', ' ')
+            if (s.isEmpty()) return ""
+            ACCESS_TOKEN_REGEX.find(s)?.groupValues?.getOrNull(1)?.let { found ->
+                s = runCatching { java.net.URLDecoder.decode(found, "UTF-8") }.getOrDefault(found)
+            }
+            if (s.startsWith("OAuth ", ignoreCase = true)) s = s.substring(6)
+            if (s.startsWith("Bearer ", ignoreCase = true)) s = s.substring(7)
+            return s.trim().trim('"', '\'', '`', ' ')
+        }
     }
 }

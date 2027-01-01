@@ -38,7 +38,6 @@ import app.bloodplayer.ui.navigation.Routes
 import app.bloodplayer.ui.player.MiniPlayer
 import app.bloodplayer.ui.player.PlayerScreen
 import app.bloodplayer.ui.playlist.PlaylistDetailScreen
-import app.bloodplayer.ui.search.SearchScreen
 import app.bloodplayer.ui.settings.SettingsScreen
 
 @Composable
@@ -119,9 +118,6 @@ fun BloodPlayerApp() {
                         playerViewModel = playerViewModel,
                         onOpenPlaylist = { id -> navController.navigate(Routes.playlist(id)) },
                     )
-                }
-                composable(Destination.Search.route) {
-                    SearchScreen(playerViewModel = playerViewModel)
                 }
                 composable(Destination.Settings.route) {
                     SettingsScreen(

@@ -34,6 +34,14 @@ class YmViewModel(app: Application) : AndroidViewModel(app) {
     private val _syncState = MutableStateFlow<YmSyncState>(YmSyncState.Idle)
     val syncState: StateFlow<YmSyncState> = _syncState.asStateFlow()
 
+    init {
+        viewModelScope.launch {
+            if (container.ymRepository.isLoggedIn()) {
+                container.ymRepository.refreshAccount()
+            }
+        }
+    }
+
     fun setModuleEnabled(enabled: Boolean) {
         viewModelScope.launch {
             container.ymRepository.setModuleEnabled(enabled)
@@ -45,12 +53,17 @@ class YmViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             _syncState.value = YmSyncState.Working
             val result = container.ymRepository.saveToken(token)
-            _syncState.value = if (result.isSuccess) {
-                // При успешном входе сразу подтягиваем библиотеку.
+            if (result.isSuccess) {
                 syncNow()
-                YmSyncState.Idle
             } else {
-                YmSyncState.Message(result.exceptionOrNull()?.message ?: "Не удалось войти")
+                val msg = result.exceptionOrNull()?.message.orEmpty()
+                _syncState.value = YmSyncState.Message(
+                    if (msg.contains("401")) {
+                        "Ошибка 401: токен недействителен или скопирован не полностью. Попробуйте вход через браузер."
+                    } else {
+                        msg.ifBlank { "Не удалось войти" }
+                    },
+                )
             }
         }
     }

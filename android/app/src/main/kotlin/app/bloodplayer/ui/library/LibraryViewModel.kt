@@ -6,9 +6,12 @@ import androidx.lifecycle.viewModelScope
 import app.bloodplayer.BloodPlayerApplication
 import app.bloodplayer.model.Playlist
 import app.bloodplayer.model.Song
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -16,9 +19,17 @@ import kotlinx.coroutines.launch
 
 enum class LibraryFilter { ALL, PLAYLISTS, ALBUMS, ARTISTS, HIDDEN }
 
+data class LibraryAlbum(
+    val name: String,
+    val artist: String,
+    val songs: List<Song>,
+)
+
 /**
- * Медиатека: фильтры Все / Плейлисты / Альбомы / Авторы / Скрытые,
- * локальный поиск по названию/исполнителю/альбому, CRUD плейлистов.
+ * Медиатека (паритет с iOS LibraryView):
+ * - встроенный поиск (локальные треки, альбомы, плейлисты + Яндекс Музыка API)
+ * - фильтры Все / Плейлисты / Альбомы / Авторы / Скрытые
+ * - создание плейлистов, импорт по ссылке, офлайн-статусы.
  */
 class LibraryViewModel(app: Application) : AndroidViewModel(app) {
 
@@ -34,12 +45,22 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
     val downloadingIds: StateFlow<Set<String>> = container.offlineManager.downloadingIds
     val offlineMode: StateFlow<Boolean> = container.settingsRepository.offlineMode
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+    val ymEnabled: StateFlow<Boolean> = container.settingsRepository.ymEnabled
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
 
     private val _searchQuery = MutableStateFlow("")
-    val searchQuery: StateFlow<String> = _searchQuery
+    val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
 
     private val _filter = MutableStateFlow(LibraryFilter.ALL)
-    val filter: StateFlow<LibraryFilter> = _filter
+    val filter: StateFlow<LibraryFilter> = _filter.asStateFlow()
+
+    private val _ymRemoteResults = MutableStateFlow<List<Song>>(emptyList())
+    val ymRemoteResults: StateFlow<List<Song>> = _ymRemoteResults.asStateFlow()
+
+    private val _ymSearching = MutableStateFlow(false)
+    val ymSearching: StateFlow<Boolean> = _ymSearching.asStateFlow()
+
+    private var remoteSearchJob: Job? = null
 
     val visiblePlaylists: StateFlow<List<Playlist>> =
         combine(playlists, _filter) { list, f ->
@@ -49,29 +70,100 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
             }
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    val albums: StateFlow<List<String>> = songs.map { list ->
-        list.map { it.album }.distinct().sorted()
+    val filteredPlaylists: StateFlow<List<Playlist>> =
+        combine(playlists, _searchQuery) { list, query ->
+            val q = query.trim().lowercase()
+            if (q.isEmpty()) emptyList()
+            else list.filter { !it.isHidden && it.name.lowercase().contains(q) }
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val albumEntries: StateFlow<List<LibraryAlbum>> = songs.map { list ->
+        list.groupBy { it.album }
+            .filterKeys { it.isNotBlank() }
+            .map { (name, items) ->
+                LibraryAlbum(name = name, artist = items.firstOrNull()?.artist.orEmpty(), songs = items)
+            }
+            .sortedBy { it.name.lowercase() }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val filteredAlbums: StateFlow<List<LibraryAlbum>> =
+        combine(albumEntries, _searchQuery) { list, query ->
+            val q = query.trim().lowercase()
+            if (q.isEmpty()) emptyList()
+            else list.filter {
+                it.name.lowercase().contains(q) || it.artist.lowercase().contains(q)
+            }
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val albums: StateFlow<List<String>> = albumEntries.map { list -> list.map { it.name } }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val artists: StateFlow<List<String>> = songs.map { list ->
-        list.map { it.artist }.distinct().sorted()
+        list.map { it.artist }.filter { it.isNotBlank() }.distinct().sorted()
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    val filteredSongs: StateFlow<List<Song>> =
+    val filteredLocalSongs: StateFlow<List<Song>> =
         combine(songs, _searchQuery) { list, query ->
-            if (query.isBlank()) list
-            else {
-                val q = query.trim().lowercase()
-                list.filter {
+            val q = query.trim().lowercase()
+            if (q.isEmpty()) list.filter { it.ymId.isNullOrBlank() }
+            else list.filter {
+                it.ymId.isNullOrBlank() && (
                     it.title.lowercase().contains(q) ||
                         it.artist.lowercase().contains(q) ||
                         it.album.lowercase().contains(q)
+                    )
+            }
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val filteredSongs: StateFlow<List<Song>> =
+        combine(songs, _searchQuery) { list, query ->
+            val q = query.trim().lowercase()
+            if (q.isEmpty()) list
+            else list.filter {
+                it.title.lowercase().contains(q) ||
+                    it.artist.lowercase().contains(q) ||
+                    it.album.lowercase().contains(q)
+            }
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val ymSearchMatches: StateFlow<List<Song>> =
+        combine(songs, _searchQuery, _ymRemoteResults, ymEnabled) { all, query, remote, enabled ->
+            val q = query.trim().lowercase()
+            if (!enabled || q.isEmpty()) return@combine emptyList()
+            val seen = mutableSetOf<String>()
+            val out = mutableListOf<Song>()
+            for (song in all) {
+                if (!song.ymId.isNullOrBlank() &&
+                    (song.title.lowercase().contains(q) ||
+                        song.artist.lowercase().contains(q) ||
+                        song.album.lowercase().contains(q))
+                ) {
+                    if (seen.add(song.id)) out += song
                 }
             }
+            for (song in remote) {
+                if (seen.add(song.id)) out += song
+            }
+            out
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     fun setSearchQuery(q: String) {
         _searchQuery.value = q
+        remoteSearchJob?.cancel()
+        val trimmed = q.trim()
+        if (trimmed.length < 2 || !ymEnabled.value || offlineMode.value) {
+            _ymRemoteResults.value = emptyList()
+            _ymSearching.value = false
+            return
+        }
+        remoteSearchJob = viewModelScope.launch {
+            delay(350)
+            _ymSearching.value = true
+            runCatching { container.ymRepository.searchTracks(trimmed) }
+                .onSuccess { _ymRemoteResults.value = it }
+                .onFailure { _ymRemoteResults.value = emptyList() }
+            _ymSearching.value = false
+        }
     }
 
     fun setFilter(f: LibraryFilter) {

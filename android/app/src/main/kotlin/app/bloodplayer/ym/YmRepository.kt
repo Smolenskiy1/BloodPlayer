@@ -38,11 +38,13 @@ class YmRepository(
         settingsRepository.setYmEnabled(enabled)
     }
 
-    /** Сохраняет токен только после успешной проверки /account/status. */
-    suspend fun saveToken(token: String): Result<YMUser> = withContext(Dispatchers.IO) {
+    /** Сохраняет токен только после успешной проверки /account/status (поддерживает и полную ссылку с access_token=...). */
+    suspend fun saveToken(rawToken: String): Result<YMUser> = withContext(Dispatchers.IO) {
         runCatching {
-            val user = api.fetchAccountStatusWithToken(token)
-            tokenStore.yandexMusicToken = token
+            val clean = YandexMusicApi.normalizeToken(rawToken)
+            require(clean.isNotEmpty()) { "Не удалось извлечь OAuth-токен" }
+            val user = api.fetchAccountStatusWithToken(clean)
+            tokenStore.yandexMusicToken = clean
             _account.value = user
             user
         }
@@ -55,6 +57,7 @@ class YmRepository(
     }
 
     suspend fun refreshAccount() = withContext(Dispatchers.IO) {
+        if (!tokenStore.hasToken()) return@withContext
         runCatching { api.fetchAccountStatus() }
             .onSuccess { _account.value = it }
     }

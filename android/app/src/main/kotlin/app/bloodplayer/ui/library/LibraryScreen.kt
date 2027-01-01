@@ -1,5 +1,6 @@
 package app.bloodplayer.ui.library
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -9,15 +10,20 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
@@ -26,17 +32,15 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Switch
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -47,8 +51,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -57,11 +64,14 @@ import app.bloodplayer.designsystem.BloodPalette
 import app.bloodplayer.model.Playlist
 import app.bloodplayer.model.Song
 import app.bloodplayer.player.PlayerViewModel
+import app.bloodplayer.ui.common.CoverImage
 import app.bloodplayer.ui.common.SongRow
 
 /**
- * Медиатека (Этап 2): фильтры Все / Плейлисты / Альбомы / Авторы / Скрытые,
- * локальный поиск, создание/редактирование/удаление плейлистов.
+ * Медиатека (паритет с iOS LibraryView):
+ * - кнопка «+» в заголовке (всегда видна) → создание плейлиста или синяя кнопка импорта по ссылке
+ * - встроенный поиск по плейлистам, альбомам, локальным трекам и Яндекс Музыке
+ * - фильтры Все / Плейлисты / Альбомы / Авторы / Скрытые
  */
 @Composable
 fun LibraryScreen(
@@ -72,90 +82,191 @@ fun LibraryScreen(
     val filter by libraryViewModel.filter.collectAsState()
     val query by libraryViewModel.searchQuery.collectAsState()
     val songs by libraryViewModel.filteredSongs.collectAsState()
+    val localMatches by libraryViewModel.filteredLocalSongs.collectAsState()
+    val ymMatches by libraryViewModel.ymSearchMatches.collectAsState()
+    val ymSearching by libraryViewModel.ymSearching.collectAsState()
+    val ymEnabled by libraryViewModel.ymEnabled.collectAsState()
     val playlists by libraryViewModel.visiblePlaylists.collectAsState()
+    val playlistMatches by libraryViewModel.filteredPlaylists.collectAsState()
+    val albumMatches by libraryViewModel.filteredAlbums.collectAsState()
     val albums by libraryViewModel.albums.collectAsState()
     val artists by libraryViewModel.artists.collectAsState()
     val offlineIds by libraryViewModel.offlineIds.collectAsState()
     val downloadingIds by libraryViewModel.downloadingIds.collectAsState()
     val offlineMode by libraryViewModel.offlineMode.collectAsState()
 
+    val isSearching = query.trim().isNotEmpty()
+    val clipboard = LocalClipboardManager.current
+
     var showCreateDialog by remember { mutableStateOf(false) }
     var showLinkDialog by remember { mutableStateOf(false) }
     var linkBusy by remember { mutableStateOf(false) }
     var linkError by remember { mutableStateOf<String?>(null) }
-    var playlistToAddTo by remember { mutableStateOf<Song?>(null) }
     var playlistMenu by remember { mutableStateOf<Playlist?>(null) }
     var renameTarget by remember { mutableStateOf<Playlist?>(null) }
     var songMenu by remember { mutableStateOf<Song?>(null) }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        Text(
-            text = "Медиатека",
-            style = MaterialTheme.typography.headlineSmall,
-            color = MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.padding(start = 16.dp, top = 16.dp, bottom = 8.dp),
-        )
-
-        OutlinedTextField(
-            value = query,
-            onValueChange = { libraryViewModel.setSearchQuery(it) },
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp),
-            singleLine = true,
-            placeholder = { Text("Поиск по библиотеке") },
-            leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
-        )
-
+        // Заголовок + постоянная кнопка «+» (создать плейлист / добавить по ссылке)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                .padding(start = 16.dp, end = 12.dp, top = 16.dp, bottom = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            LibraryFilter.entries.forEach { f ->
-                FilterChip(
-                    selected = filter == f,
-                    onClick = { libraryViewModel.setFilter(f) },
-                    label = {
-                        Text(
-                            when (f) {
-                                LibraryFilter.ALL -> "Все"
-                                LibraryFilter.PLAYLISTS -> "Плейлисты"
-                                LibraryFilter.ALBUMS -> "Альбомы"
-                                LibraryFilter.ARTISTS -> "Авторы"
-                                LibraryFilter.HIDDEN -> "Скрытые"
-                            }
-                        )
-                    },
+            Text(
+                text = "Медиатека",
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.weight(1f),
+            )
+            Box(
+                modifier = Modifier
+                    .size(38.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))
+                    .clickable { showCreateDialog = true },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Add,
+                    contentDescription = "Новый плейлист или ссылка",
+                    tint = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.size(22.dp),
                 )
             }
         }
 
-        when (filter) {
-            LibraryFilter.ALL -> SongList(
-                songs = songs,
+        // Встроенная строка поиска (капсула, как на iOS)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .height(44.dp)
+                .clip(RoundedCornerShape(50))
+                .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.07f))
+                .padding(start = 14.dp, end = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                imageVector = Icons.Filled.Search,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(20.dp),
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Box(modifier = Modifier.weight(1f)) {
+                if (query.isEmpty()) {
+                    Text(
+                        text = "Треки, альбомы, плейлисты...",
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                BasicTextField(
+                    value = query,
+                    onValueChange = { libraryViewModel.setSearchQuery(it) },
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.bodyLarge.copy(
+                        color = MaterialTheme.colorScheme.onSurface,
+                    ),
+                    cursorBrush = SolidColor(BloodPalette.Bright),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            if (isSearching) {
+                IconButton(onClick = { libraryViewModel.setSearchQuery("") }) {
+                    Icon(
+                        imageVector = Icons.Filled.Close,
+                        contentDescription = "Очистить",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+            IconButton(onClick = { clipboard.getText()?.let { libraryViewModel.setSearchQuery(it.text) } }) {
+                Icon(
+                    imageVector = Icons.Filled.ContentPaste,
+                    contentDescription = "Вставить из буфера",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+        }
+
+        if (isSearching) {
+            // Единые результаты поиска внутри Медиатеки
+            UnifiedSearchResults(
+                playlistMatches = playlistMatches,
+                albumMatches = albumMatches,
+                localMatches = localMatches,
+                ymMatches = ymMatches,
+                ymEnabled = ymEnabled,
+                ymSearching = ymSearching,
                 offlineIds = offlineIds,
                 downloadingIds = downloadingIds,
                 offlineMode = offlineMode,
-                onPlay = { playerViewModel.playSong(it) },
+                onOpenPlaylist = onOpenPlaylist,
+                onPlayAlbum = { album -> playerViewModel.playSongs(album.songs) },
+                onPlaySong = { playerViewModel.playSong(it) },
                 onDownload = { libraryViewModel.downloadSong(it) },
-                onRemoveOffline = { id -> libraryViewModel.removeOffline(id) },
+                onRemoveOffline = { libraryViewModel.removeOffline(it) },
                 onMenu = { songMenu = it },
             )
+        } else {
+            // Фильтры Медиатеки
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                LibraryFilter.entries.forEach { f ->
+                    FilterChip(
+                        selected = filter == f,
+                        onClick = { libraryViewModel.setFilter(f) },
+                        label = {
+                            Text(
+                                when (f) {
+                                    LibraryFilter.ALL -> "Все"
+                                    LibraryFilter.PLAYLISTS -> "Плейлисты"
+                                    LibraryFilter.ALBUMS -> "Альбомы"
+                                    LibraryFilter.ARTISTS -> "Авторы"
+                                    LibraryFilter.HIDDEN -> "Скрытые"
+                                },
+                            )
+                        },
+                    )
+                }
+            }
 
-            LibraryFilter.PLAYLISTS, LibraryFilter.HIDDEN -> PlaylistList(
-                playlists = playlists,
-                showOfflineRow = filter == LibraryFilter.PLAYLISTS && offlineIds.isNotEmpty(),
-                offlineCount = offlineIds.size,
-                onCreate = { showCreateDialog = true },
-                onOpen = onOpenPlaylist,
-                onMenu = { playlistMenu = it },
-            )
+            when (filter) {
+                LibraryFilter.ALL -> SongList(
+                    songs = songs,
+                    offlineIds = offlineIds,
+                    downloadingIds = downloadingIds,
+                    offlineMode = offlineMode,
+                    onPlay = { playerViewModel.playSong(it) },
+                    onDownload = { libraryViewModel.downloadSong(it) },
+                    onRemoveOffline = { id -> libraryViewModel.removeOffline(id) },
+                    onMenu = { songMenu = it },
+                )
 
-            LibraryFilter.ALBUMS -> TextList(items = albums)
-            LibraryFilter.ARTISTS -> TextList(items = artists)
+                LibraryFilter.PLAYLISTS, LibraryFilter.HIDDEN -> PlaylistList(
+                    playlists = playlists,
+                    showOfflineRow = filter == LibraryFilter.PLAYLISTS && offlineIds.isNotEmpty(),
+                    offlineCount = offlineIds.size,
+                    onOpen = onOpenPlaylist,
+                    onMenu = { playlistMenu = it },
+                )
+
+                LibraryFilter.ALBUMS -> TextList(items = albums)
+                LibraryFilter.ARTISTS -> TextList(items = artists)
+            }
         }
     }
 
@@ -247,6 +358,184 @@ fun LibraryScreen(
 }
 
 @Composable
+private fun UnifiedSearchResults(
+    playlistMatches: List<Playlist>,
+    albumMatches: List<LibraryAlbum>,
+    localMatches: List<Song>,
+    ymMatches: List<Song>,
+    ymEnabled: Boolean,
+    ymSearching: Boolean,
+    offlineIds: Set<String>,
+    downloadingIds: Set<String>,
+    offlineMode: Boolean,
+    onOpenPlaylist: (String) -> Unit,
+    onPlayAlbum: (LibraryAlbum) -> Unit,
+    onPlaySong: (Song) -> Unit,
+    onDownload: (Song) -> Unit,
+    onRemoveOffline: (String) -> Unit,
+    onMenu: (Song) -> Unit,
+) {
+    val allEmpty = playlistMatches.isEmpty() && albumMatches.isEmpty() && localMatches.isEmpty() && ymMatches.isEmpty()
+    LazyColumn(modifier = Modifier.fillMaxSize()) {
+        item { Spacer(modifier = Modifier.height(8.dp)) }
+
+        if (playlistMatches.isNotEmpty()) {
+            item { SearchSectionTitle("Плейлисты") }
+            items(playlistMatches, key = { "pl:${it.id}" }) { pl ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onOpenPlaylist(pl.id) }
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.Filled.PlayArrow, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(pl.name, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(
+                            if (pl.id.startsWith("ym:")) "Плейлист · Я.Музыка" else "Плейлист · ${pl.songIds.size} треков",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        }
+
+        if (albumMatches.isNotEmpty()) {
+            item { SearchSectionTitle("Альбомы") }
+            items(albumMatches, key = { "al:${it.name}:${it.artist}" }) { album ->
+                val first = album.songs.firstOrNull()
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onPlayAlbum(album) }
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    CoverImage(
+                        coverRef = first?.coverRef,
+                        ymId = first?.ymId,
+                        seed = album.name,
+                        size = 44.dp,
+                        radius = 8.dp,
+                    )
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(album.name, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(
+                            "Альбом · ${album.artist}",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+        }
+
+        if (localMatches.isNotEmpty()) {
+            item { SearchSectionTitle("На устройстве") }
+            items(localMatches, key = { "loc:${it.id}" }) { song ->
+                SongRow(
+                    song = song,
+                    onClick = { onPlaySong(song) },
+                    trailing = {
+                        IconButton(onClick = { onMenu(song) }) {
+                            Icon(Icons.Filled.MoreVert, contentDescription = "Действия")
+                        }
+                    },
+                )
+            }
+        }
+
+        if (ymEnabled && (ymMatches.isNotEmpty() || ymSearching)) {
+            item {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "Яндекс Музыка",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (ymSearching) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = BloodPalette.Blood,
+                        )
+                    }
+                }
+            }
+            items(ymMatches, key = { "ym:${it.id}" }) { song ->
+                val ymId = song.ymId
+                val isOffline = ymId != null && offlineIds.contains(ymId)
+                val isDownloading = ymId != null && downloadingIds.contains(ymId)
+                val dimmed = offlineMode && ymId != null && !isOffline
+                SongRow(
+                    song = song,
+                    dimmed = dimmed,
+                    onClick = { onPlaySong(song) },
+                    trailing = {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (ymId != null) {
+                                when {
+                                    isDownloading -> CircularProgressIndicator(
+                                        modifier = Modifier.size(20.dp),
+                                        strokeWidth = 2.dp,
+                                        color = BloodPalette.Blood,
+                                    )
+                                    isOffline -> IconButton(onClick = { onRemoveOffline(ymId) }) {
+                                        Icon(
+                                            Icons.Filled.CheckCircle,
+                                            contentDescription = "Удалить из скачанных",
+                                            tint = BloodPalette.Success,
+                                        )
+                                    }
+                                    !offlineMode -> IconButton(onClick = { onDownload(song) }) {
+                                        Icon(
+                                            Icons.Filled.Download,
+                                            contentDescription = "Скачать офлайн",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                            }
+                            IconButton(onClick = { onMenu(song) }) {
+                                Icon(Icons.Filled.MoreVert, contentDescription = "Действия")
+                            }
+                        }
+                    },
+                )
+            }
+        }
+
+        if (allEmpty && !ymSearching) {
+            item { EmptyHint("Ничего не найдено") }
+        }
+    }
+}
+
+@Composable
+private fun SearchSectionTitle(text: String) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.titleMedium,
+        fontWeight = FontWeight.SemiBold,
+        color = MaterialTheme.colorScheme.onSurface,
+        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+    )
+}
+
+@Composable
 private fun SongList(
     songs: List<Song>,
     offlineIds: Set<String>,
@@ -311,23 +600,10 @@ private fun PlaylistList(
     playlists: List<Playlist>,
     showOfflineRow: Boolean,
     offlineCount: Int,
-    onCreate: () -> Unit,
     onOpen: (String) -> Unit,
     onMenu: (Playlist) -> Unit,
 ) {
     LazyColumn {
-        item {
-            OutlinedButton(
-                onClick = onCreate,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
-            ) {
-                Icon(Icons.Filled.Add, contentDescription = null)
-                Spacer(modifier = Modifier.width(8.dp))
-                Text("Создать плейлист")
-            }
-        }
         if (showOfflineRow) {
             item(key = PlaylistRepository.OFFLINE_PLAYLIST_ID) {
                 Row(
@@ -434,7 +710,7 @@ private fun CreatePlaylistDialog(
         text = {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 OutlinedTextField(
                     value = name,
@@ -443,11 +719,20 @@ private fun CreatePlaylistDialog(
                     placeholder = { Text("Название") },
                     modifier = Modifier.weight(1f),
                 )
-                IconButton(onClick = onOpenLink) {
+                // Заметная синяя круглая кнопка добавления по ссылке (как на iOS/macOS/Windows)
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xFF2A6BFF))
+                        .clickable(onClick = onOpenLink),
+                    contentAlignment = Alignment.Center,
+                ) {
                     Icon(
                         imageVector = Icons.Filled.Link,
                         contentDescription = "Добавить по ссылке",
-                        tint = Color(0xFF2A6BFF),
+                        tint = Color.White,
+                        modifier = Modifier.size(22.dp),
                     )
                 }
             }

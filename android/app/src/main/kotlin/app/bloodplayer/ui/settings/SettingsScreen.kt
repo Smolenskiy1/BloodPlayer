@@ -1,16 +1,23 @@
 package app.bloodplayer.ui.settings
 
+import android.annotation.SuppressLint
+import android.webkit.CookieManager
+import android.webkit.WebResourceRequest
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -21,9 +28,13 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -68,6 +79,7 @@ fun SettingsScreen(
     val account by ymViewModel.account.collectAsState()
     val syncState by ymViewModel.syncState.collectAsState()
     var showTokenDialog by remember { mutableStateOf(false) }
+    var showOAuthWebView by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         settingsViewModel.refreshSizes()
@@ -190,8 +202,13 @@ fun SettingsScreen(
                         TextButton(onClick = { ymViewModel.logout() }) { Text("Выйти") }
                     }
                 } else {
-                    Button(onClick = { showTokenDialog = true }) {
-                        Text("Войти по токену")
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(onClick = { showOAuthWebView = true }) {
+                            Text("Войти")
+                        }
+                        OutlinedButton(onClick = { showTokenDialog = true }) {
+                            Text("Вставить токен")
+                        }
                     }
                 }
                 when (val s = syncState) {
@@ -296,6 +313,103 @@ fun SettingsScreen(
             },
         )
     }
+
+    if (showOAuthWebView) {
+        YandexOAuthWebViewDialog(
+            onDismiss = { showOAuthWebView = false },
+            onTokenReceived = { token ->
+                showOAuthWebView = false
+                ymViewModel.saveToken(token)
+            },
+        )
+    }
+}
+
+private const val YM_OAUTH_URL =
+    "https://oauth.yandex.ru/authorize?response_type=token&client_id=23cabbbdc6cd418abb4b39c32c41195d"
+
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+private fun YandexOAuthWebViewDialog(
+    onDismiss: () -> Unit,
+    onTokenReceived: (String) -> Unit,
+) {
+    var handled by remember { mutableStateOf(false) }
+
+    fun checkUrl(url: String?): Boolean {
+        if (handled || url.isNullOrBlank()) return false
+        if (!url.contains("access_token=")) return false
+        val token = app.bloodplayer.network.YandexMusicApi.normalizeToken(url)
+        if (token.isNotBlank()) {
+            handled = true
+            onTokenReceived(token)
+            return true
+        }
+        return false
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Surface(
+            modifier = Modifier.fillMaxSize(),
+            color = MaterialTheme.colorScheme.background,
+        ) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "Вход в Яндекс Музыку",
+                        style = MaterialTheme.typography.titleMedium,
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(start = 8.dp),
+                    )
+                    IconButton(onClick = onDismiss) {
+                        Icon(Icons.Filled.Close, contentDescription = "Закрыть")
+                    }
+                }
+                AndroidView(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                    factory = { ctx ->
+                        WebView(ctx).apply {
+                            CookieManager.getInstance().setAcceptCookie(true)
+                            settings.javaScriptEnabled = true
+                            settings.domStorageEnabled = true
+                            webViewClient = object : WebViewClient() {
+                                override fun shouldOverrideUrlLoading(
+                                    view: WebView?,
+                                    request: WebResourceRequest?,
+                                ): Boolean {
+                                    return checkUrl(request?.url?.toString())
+                                }
+
+                                override fun onPageStarted(
+                                    view: WebView?,
+                                    url: String?,
+                                    favicon: android.graphics.Bitmap?,
+                                ) {
+                                    checkUrl(url)
+                                }
+
+                                override fun onPageFinished(view: WebView?, url: String?) {
+                                    checkUrl(url)
+                                }
+                            }
+                            loadUrl(YM_OAUTH_URL)
+                        }
+                    },
+                )
+            }
+        }
+    }
 }
 
 @Composable
@@ -308,16 +422,16 @@ private fun TokenDialog(onDismiss: () -> Unit, onSubmit: (String) -> Unit) {
         text = {
             Column {
                 Text(
-                    "Вставьте OAuth-токен. Он сохранится в защищённом хранилище и не попадёт в базу или Git.",
+                    "Вставьте OAuth-токен или полную ссылку после авторизации (с access_token=...). Токен хранится только в защищённом хранилище.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                Spacer(modifier = Modifier.width(0.dp))
+                Spacer(modifier = Modifier.height(8.dp))
                 OutlinedTextField(
                     value = token,
                     onValueChange = { token = it },
                     singleLine = true,
-                    placeholder = { Text("OAuth-токен") },
+                    placeholder = { Text("Токен или ссылка...") },
                     trailingIcon = {
                         IconButton(onClick = {
                             clipboard.getText()?.let { token = it.text }
