@@ -57,8 +57,12 @@ jobs:
           TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.tag }}
         run: |
           cd android/app/build/outputs/apk/release
+          VER="${TAG#v}"
+          APK_FILE=$(ls -1 *.apk | head -n 1)
+          TARGET="bloodPlayer-${VER}-android.apk"
+          cp "$APK_FILE" "$TARGET"
           if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
-            gh release upload "$TAG" *.apk --repo "${{ github.repository }}" --clobber
+            gh release upload "$TAG" "$TARGET" --repo "${{ github.repository }}" --clobber
           else
-            gh release create "$TAG" *.apk --repo "${{ github.repository }}" --title "bloodPlayer $TAG" --generate-notes
+            gh release create "$TAG" "$TARGET" --repo "${{ github.repository }}" --title "bloodPlayer $TAG" --generate-notes
           fi

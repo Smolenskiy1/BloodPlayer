@@ -1,6 +1,6 @@
 # bloodPlayer — план переноса на Android
 
-> Статус: **утверждён · Этап 7 следующий (QA и релиз)** · Целевая платформа: Android (`android/` в монорепозитории)
+> Статус: **выполнено · релиз v1.2.0 (4 платформы)** · Целевая платформа: Android (`android/` в монорепозитории)
 > Источники требований: `docs/SPEC.md`, `docs/DESIGN_SYSTEM.md`, `docs/FEATURE_MATRIX.md`, `docs/QA_CHECKLIST.md`, `AGENTS.md`
 > Этап 0 (каркас + CI + токены): выполнено 2027-01-01 — модуль `android/`, `release-android.yml`, столбец Android в `FEATURE_MATRIX.md`, release-keystore (base64 в GitHub Secrets).
 > Этап 1 (аудиодвижок): выполнено 2027-01-02 — Media3 + MediaSessionService (фон, экран блокировки, гарнитура, аудиофокус, `ACTION_AUDIO_BECOMING_NOISY`), `PlaybackHistory`, демо-очередь из WAV-тонов.

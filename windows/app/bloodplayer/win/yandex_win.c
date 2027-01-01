@@ -17,7 +17,7 @@
 extern void bl_push_event_ext(int32_t what, double value);
 extern void bl_push_thumb_ext(const char *msg, size_t len);
 
-#define BLOOD_APP_VERSION "1.1.1"
+#define BLOOD_APP_VERSION "1.2.0"
 #define BLOOD_UPDATE_REPO "Smolenskiy1/BloodPlayer"
 
 // Event codes (Windows):

@@ -4,10 +4,10 @@
 
 # bloodPlayer
 
-**Лёгкий нативный музыкальный плеер для iOS, macOS и Windows**  
-*Blood Obsidian + Native Glass · Metal / Direct3D 11 визуализатор · Lossless FLAC · Офлайн-режим*
+**Лёгкий нативный музыкальный плеер для iOS, macOS, Windows и Android**  
+*Blood Obsidian + Native Glass · Metal / Direct3D 11 / GLSL ES визуализатор · Lossless FLAC · Офлайн-режим*
 
-`v1.1.1` · `iOS 17+` · `macOS (Apple Silicon)` · `Windows 11 (x64)` · `~3.2 МБ`
+`v1.2.0` · `iOS 17+` · `macOS (Apple Silicon)` · `Windows 11 (x64)` · `Android 8+`
 
 </div>
 
@@ -19,6 +19,7 @@
 - **iOS** — SwiftUI + Liquid Glass + AVAudioEngine + Metal-визуализаторы.
 - **macOS** — Blood + CoreAudio + Metal GPU-визуализатор + нативный интерфейс.
 - **Windows 11** — Blood + WASAPI + Direct3D 11 визуализатор + Fluent-стиль.
+- **Android 8+** — Kotlin + Jetpack Compose + Media3 (ExoPlayer) + GLSL ES 3.0 визуализатор + виджет рабочего стола.
 
 ---
 
@@ -40,11 +41,11 @@
 ### macOS (Apple Silicon)
 Установка одной командой в Терминале:
 ```bash
-curl -fL "https://github.com/Smolenskiy1/BloodPlayer/releases/latest/download/bloodPlayer-1.1.1-arm64.zip" -o /tmp/bloodPlayer.zip && ditto -xk /tmp/bloodPlayer.zip /Applications && xattr -cr /Applications/bloodPlayer.app && rm /tmp/bloodPlayer.zip && open /Applications/bloodPlayer.app
+curl -fL "https://github.com/Smolenskiy1/BloodPlayer/releases/latest/download/bloodPlayer-1.2.0-arm64.zip" -o /tmp/bloodPlayer.zip && ditto -xk /tmp/bloodPlayer.zip /Applications && xattr -cr /Applications/bloodPlayer.app && rm /tmp/bloodPlayer.zip && open /Applications/bloodPlayer.app
 ```
 
 ### Windows 11 (x64)
 Установка одной командой в PowerShell:
 ```powershell
-$d="$env:LOCALAPPDATA\bloodPlayer"; Stop-Process -Name bloodPlayer -ErrorAction SilentlyContinue; mkdir $d -Force | Out-Null; curl.exe -fL "https://github.com/Smolenskiy1/BloodPlayer/releases/latest/download/bloodPlayer-1.1.1-win-x64.zip" -o "$d\bp.zip"; Expand-Archive "$d\bp.zip" $d -Force; rm "$d\bp.zip"; Start-Process "$d\bloodPlayer.exe" -WorkingDirectory $d
+$d="$env:LOCALAPPDATA\bloodPlayer"; Stop-Process -Name bloodPlayer -ErrorAction SilentlyContinue; mkdir $d -Force | Out-Null; curl.exe -fL "https://github.com/Smolenskiy1/BloodPlayer/releases/latest/download/bloodPlayer-1.2.0-win-x64.zip" -o "$d\bp.zip"; Expand-Archive "$d\bp.zip" $d -Force; rm "$d\bp.zip"; Start-Process "$d\bloodPlayer.exe" -WorkingDirectory $d
 ```

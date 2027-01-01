@@ -280,7 +280,7 @@ fun SettingsScreen(
 
         SectionLabel("О приложении")
         Text(
-            text = "bloodPlayer · Android · версия 0.6.0",
+            text = "bloodPlayer · Android · версия ${settingsViewModel.currentVersionName(context)}",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 24.dp),
