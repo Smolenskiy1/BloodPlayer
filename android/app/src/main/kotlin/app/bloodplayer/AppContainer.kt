@@ -1,11 +1,11 @@
 package app.bloodplayer
 
 import android.content.Context
-import app.bloodplayer.data.BloodPlayerDatabase
 import app.bloodplayer.data.PlaylistRepository
 import app.bloodplayer.data.RecentRepository
 import app.bloodplayer.data.SettingsRepository
 import app.bloodplayer.data.SongRepository
+import app.bloodplayer.data.db.BloodPlayerDatabase
 
 /**
  * Простой ручной DI-контейнер (до появления более сложного решения).

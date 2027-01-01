@@ -5,6 +5,7 @@ import android.content.ComponentName
 import android.net.Uri
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
@@ -133,7 +134,9 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     fun playSong(song: Song) = playSongs(listOf(song), 0)
 
     /** Снимок текущей очереди для экрана «Очередь». */
-    fun queueSnapshot(): List<MediaItem> = controller?.mediaItems ?: emptyList()
+    fun queueSnapshot(): List<MediaItem> = controller?.let { c ->
+        (0 until c.mediaItemCount).map { c.getMediaItemAt(it) }
+    } ?: emptyList()
 
     /** Демо-очередь (встроенные тоны, Этап 1) — остаётся до Этапа 4 как фоллбэк. */
     fun loadDemo() {
