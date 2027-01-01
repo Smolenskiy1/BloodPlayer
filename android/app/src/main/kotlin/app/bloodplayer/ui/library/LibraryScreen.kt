@@ -1,31 +1,393 @@
 package app.bloodplayer.ui.library
 
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.viewmodel.compose.viewModel
+import app.bloodplayer.model.Playlist
+import app.bloodplayer.model.Song
+import app.bloodplayer.player.PlayerViewModel
+import app.bloodplayer.ui.common.SongRow
 
 /**
- * Медиатека: фильтры Все / Плейлисты / Альбомы / Авторы / Скрытые,
- * поиск и CRUD плейлистов — Этап 2.
+ * Медиатека (Этап 2): фильтры Все / Плейлисты / Альбомы / Авторы / Скрытые,
+ * локальный поиск, создание/редактирование/удаление плейлистов.
  */
 @Composable
-fun LibraryScreen() {
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(24.dp),
-        contentAlignment = Alignment.Center
-    ) {
+fun LibraryScreen(
+    playerViewModel: PlayerViewModel,
+    onOpenPlaylist: (String) -> Unit,
+    libraryViewModel: LibraryViewModel = viewModel(),
+) {
+    val filter by libraryViewModel.filter.collectAsState()
+    val query by libraryViewModel.searchQuery.collectAsState()
+    val songs by libraryViewModel.filteredSongs.collectAsState()
+    val playlists by libraryViewModel.visiblePlaylists.collectAsState()
+    val albums by libraryViewModel.albums.collectAsState()
+    val artists by libraryViewModel.artists.collectAsState()
+
+    var showCreateDialog by remember { mutableStateOf(false) }
+    var playlistToAddTo by remember { mutableStateOf<Song?>(null) }
+    var playlistMenu by remember { mutableStateOf<Playlist?>(null) }
+    var renameTarget by remember { mutableStateOf<Playlist?>(null) }
+    var songMenu by remember { mutableStateOf<Song?>(null) }
+
+    Column(modifier = Modifier.fillMaxSize()) {
         Text(
-            text = "Медиатека — появится на Этапе 2",
-            style = MaterialTheme.typography.bodyLarge,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
+            text = "Медиатека",
+            style = MaterialTheme.typography.headlineSmall,
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.padding(start = 16.dp, top = 16.dp, bottom = 8.dp),
+        )
+
+        OutlinedTextField(
+            value = query,
+            onValueChange = { libraryViewModel.setSearchQuery(it) },
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp),
+            singleLine = true,
+            placeholder = { Text("Поиск по библиотеке") },
+            leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+        )
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            LibraryFilter.entries.forEach { f ->
+                FilterChip(
+                    selected = filter == f,
+                    onClick = { libraryViewModel.setFilter(f) },
+                    label = {
+                        Text(
+                            when (f) {
+                                LibraryFilter.ALL -> "Все"
+                                LibraryFilter.PLAYLISTS -> "Плейлисты"
+                                LibraryFilter.ALBUMS -> "Альбомы"
+                                LibraryFilter.ARTISTS -> "Авторы"
+                                LibraryFilter.HIDDEN -> "Скрытые"
+                            }
+                        )
+                    },
+                )
+            }
+        }
+
+        when (filter) {
+            LibraryFilter.ALL -> SongList(
+                songs = songs,
+                onPlay = { playerViewModel.playSong(it) },
+                onMenu = { songMenu = it },
+            )
+
+            LibraryFilter.PLAYLISTS, LibraryFilter.HIDDEN -> PlaylistList(
+                playlists = playlists,
+                onCreate = { showCreateDialog = true },
+                onOpen = onOpenPlaylist,
+                onMenu = { playlistMenu = it },
+            )
+
+            LibraryFilter.ALBUMS -> TextList(items = albums)
+            LibraryFilter.ARTISTS -> TextList(items = artists)
+        }
+    }
+
+    if (showCreateDialog) {
+        CreatePlaylistDialog(onDismiss = { showCreateDialog = false }, onCreate = {
+            libraryViewModel.createPlaylist(it)
+            showCreateDialog = false
+        })
+    }
+
+    songMenu?.let { song ->
+        SongMenuDialog(
+            song = song,
+            playlists = playlists,
+            onDismiss = { songMenu = null },
+            onAddTo = { id ->
+                libraryViewModel.addSongToPlaylist(id, song.id)
+                songMenu = null
+            },
+            onRemoveFromLibrary = {
+                libraryViewModel.removeSongFromLibrary(song.id)
+                songMenu = null
+            },
         )
     }
+
+    playlistMenu?.let { playlist ->
+        PlaylistMenu(
+            playlist = playlist,
+            onDismiss = { playlistMenu = null },
+            onRename = { renameTarget = playlist; playlistMenu = null },
+            onToggleHidden = {
+                libraryViewModel.setPlaylistHidden(playlist.id, !playlist.isHidden)
+                playlistMenu = null
+            },
+            onDelete = {
+                libraryViewModel.deletePlaylist(playlist.id)
+                playlistMenu = null
+            },
+        )
+    }
+
+    renameTarget?.let { playlist ->
+        RenamePlaylistDialog(
+            currentName = playlist.name,
+            onDismiss = { renameTarget = null },
+            onRename = {
+                libraryViewModel.renamePlaylist(playlist.id, it)
+                renameTarget = null
+            },
+        )
+    }
+}
+
+@Composable
+private fun SongList(
+    songs: List<Song>,
+    onPlay: (Song) -> Unit,
+    onMenu: (Song) -> Unit,
+) {
+    if (songs.isEmpty()) {
+        EmptyHint("Треки появятся после сканирования библиотеки")
+        return
+    }
+    LazyColumn {
+        items(songs, key = { it.id }) { song ->
+            SongRow(
+                song = song,
+                onClick = { onPlay(song) },
+                trailing = {
+                    IconButton(onClick = { onMenu(song) }) {
+                        Icon(Icons.Filled.MoreVert, contentDescription = "Действия")
+                    }
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun PlaylistList(
+    playlists: List<Playlist>,
+    onCreate: () -> Unit,
+    onOpen: (String) -> Unit,
+    onMenu: (Playlist) -> Unit,
+) {
+    LazyColumn {
+        item {
+            OutlinedButton(
+                onClick = onCreate,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+            ) {
+                Icon(Icons.Filled.Add, contentDescription = null)
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Создать плейлист")
+            }
+        }
+        if (playlists.isEmpty()) {
+            item { EmptyHint("Плейлистов пока нет") }
+        }
+        items(playlists, key = { it.id }) { playlist ->
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onOpen(playlist.id) }
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Filled.PlayArrow, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(modifier = Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = playlist.name,
+                        style = MaterialTheme.typography.bodyLarge,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = "${playlist.songIds.size} треков",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                IconButton(onClick = { onMenu(playlist) }) {
+                    Icon(Icons.Filled.MoreVert, contentDescription = "Действия")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TextList(items: List<String>) {
+    if (items.isEmpty()) {
+        EmptyHint("Пусто")
+        return
+    }
+    LazyColumn {
+        items(items) { item ->
+            Text(
+                text = item,
+                style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun EmptyHint(text: String) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(32.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(text = text, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+@Composable
+private fun CreatePlaylistDialog(onDismiss: () -> Unit, onCreate: (String) -> Unit) {
+    var name by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Новый плейлист") },
+        text = {
+            OutlinedTextField(
+                value = name,
+                onValueChange = { name = it },
+                singleLine = true,
+                placeholder = { Text("Название") },
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = { if (name.isNotBlank()) onCreate(name.trim()) }, enabled = name.isNotBlank()) {
+                Text("Создать")
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Отмена") } },
+    )
+}
+
+@Composable
+private fun SongMenuDialog(
+    song: Song,
+    playlists: List<Playlist>,
+    onDismiss: () -> Unit,
+    onAddTo: (String) -> Unit,
+    onRemoveFromLibrary: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(song.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        text = {
+            Column {
+                Text("Добавить в плейлист:", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                playlists.forEach { p ->
+                    TextButton(onClick = { onAddTo(p.id) }) {
+                        Text(p.name)
+                    }
+                }
+                Spacer(modifier = Modifier.size(8.dp))
+                TextButton(onClick = onRemoveFromLibrary) {
+                    Icon(Icons.Filled.Delete, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Удалить из библиотеки")
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Готово") } },
+    )
+}
+
+@Composable
+private fun PlaylistMenu(
+    playlist: Playlist,
+    onDismiss: () -> Unit,
+    onRename: () -> Unit,
+    onToggleHidden: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    DropdownMenu(expanded = true, onDismissRequest = onDismiss) {
+        DropdownMenuItem(text = { Text("Переименовать") }, onClick = onRename)
+        DropdownMenuItem(
+            text = { Text(if (playlist.isHidden) "Показать" else "Скрыть") },
+            onClick = onToggleHidden,
+        )
+        DropdownMenuItem(text = { Text("Удалить") }, onClick = onDelete)
+    }
+}
+
+@Composable
+private fun RenamePlaylistDialog(currentName: String, onDismiss: () -> Unit, onRename: (String) -> Unit) {
+    var name by remember { mutableStateOf(currentName) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Переименовать плейлист") },
+        text = {
+            OutlinedTextField(
+                value = name,
+                onValueChange = { name = it },
+                singleLine = true,
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = { if (name.isNotBlank()) onRename(name.trim()) }, enabled = name.isNotBlank()) {
+                Text("Сохранить")
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Отмена") } },
+    )
 }

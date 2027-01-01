@@ -2,16 +2,21 @@ package app.bloodplayer.player
 
 import android.app.Application
 import android.content.ComponentName
+import android.net.Uri
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
+import app.bloodplayer.BloodPlayerApplication
 import app.bloodplayer.audio.BloodPlayerService
+import app.bloodplayer.model.Song
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 
 data class PlayerUiState(
     val connected: Boolean = false,
@@ -28,8 +33,11 @@ data class PlayerUiState(
 /**
  * Мост UI ↔ MediaSessionService (аналог PlayerStore.swift + NowPlayingBridge).
  * Управляет ExoPlayer через MediaController и публикует состояние в StateFlow.
+ * «Недавнее» фиксируется при каждом переключении трека.
  */
 class PlayerViewModel(app: Application) : AndroidViewModel(app) {
+
+    private val container = (app as BloodPlayerApplication).container
 
     private val _state = MutableStateFlow(PlayerUiState())
     val state: StateFlow<PlayerUiState> = _state.asStateFlow()
@@ -54,7 +62,12 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     private val playerListener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) = refresh()
         override fun onPlaybackStateChanged(playbackState: Int) = refresh()
-        override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) = refresh()
+        override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            refresh()
+            mediaItem?.mediaId?.let { id ->
+                viewModelScope.launch { container.recentRepository.record(id) }
+            }
+        }
         override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) = refresh()
         override fun onRepeatModeChanged(repeatMode: Int) = refresh()
         override fun onPlaybackSuppressionReasonChanged(playbackSuppressionReason: Int) = refresh()
@@ -109,6 +122,20 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         controller?.seekTo(positionMs)
     }
 
+    /** Воспроизведение библиотеки: трек или список (плейлист/альбом) с указанной позиции. */
+    fun playSongs(songs: List<Song>, startIndex: Int = 0) {
+        val c = controller ?: return
+        c.setMediaItems(songs.map { it.toMediaItem() }, startIndex, 0)
+        c.prepare()
+        c.play()
+    }
+
+    fun playSong(song: Song) = playSongs(listOf(song), 0)
+
+    /** Снимок текущей очереди для экрана «Очередь». */
+    fun queueSnapshot(): List<MediaItem> = controller?.mediaItems ?: emptyList()
+
+    /** Демо-очередь (встроенные тоны, Этап 1) — остаётся до Этапа 4 как фоллбэк. */
     fun loadDemo() {
         val c = controller ?: return
         c.setMediaItems(DemoTracks.demoItems(), 0, 0)
@@ -122,3 +149,17 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         super.onCleared()
     }
 }
+
+/** Маппинг Song → MediaItem (URI + метаданные + обложка, если есть). */
+fun Song.toMediaItem(): MediaItem = MediaItem.Builder()
+    .setMediaId(id)
+    .setUri(uri)
+    .setMediaMetadata(
+        MediaMetadata.Builder()
+            .setTitle(title)
+            .setArtist(artist)
+            .setAlbumTitle(album)
+            .apply { coverRef?.let { setArtworkUri(Uri.parse(it)) } }
+            .build()
+    )
+    .build()

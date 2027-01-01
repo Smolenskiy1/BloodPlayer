@@ -1,0 +1,35 @@
+package app.bloodplayer.data
+
+import android.content.Context
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import app.bloodplayer.model.AppTheme
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+
+private val Context.settingsDataStore by preferencesDataStore(name = "settings")
+
+private val KEY_THEME = stringPreferencesKey("theme")
+private val KEY_ENERGY_SAVING = booleanPreferencesKey("energy_saving")
+
+/** Настройки в DataStore (тема, экономия энергии/трафика — Этапы 2, 5). */
+class SettingsRepository(private val context: Context) {
+
+    val theme: Flow<AppTheme> = context.settingsDataStore.data.map { prefs ->
+        val raw = prefs[KEY_THEME] ?: AppTheme.SYSTEM.name
+        runCatching { AppTheme.valueOf(raw) }.getOrDefault(AppTheme.SYSTEM)
+    }
+
+    val energySaving: Flow<Boolean> =
+        context.settingsDataStore.data.map { prefs -> prefs[KEY_ENERGY_SAVING] ?: false }
+
+    suspend fun setTheme(theme: AppTheme) {
+        context.settingsDataStore.edit { it[KEY_THEME] = theme.name }
+    }
+
+    suspend fun setEnergySaving(enabled: Boolean) {
+        context.settingsDataStore.edit { it[KEY_ENERGY_SAVING] = enabled }
+    }
+}

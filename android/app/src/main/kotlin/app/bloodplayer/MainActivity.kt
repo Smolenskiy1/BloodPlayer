@@ -12,6 +12,9 @@ import app.bloodplayer.ui.BloodPlayerApp
 
 class MainActivity : ComponentActivity() {
 
+    private val requestMediaPermission =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
+
     private val requestNotificationPermission =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
 
@@ -19,7 +22,17 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
 
-        // Уведомление медиа-сессии (Этап 1): на Android 13+ нужно явное разрешение.
+        // Этап 2: доступ к локальной музыке (READ_MEDIA_AUDIO на 33+, READ_EXTERNAL_STORAGE ниже).
+        val mediaPermission = if (Build.VERSION.SDK_INT >= 33) {
+            Manifest.permission.READ_MEDIA_AUDIO
+        } else {
+            Manifest.permission.READ_EXTERNAL_STORAGE
+        }
+        if (checkSelfPermission(mediaPermission) != PackageManager.PERMISSION_GRANTED) {
+            requestMediaPermission.launch(mediaPermission)
+        }
+
+        // Этап 1: уведомление медиа-сессии (Android 13+).
         if (Build.VERSION.SDK_INT >= 33 &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
