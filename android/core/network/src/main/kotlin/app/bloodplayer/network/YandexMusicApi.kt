@@ -36,18 +36,16 @@ class YandexMusicApi(
     /** Экономия трафика: пропускать Lossless и уменьшать обложки (SPEC §3). */
     @Volatile
     var dataSaver: Boolean = false
+        set(value) {
+            field = value
+            coverSize = if (value) "200x200" else "400x400"
+        }
 
     @Volatile
     private var coverSize: String = "400x400"
-
     private val explicitAlternativeCache = mutableMapOf<String, String>()
     private val streamCache = mutableMapOf<String, Pair<ResolvedStream, Long>>()
     private val streamTtlMs = 10 * 60 * 1000L
-
-    fun setDataSaver(enabled: Boolean) {
-        dataSaver = enabled
-        coverSize = if (enabled) "200x200" else "400x400"
-    }
 
     private fun token(): String = tokenProvider()?.trim()?.takeIf { it.isNotEmpty() }
         ?: throw YmError.MissingToken

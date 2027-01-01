@@ -120,6 +120,6 @@ class YmRepository(
     }
 
     suspend fun syncDataSaver(enabled: Boolean) = withContext(Dispatchers.IO) {
-        api.setDataSaver(enabled)
+        api.dataSaver = enabled
     }
 }
