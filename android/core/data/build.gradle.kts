@@ -28,7 +28,8 @@ dependencies {
     implementation(libs.kotlinx.coroutines.android)
 
     // Хранилище: Room (библиотека, плейлисты, недавние) + DataStore (настройки)
-    implementation(libs.androidx.room.runtime)
+    // room-runtime — api, чтобы типы БД (RoomDatabase) были видны потребителям модуля.
+    api(libs.androidx.room.runtime)
     implementation(libs.androidx.room.ktx)
     ksp(libs.androidx.room.compiler)
     implementation(libs.androidx.datastore.preferences)
