@@ -10,13 +10,14 @@ import androidx.media3.common.MediaMetadata
 object DemoTracks {
 
     private val tracks = listOf(
-        Triple("asset:///demo/01.wav", "Demo Track 1", "440 Hz · bloodPlayer"),
-        Triple("asset:///demo/02.wav", "Demo Track 2", "523 Hz · bloodPlayer"),
-        Triple("asset:///demo/03.wav", "Demo Track 3", "659 Hz · bloodPlayer"),
+        Triple("asset:///demo/01.wav", "demo/01", "Demo Track 1", "440 Hz · bloodPlayer"),
+        Triple("asset:///demo/02.wav", "demo/02", "Demo Track 2", "523 Hz · bloodPlayer"),
+        Triple("asset:///demo/03.wav", "demo/03", "Demo Track 3", "659 Hz · bloodPlayer"),
     )
 
-    fun demoItems(): List<MediaItem> = tracks.map { (uri, title, artist) ->
+    fun demoItems(): List<MediaItem> = tracks.map { (uri, mediaId, title, artist) ->
         MediaItem.Builder()
+            .setMediaId(mediaId)
             .setUri(uri)
             .setMediaMetadata(
                 MediaMetadata.Builder()
