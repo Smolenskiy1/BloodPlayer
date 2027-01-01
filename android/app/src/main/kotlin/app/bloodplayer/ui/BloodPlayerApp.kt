@@ -30,6 +30,8 @@ import app.bloodplayer.BloodPlayerApplication
 import app.bloodplayer.designsystem.BloodTheme
 import app.bloodplayer.model.AppTheme
 import app.bloodplayer.player.PlayerViewModel
+import app.bloodplayer.ui.album.AlbumDetailScreen
+import app.bloodplayer.ui.artist.ArtistDetailScreen
 import app.bloodplayer.ui.eq.EqualizerScreen
 import app.bloodplayer.ui.home.HomeScreen
 import app.bloodplayer.ui.library.LibraryScreen
@@ -114,12 +116,16 @@ fun BloodPlayerApp() {
                     HomeScreen(
                         playerViewModel = playerViewModel,
                         onOpenPlaylist = { id -> navController.navigate(Routes.playlist(id)) },
+                        onOpenAlbum = { title, artist -> navController.navigate(Routes.album(title, artist)) },
+                        onOpenArtist = { name, artistId -> navController.navigate(Routes.artist(name, artistId)) },
                     )
                 }
                 composable(Destination.Library.route) {
                     LibraryScreen(
                         playerViewModel = playerViewModel,
                         onOpenPlaylist = { id -> navController.navigate(Routes.playlist(id)) },
+                        onOpenAlbum = { title, artist -> navController.navigate(Routes.album(title, artist)) },
+                        onOpenArtist = { name, artistId -> navController.navigate(Routes.artist(name, artistId)) },
                     )
                 }
                 composable(Destination.Settings.route) {
@@ -147,6 +153,40 @@ fun BloodPlayerApp() {
                     PlaylistDetailScreen(
                         playerViewModel = playerViewModel,
                         onBack = { navController.popBackStack() },
+                    )
+                }
+                composable(
+                    route = Routes.Artist,
+                    arguments = listOf(
+                        navArgument("name") { type = NavType.StringType; defaultValue = "" },
+                        navArgument("artistId") { type = NavType.StringType; defaultValue = "" },
+                    ),
+                ) {
+                    ArtistDetailScreen(
+                        playerViewModel = playerViewModel,
+                        onBack = { navController.popBackStack() },
+                        onOpenAlbum = { title, artist, albumId ->
+                            navController.navigate(Routes.album(title, artist, albumId))
+                        },
+                        onOpenArtist = { name, artistId ->
+                            navController.navigate(Routes.artist(name, artistId))
+                        },
+                    )
+                }
+                composable(
+                    route = Routes.Album,
+                    arguments = listOf(
+                        navArgument("title") { type = NavType.StringType; defaultValue = "" },
+                        navArgument("artist") { type = NavType.StringType; defaultValue = "" },
+                        navArgument("albumId") { type = NavType.StringType; defaultValue = "" },
+                    ),
+                ) {
+                    AlbumDetailScreen(
+                        playerViewModel = playerViewModel,
+                        onBack = { navController.popBackStack() },
+                        onOpenArtist = { name, artistId ->
+                            navController.navigate(Routes.artist(name, artistId))
+                        },
                     )
                 }
             }

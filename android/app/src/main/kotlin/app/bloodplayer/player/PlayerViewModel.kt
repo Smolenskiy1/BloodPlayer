@@ -66,6 +66,18 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
             },
             ContextCompat.getMainExecutor(context)
         )
+        viewModelScope.launch {
+            container.settingsRepository.ymEnabled.collect { enabled ->
+                if (!enabled) {
+                    val c = controller
+                    if (c?.currentMediaItem?.mediaId?.startsWith("ym:") == true) {
+                        c.stop()
+                        c.clearMediaItems()
+                        refresh(c)
+                    }
+                }
+            }
+        }
     }
 
     private val playerListener = object : Player.Listener {
@@ -146,7 +158,16 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         if (songs.isEmpty()) return
         viewModelScope.launch {
             val offlineOn = container.settingsRepository.offlineMode.first()
+            val ymOn = container.settingsRepository.ymEnabled.first()
             val targetSong = songs.getOrNull(startIndex) ?: songs.first()
+            val targetIsYm = targetSong.uri.startsWith("ym:") || !targetSong.ymId.isNullOrBlank()
+            if (!ymOn && targetIsYm) {
+                controller?.pause()
+                _state.value = _state.value.copy(
+                    errorMessage = "Модуль Яндекс Музыки отключён",
+                )
+                return@launch
+            }
             if (offlineOn && !container.offlineManager.isOfflineAvailable(targetSong)) {
                 controller?.pause()
                 _state.value = _state.value.copy(
@@ -155,7 +176,7 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
                 return@launch
             }
             val items = songs.mapNotNull { song ->
-                withContext(Dispatchers.IO) { song.toPlayableMediaItem(offlineOn) }
+                withContext(Dispatchers.IO) { song.toPlayableMediaItem(offlineOn, ymOn) }
             }
             if (items.isEmpty()) {
                 controller?.pause()
@@ -173,13 +194,14 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
 
     fun playSong(song: Song) = playSongs(listOf(song), 0)
 
-    /** Для ym:-треков проверяется локальный офлайн-файл, иначе — стрим-URL; для yt:-треков — StreamExtractorClient. */
-    private suspend fun Song.toPlayableMediaItem(offlineOn: Boolean): MediaItem? {
+    /** Для ym:-треков проверяется модуль ЯМ, локальный офлайн-файл, иначе — стрим-URL; для yt:-треков — StreamExtractorClient. */
+    private suspend fun Song.toPlayableMediaItem(offlineOn: Boolean, ymOn: Boolean): MediaItem? {
         val localCover = ymId?.takeIf { it.isNotBlank() }?.let { container.offlineManager.localCoverFor(it) }
         var resolvedArtwork = localCover?.let { Uri.fromFile(it) } ?: coverRef?.let { Uri.parse(it) }
         var effectiveLossless = this.isLossless
         val resolvedUri = when {
             uri.startsWith("ym:") -> {
+                if (!ymOn) return null
                 val localFile = ymId?.takeIf { it.isNotBlank() }?.let { container.offlineManager.localFileFor(it) }
                 if (localFile != null) {
                     if (localFile.extension.lowercase() in setOf("flac", "alac", "wav", "aiff", "aif")) {

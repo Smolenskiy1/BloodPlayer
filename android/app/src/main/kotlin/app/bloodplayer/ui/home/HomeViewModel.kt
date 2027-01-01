@@ -28,8 +28,12 @@ data class HomeArtist(
     val name: String,
     val coverRef: String?,
     val ymId: String?,
+    val ymArtistId: String? = null,
     val songs: List<Song>,
 )
+
+private fun Song.isYandex(): Boolean =
+    !ymId.isNullOrBlank() || uri.startsWith("ym:") || id.startsWith("ym:")
 
 /**
  * Главная (паритет с iOS HomeView):
@@ -38,16 +42,27 @@ data class HomeArtist(
  * - «Яндекс Музыка · Плейлисты» (не скрытые ym: плейлисты)
  * - «Новое и популярное» (чарт ЯМ)
  * - «Авторы» (круглые аватарки)
+ * При выключенном модуле Яндекс Музыки все YM-треки и элементы полностью скрываются.
  */
 class HomeViewModel(app: Application) : AndroidViewModel(app) {
 
     private val container = (app as BloodPlayerApplication).container
 
-    val recent: StateFlow<List<Song>> = container.recentRepository.recent
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    private val ymEnabled = container.settingsRepository.ymEnabled
 
-    val songs: StateFlow<List<Song>> = container.songRepository.songs
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val recent: StateFlow<List<Song>> = combine(
+        container.recentRepository.recent,
+        ymEnabled,
+    ) { list, enabled ->
+        if (enabled) list else list.filterNot { it.isYandex() }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val songs: StateFlow<List<Song>> = combine(
+        container.songRepository.songs,
+        ymEnabled,
+    ) { list, enabled ->
+        if (enabled) list else list.filterNot { it.isYandex() }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val songsById: StateFlow<Map<String, Song>> = songs.map { list ->
         list.associateBy { it.id }
@@ -66,8 +81,12 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
             .sortedBy { it.name.lowercase() }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    val ymPlaylists: StateFlow<List<Playlist>> = container.playlistRepository.playlists.map { list ->
-        list.filter { !it.isHidden && it.id.startsWith("ym:") }
+    val ymPlaylists: StateFlow<List<Playlist>> = combine(
+        container.playlistRepository.playlists,
+        ymEnabled,
+    ) { list, enabled ->
+        if (!enabled) emptyList()
+        else list.filter { !it.isHidden && it.id.startsWith("ym:") }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val artists: StateFlow<List<HomeArtist>> = songs.map { list ->
@@ -78,10 +97,12 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
             .take(20)
             .map { group ->
                 val withCover = group.firstOrNull { !it.coverRef.isNullOrBlank() } ?: group.first()
+                val ymArtistId = group.firstOrNull { !it.ymArtistId.isNullOrBlank() }?.ymArtistId
                 HomeArtist(
                     name = group.first().artist,
                     coverRef = withCover.coverRef,
                     ymId = withCover.ymId,
+                    ymArtistId = ymArtistId,
                     songs = group,
                 )
             }

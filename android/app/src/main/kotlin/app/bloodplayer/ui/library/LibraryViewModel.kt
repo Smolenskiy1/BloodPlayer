@@ -29,30 +29,44 @@ data class LibraryArtist(
     val name: String,
     val coverRef: String?,
     val ymId: String?,
+    val ymArtistId: String? = null,
     val songs: List<Song>,
 )
+
+private fun Song.isYandex(): Boolean =
+    !ymId.isNullOrBlank() || uri.startsWith("ym:") || id.startsWith("ym:")
 
 /**
  * Медиатека (паритет с iOS LibraryView):
  * - встроенный поиск (локальные треки, альбомы, плейлисты + Яндекс Музыка API)
  * - фильтры Все / Плейлисты / Альбомы / Авторы / Скрытые
  * - создание плейлистов, импорт по ссылке, офлайн-статусы.
+ * При выключенном модуле Яндекс Музыки все YM-треки и плейлисты полностью скрываются.
  */
 class LibraryViewModel(app: Application) : AndroidViewModel(app) {
 
     private val container = (app as BloodPlayerApplication).container
 
-    val songs: StateFlow<List<Song>> = container.songRepository.songs
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val ymEnabled: StateFlow<Boolean> = container.settingsRepository.ymEnabled
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
 
-    val playlists: StateFlow<List<Playlist>> = container.playlistRepository.playlists
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val songs: StateFlow<List<Song>> = combine(
+        container.songRepository.songs,
+        container.settingsRepository.ymEnabled,
+    ) { list, enabled ->
+        if (enabled) list else list.filterNot { it.isYandex() }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val playlists: StateFlow<List<Playlist>> = combine(
+        container.playlistRepository.playlists,
+        container.settingsRepository.ymEnabled,
+    ) { list, enabled ->
+        if (enabled) list else list.filterNot { it.id.startsWith("ym:") }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val offlineIds: StateFlow<Set<String>> = container.offlineManager.offlineIds
     val downloadingIds: StateFlow<Set<String>> = container.offlineManager.downloadingIds
     val offlineMode: StateFlow<Boolean> = container.settingsRepository.offlineMode
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
-    val ymEnabled: StateFlow<Boolean> = container.settingsRepository.ymEnabled
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
 
     private val _searchQuery = MutableStateFlow("")
@@ -115,10 +129,12 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
             .values
             .map { group ->
                 val withCover = group.firstOrNull { !it.coverRef.isNullOrBlank() } ?: group.first()
+                val ymArtistId = group.firstOrNull { !it.ymArtistId.isNullOrBlank() }?.ymArtistId
                 LibraryArtist(
                     name = group.first().artist,
                     coverRef = withCover.coverRef,
                     ymId = withCover.ymId,
+                    ymArtistId = ymArtistId,
                     songs = group,
                 )
             }

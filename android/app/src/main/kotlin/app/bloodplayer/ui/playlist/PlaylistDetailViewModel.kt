@@ -11,9 +11,13 @@ import app.bloodplayer.model.Song
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+
+private fun Song.isYandex(): Boolean =
+    !ymId.isNullOrBlank() || uri.startsWith("ym:") || id.startsWith("ym:")
 
 /** Экран плейлиста (в т.ч. `bloodplayer:offline`): состав, «Играть все», офлайн-управление, скрытие. */
 class PlaylistDetailViewModel(
@@ -26,6 +30,8 @@ class PlaylistDetailViewModel(
     val playlistId: String = savedStateHandle.get<String>("playlistId").orEmpty()
     val isOfflinePlaylist: Boolean = playlistId == PlaylistRepository.OFFLINE_PLAYLIST_ID
 
+    private val ymEnabledFlow = container.settingsRepository.ymEnabled
+
     val offlineIds: StateFlow<Set<String>> = container.offlineManager.offlineIds
     val downloadingIds: StateFlow<Set<String>> = container.offlineManager.downloadingIds
     val offlineMode: StateFlow<Boolean> = container.settingsRepository.offlineMode
@@ -37,14 +43,16 @@ class PlaylistDetailViewModel(
 
     val songs: StateFlow<List<Song>> =
         if (isOfflinePlaylist) {
-            combine(container.songRepository.songs, offlineIds) { all, ids ->
-                all.filter { !it.ymId.isNullOrBlank() && ids.contains(it.ymId) }
+            combine(container.songRepository.songs, offlineIds, ymEnabledFlow) { all, ids, ymOn ->
+                if (!ymOn) emptyList()
+                else all.filter { !it.ymId.isNullOrBlank() && ids.contains(it.ymId) }
             }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
         } else {
-            combine(container.songRepository.songs, playlist) { all, pl ->
+            combine(container.songRepository.songs, playlist, ymEnabledFlow) { all, pl, ymOn ->
                 val ids = pl?.songIds ?: emptyList()
                 val byId = all.associateBy { it.id }
-                ids.mapNotNull { byId[it] }
+                val items = ids.mapNotNull { byId[it] }
+                if (ymOn) items else items.filterNot { it.isYandex() }
             }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
         }
 
@@ -65,11 +73,17 @@ class PlaylistDetailViewModel(
     }
 
     fun downloadSong(song: Song) {
-        viewModelScope.launch { container.offlineManager.downloadSong(song) }
+        viewModelScope.launch {
+            if (!ymEnabledFlow.first()) return@launch
+            container.offlineManager.downloadSong(song)
+        }
     }
 
     fun downloadAll() {
-        viewModelScope.launch { container.offlineManager.downloadSongs(songs.value) }
+        viewModelScope.launch {
+            if (!ymEnabledFlow.first()) return@launch
+            container.offlineManager.downloadSongs(songs.value)
+        }
     }
 
     fun removeOffline(ymId: String) {

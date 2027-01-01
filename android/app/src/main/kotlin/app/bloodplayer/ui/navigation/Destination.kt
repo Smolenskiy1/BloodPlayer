@@ -17,10 +17,19 @@ enum class Destination(
     Settings("settings", "Настройки", Icons.Filled.Settings),
 }
 
-/** Маршруты поверх таб-бара (плеер, плейлист, эквалайзер). */
+/** Маршруты поверх таб-бара (плеер, плейлист, альбом, автор, эквалайзер). */
 object Routes {
     const val Player = "player"
     const val Equalizer = "equalizer"
     const val Playlist = "playlist/{playlistId}"
+    const val Artist = "artist?name={name}&artistId={artistId}"
+    const val Album = "album?title={title}&artist={artist}&albumId={albumId}"
+
     fun playlist(id: String) = "playlist/$id"
+
+    fun artist(name: String, artistId: String? = null): String =
+        "artist?name=${android.net.Uri.encode(name)}&artistId=${android.net.Uri.encode(artistId.orEmpty())}"
+
+    fun album(title: String, artist: String = "", albumId: String? = null): String =
+        "album?title=${android.net.Uri.encode(title)}&artist=${android.net.Uri.encode(artist)}&albumId=${android.net.Uri.encode(albumId.orEmpty())}"
 }

@@ -81,6 +81,8 @@ import kotlin.math.sin
 fun HomeScreen(
     playerViewModel: PlayerViewModel,
     onOpenPlaylist: (String) -> Unit = {},
+    onOpenAlbum: (title: String, artist: String) -> Unit = { _, _ -> },
+    onOpenArtist: (name: String, artistId: String?) -> Unit = { _, _ -> },
     homeViewModel: HomeViewModel = viewModel(),
     ymViewModel: YmViewModel = viewModel(),
 ) {
@@ -178,7 +180,7 @@ fun HomeScreen(
                 SectionTitle("Альбомы")
                 LazyRow(contentPadding = PaddingValues(horizontal = 16.dp)) {
                     items(albums) { album ->
-                        AlbumCard(album = album, onClick = { playerViewModel.playSongs(album.songs) })
+                        AlbumCard(album = album, onClick = { onOpenAlbum(album.name, album.artist) })
                     }
                 }
             }
@@ -219,7 +221,7 @@ fun HomeScreen(
                     items(artists, key = { it.name.lowercase() }) { artist ->
                         ArtistCircleCard(
                             artist = artist,
-                            onClick = { playerViewModel.playSongs(artist.songs) },
+                            onClick = { onOpenArtist(artist.name, artist.ymArtistId) },
                         )
                     }
                 }

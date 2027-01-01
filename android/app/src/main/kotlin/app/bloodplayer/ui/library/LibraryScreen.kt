@@ -77,6 +77,8 @@ import app.bloodplayer.ui.common.SongRow
 fun LibraryScreen(
     playerViewModel: PlayerViewModel,
     onOpenPlaylist: (String) -> Unit,
+    onOpenAlbum: (title: String, artist: String) -> Unit = { _, _ -> },
+    onOpenArtist: (name: String, artistId: String?) -> Unit = { _, _ -> },
     libraryViewModel: LibraryViewModel = viewModel(),
 ) {
     val filter by libraryViewModel.filter.collectAsState()
@@ -213,7 +215,7 @@ fun LibraryScreen(
                 downloadingIds = downloadingIds,
                 offlineMode = offlineMode,
                 onOpenPlaylist = onOpenPlaylist,
-                onPlayAlbum = { album -> playerViewModel.playSongs(album.songs) },
+                onPlayAlbum = { album -> onOpenAlbum(album.name, album.artist) },
                 onPlaySong = { playerViewModel.playSong(it) },
                 onDownload = { libraryViewModel.downloadSong(it) },
                 onRemoveOffline = { libraryViewModel.removeOffline(it) },
@@ -262,7 +264,7 @@ fun LibraryScreen(
                 LibraryFilter.PLAYLISTS, LibraryFilter.HIDDEN -> PlaylistList(
                     playlists = playlists,
                     songsById = songsById,
-                    showOfflineRow = filter == LibraryFilter.PLAYLISTS && offlineIds.isNotEmpty(),
+                    showOfflineRow = ymEnabled && filter == LibraryFilter.PLAYLISTS && offlineIds.isNotEmpty(),
                     offlineCount = offlineIds.size,
                     onOpen = onOpenPlaylist,
                     onMenu = { playlistMenu = it },
@@ -270,11 +272,11 @@ fun LibraryScreen(
 
                 LibraryFilter.ALBUMS -> AlbumList(
                     albums = albumEntries,
-                    onPlay = { playerViewModel.playSongs(it.songs) },
+                    onPlay = { onOpenAlbum(it.name, it.artist) },
                 )
                 LibraryFilter.ARTISTS -> ArtistList(
                     artists = artistEntries,
-                    onPlay = { playerViewModel.playSongs(it.songs) },
+                    onPlay = { onOpenArtist(it.name, it.ymArtistId) },
                 )
             }
         }

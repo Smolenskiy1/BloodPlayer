@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -36,7 +37,7 @@ class YmViewModel(app: Application) : AndroidViewModel(app) {
 
     init {
         viewModelScope.launch {
-            if (container.ymRepository.isLoggedIn()) {
+            if (container.settingsRepository.ymEnabled.first() && container.ymRepository.isLoggedIn()) {
                 container.ymRepository.refreshAccount()
             }
         }
@@ -73,6 +74,7 @@ class YmViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun sync() {
+        if (!moduleEnabled.value) return
         viewModelScope.launch { syncNow() }
     }
 
@@ -88,6 +90,7 @@ class YmViewModel(app: Application) : AndroidViewModel(app) {
 
     /** «Моя волна»: свежая пачка, дедупликация ymWaveSeen внутри сессии. */
     fun playWave(player: PlayerViewModel) {
+        if (!moduleEnabled.value) return
         viewModelScope.launch {
             val wave = container.ymRepository.fetchWave()
             if (wave.isNotEmpty()) player.playSongs(wave)

@@ -287,6 +287,30 @@ class YandexMusicApi(
         json.obj("result")?.obj("artists")?.arr("results")?.firstOrNull()?.let { it.jsonObject["id"].idString() }
     }.getOrNull()
 
+    fun searchAlbumId(title: String, artist: String = ""): String? {
+        val cleanTitle = title.trim()
+        if (cleanTitle.isEmpty()) return null
+        val cleanArtist = artist.trim()
+        val queries = buildList {
+            if (cleanArtist.isNotEmpty() && cleanArtist != "Неизвестный исполнитель") {
+                add("$cleanArtist $cleanTitle")
+            }
+            add(cleanTitle)
+        }
+        for (q in queries) {
+            val found = runCatching {
+                val json = execute(makeRequest("/search", query = mapOf("type" to "album", "text" to q, "page" to "0")), retries = 1)
+                val results = json.obj("result")?.obj("albums")?.arr("results") ?: return@runCatching null
+                val exact = results.firstOrNull {
+                    (it as? JsonObject)?.str("title")?.equals(cleanTitle, ignoreCase = true) == true
+                } ?: results.firstOrNull()
+                (exact as? JsonObject)?.get("id").idString()
+            }.getOrNull()
+            if (!found.isNullOrBlank()) return found
+        }
+        return null
+    }
+
     fun fetchArtistCover(artistId: String?, name: String): String? {
         val query = name.trim()
         if (query.isNotEmpty()) {
@@ -374,7 +398,12 @@ class YandexMusicApi(
         val artists = result.arr("artists")?.mapNotNull { it.jsonObject.str("name") } ?: emptyList()
         val artist = if (artists.isEmpty()) "Исполнитель" else artists.joinToString(", ")
         val year = result.int("year")
-        val coverRef = result.str("coverUri")?.let { "https://" + it.replace("%%", "600x600") }
+        val rawCover = result.str("coverUri")?.takeIf { it.isNotBlank() }
+            ?: result.str("ogImage")?.takeIf { it.isNotBlank() }
+        val coverRef = rawCover?.let {
+            val normalized = it.replace("%%", "600x600")
+            if (normalized.startsWith("http://") || normalized.startsWith("https://")) normalized else "https://$normalized"
+        } ?: extractCoverUri(result.obj("cover"))
         val tracks = mutableListOf<Song>()
         result.arr("volumes")?.forEach { volume ->
             volume.jsonArray.forEach { item -> parseTrack(item.jsonObject)?.let { tracks += it } }
