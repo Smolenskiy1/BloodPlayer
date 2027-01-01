@@ -51,6 +51,7 @@ jobs:
           path: android/app/build/outputs/apk/release/*.apk
 
       - name: Publish to GitHub Release
+        if: ${{ github.event_name == 'push' || inputs.tag != '' }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
