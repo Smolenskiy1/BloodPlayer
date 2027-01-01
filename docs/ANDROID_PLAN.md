@@ -1,9 +1,10 @@
 # bloodPlayer — план переноса на Android
 
-> Статус: **утверждён · Этап 2 следующий** · Целевая платформа: Android (`android/` в монорепозитории)
+> Статус: **утверждён · Этап 3 следующий** · Целевая платформа: Android (`android/` в монорепозитории)
 > Источники требований: `docs/SPEC.md`, `docs/DESIGN_SYSTEM.md`, `docs/FEATURE_MATRIX.md`, `docs/QA_CHECKLIST.md`, `AGENTS.md`
 > Этап 0 (каркас + CI + токены): выполнено 2027-01-01 — модуль `android/`, `release-android.yml`, столбец Android в `FEATURE_MATRIX.md`, release-keystore (base64 в GitHub Secrets).
-> Этап 1 (аудиодвижок): выполнено 2027-01-02 — Media3 + MediaSessionService (фон, экран блокировки, гарнитура, аудиофокус, `ACTION_AUDIO_BECOMING_NOISY`), `PlaybackHistory`, демо-очередь из WAV-тонов, панель плеера.
+> Этап 1 (аудиодвижок): выполнено 2027-01-02 — Media3 + MediaSessionService (фон, экран блокировки, гарнитура, аудиофокус, `ACTION_AUDIO_BECOMING_NOISY`), `PlaybackHistory`, демо-очередь из WAV-тонов.
+> Этап 2 (локальная медиатека и навигация): выполнено 2027-01-02 — Room + DataStore, MediaStore-сканер, «Недавнее»/«Альбомы», Медиатека (фильтры/поиск/CRUD плейлистов), полноэкранный плеер + мини-плеер, тема в Настройках.
 
 Android — **4-я платформа** в монорепозитории, рядом с `bloodPlayer/` (iOS), `macos/` и `windows/`.
 Перенос **ручной** (переписывание логики с Swift на Kotlin) — декларативный подход SwiftUI и Jetpack Compose
