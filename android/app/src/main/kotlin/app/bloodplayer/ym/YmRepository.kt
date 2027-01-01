@@ -72,12 +72,24 @@ class YmRepository(
             _account.value = user
             val uid = user.uid
 
-            // 1. «Мне нравится» (Яндекс): чанки, первые 50 — сразу, с прогрессивным сохранением.
+            // 1. «Мне нравится» (Яндекс): чанки (50 + 100), с прогрессивным сохранением в Room.
             val likedIds = api.fetchLikedTrackIds(uid)
             val likedSongs = mutableListOf<Song>()
-            api.fetchTracksBatch(likedIds) { _, songs ->
-                songRepository.upsertAll(songs)
-                likedSongs += songs
+            var start = 0
+            var firstChunk = true
+            while (start < likedIds.size) {
+                val size = if (firstChunk) 50 else 100
+                firstChunk = false
+                val idChunk = likedIds.subList(start, minOf(start + size, likedIds.size))
+                start += idChunk.size
+                val chunkSongs = mutableListOf<Song>()
+                api.fetchTracksBatch(idChunk) { _, songs ->
+                    chunkSongs += songs
+                }
+                if (chunkSongs.isNotEmpty()) {
+                    songRepository.upsertAll(chunkSongs)
+                    likedSongs += chunkSongs
+                }
             }
             if (likedSongs.isNotEmpty()) {
                 playlistRepository.upsertYmPlaylist(
