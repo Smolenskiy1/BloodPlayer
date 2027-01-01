@@ -27,7 +27,7 @@
 #endif
 
 // Event queue from Win32 background hooks (media keys, folder picker) -> UI thread
-#define EV_CAP 128
+#define EV_CAP 512
 typedef struct BlEvent {
     int32_t what;
     double value;
@@ -38,9 +38,10 @@ static BlEvent g_queue[EV_CAP];
 static uint32_t g_qhead = 0, g_qtail = 0;
 static char g_picked_path[4096];
 static size_t g_picked_len = 0;
-#define THUMB_Q_CAP 2048
+#define THUMB_Q_CAP 4096
 static char g_thumb_q[THUMB_Q_CAP][1024];
 static int g_thumb_head = 0, g_thumb_tail = 0;
+static bool g_thumb_notified = false;
 #define PRE_Q_CAP 32
 static char g_pre_q[PRE_Q_CAP][1536];
 static int g_pre_head = 0, g_pre_tail = 0;
@@ -79,6 +80,7 @@ uint64_t bl_prefetched(uint8_t *out, uint64_t cap) {
 }
 
 static void push_thumb(const char *msg, size_t len) {
+    bool need_ev = false;
     AcquireSRWLockExclusive(&g_lock);
     int next = (g_thumb_tail + 1) % THUMB_Q_CAP;
     if (next != g_thumb_head) {
@@ -87,8 +89,12 @@ static void push_thumb(const char *msg, size_t len) {
         g_thumb_q[g_thumb_tail][n] = '\0';
         g_thumb_tail = next;
     }
+    if (!g_thumb_notified) {
+        g_thumb_notified = true;
+        need_ev = true;
+    }
     ReleaseSRWLockExclusive(&g_lock);
-    push_event(45, 0.0);
+    if (need_ev) push_event(45, 0.0);
 }
 
 void bl_push_thumb_ext(const char *msg, size_t len) {
@@ -105,6 +111,8 @@ uint64_t bl_thumb(uint8_t *out, uint64_t cap) {
         n = (len < cap) ? len : cap;
         memcpy(out, s, (size_t)n);
         g_thumb_head = (g_thumb_head + 1) % THUMB_Q_CAP;
+    } else {
+        g_thumb_notified = false;
     }
     ReleaseSRWLockExclusive(&g_lock);
     return n;

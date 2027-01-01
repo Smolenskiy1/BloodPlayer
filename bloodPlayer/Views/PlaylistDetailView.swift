@@ -639,6 +639,16 @@ struct PlaylistDetailView: View {
                             }
                             Divider()
                         }
+                        if let pl = playlist, pl.isYandex || pl.uri == SpecialURI.ymLiked {
+                            let isHid = store.ymHidden.contains(pl.uri)
+                            Button {
+                                store.toggleHidden(playlistURI: pl.uri)
+                            } label: {
+                                Label(isHid ? "Убрать из скрытых" : "Добавить в скрытые",
+                                      systemImage: isHid ? "eye" : "eye.slash")
+                            }
+                            Divider()
+                        }
                         ForEach(TrackSortColumn.allCases, id: \.self) { col in
                             Button {
                                 sortColumn = col

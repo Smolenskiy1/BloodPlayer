@@ -23,26 +23,27 @@ fn draw_eq(mut v: ui.View<Msg>, s: State) {
 
 /// A page of the settings.
 fn draw_eq_page(mut v: ui.View<Msg>, look: Look, s: State) {
+    let lt = s.is_light()
     v.col("h", ui.Box { h: .Fill, max_w: 900.0, pad: ui.Insets { left: 32.0, top: PAGE_TOP, right: 32.0, bottom: 0.0 } }) { v =>
         v.row("top", ui.Box { h: px(64.0), gap: 16.0, align: .Center }) { v =>
-            v.text_box("t", "Эквалайзер", .Fill, px(64.0), v.style(type_of(46.0 * look.title, TITLES, 0xffffff)))
+            v.text_box("t", "Эквалайзер", .Fill, px(64.0), v.style(type_of(46.0 * look.title, TITLES, t_text(lt))))
             v.describe_heading()
-            ui.kit.switch(mut v, "on", "", s.eq_on, Msg.EqOn, .Dark)
+            ui.kit.switch(mut v, "on", "", s.eq_on, Msg.EqOn, if lt { .Light } else { .Dark })
         }
         gap(mut v, "g0", 18.0)
-        draw_curve(mut v, s, std.f32.min(s.main_w(), 900.0) - 64.0, 300.0)
+        draw_curve(mut v, s, std.f32.min(s.main_w(), 900.0) - 64.0, 300.0, lt)
     }
 }
 
 /// The curve with its ten points, their names, and the ready ones.
-fn draw_curve(mut v: ui.View<Msg>, s: State, w: f32, h: f32) {
+fn draw_curve(mut v: ui.View<Msg>, s: State, w: f32, h: f32, light: bool = false) {
     gap(mut v, "g", 8.0)
     v.stack("curve", ui.Box { h: px(h) }) { v =>
         let live = s.eq_on
         v.canvas("c", ui.Size { w, h }) { mut c, _ =>
             for db in [-12.0f64, -6.0, 0.0, 6.0, 12.0] {
                 let y = eq_y(db, h)
-                c.line(ui.canvas.Pt.new(0.0, y), ui.canvas.Pt.new(w, y), ui.canvas.StrokeStyle { width: 1.0, ink: white(if db == 0.0 { 0.16 } else { 0.05 }) })
+                c.line(ui.canvas.Pt.new(0.0, y), ui.canvas.Pt.new(w, y), ui.canvas.StrokeStyle { width: 1.0, ink: t_line(light, if db == 0.0 { 0.16 } else { 0.06 }) })
             }
             let n: u64 = 60
             let was = ui.canvas.Pt.new(0.0, eq_y(s.eq.response_db(20.0) - s.eq.preamp, h))
@@ -55,7 +56,7 @@ fn draw_curve(mut v: ui.View<Msg>, s: State, w: f32, h: f32) {
                 let none = ink(BLOOD, 0.02)
                 c.tri(was, p, ui.canvas.Pt.new(p.x, mid), fill, fill, none, 0)
                 c.tri(was, ui.canvas.Pt.new(p.x, mid), ui.canvas.Pt.new(was.x, mid), fill, none, none, 0)
-                c.line(was, p, ui.canvas.StrokeStyle { width: 3.0, ink: if live { ink(BRIGHT) } else { ink(FAINT) }, caps: ui.CAP_ROUND })
+                c.line(was, p, ui.canvas.StrokeStyle { width: 3.0, ink: if live { ink(BRIGHT) } else { ink(t_faint(light)) }, caps: ui.CAP_ROUND })
                 was = p
             }
         }
@@ -72,7 +73,7 @@ fn draw_curve(mut v: ui.View<Msg>, s: State, w: f32, h: f32) {
                     v.on_key(.Down, ui.Mods {}, .EqBand { band: i, db: (s.eq.bands[i] - half).to_f32() })
                     v.col("d", ui.Box { h: .Fill, align: .Center, pad: ui.Insets { left: 0.0, top: std.f32.clamp(y - 7.0, 0.0, h - 14.0), right: 0.0, bottom: 0.0 } }) { v =>
                         v.decorative()
-                        v.rect("k", ui.Box { w: px(14.0), h: px(14.0), style: v.style(ui.Style { corners: .Circle, bg: .Some(ink(if live { 0xffffff } else { FAINT })), shadow_blur: 8.0, shadow_alpha: 0.5 }) })
+                        v.rect("k", ui.Box { w: px(14.0), h: px(14.0), style: v.style(ui.Style { corners: .Circle, bg: .Some(ink(if live { t_text(light) } else { t_faint(light) })), shadow_blur: 8.0, shadow_alpha: if light { 0.25 } else { 0.5 } }) })
                     }
                 }
             }
@@ -82,7 +83,7 @@ fn draw_curve(mut v: ui.View<Msg>, s: State, w: f32, h: f32) {
         for i in 0..10u64 {
             let x = eq_x(sound.BANDS[i], w)
             v.row_ix(i, ui.Box { w: px(x + 24.0), h: .Fill, align: .End, pad: ui.Insets { left: std.f32.max(x - 24.0, 0.0), top: 0.0, right: 0.0, bottom: 0.0 } }) { v =>
-                v.text_box("t", sound.BAND_NAMES[i], .Fill, px(19.0), v.style(ui.Style { color: .Some(ink(FAINT)), font: ui.Font.aligned(13.0, MEDIUM, .Center) }))
+                v.text_box("t", sound.BAND_NAMES[i], .Fill, px(19.0), v.style(ui.Style { color: .Some(ink(t_faint(light))), font: ui.Font.aligned(13.0, MEDIUM, .Center) }))
             }
         }
     }
@@ -91,9 +92,9 @@ fn draw_curve(mut v: ui.View<Msg>, s: State, w: f32, h: f32) {
         v.row_ix(r, ui.Box { h: px(34.0), gap: 6.0, align: .Center }) { v =>
             for i in r * 6..r * 6 + 6 {
                 let on = s.preset == i
-                v.row_ix(i, ui.Box { h: px(28.0), align: .Center, justify: .Center, style: v.style(ui.Style { corners: .Capsule, bg: .Some(if on { ink(BLOOD) } else { white(0.07) }), hover_bg: .Some(if on { ink(BRIGHT) } else { white(0.14) }) }) }) { v =>
+                v.row_ix(i, ui.Box { h: px(28.0), align: .Center, justify: .Center, style: v.style(ui.Style { corners: .Capsule, bg: .Some(if on { ink(BLOOD) } else { t_surf(light, 0.08) }), hover_bg: .Some(if on { ink(BRIGHT) } else { t_surf(light, 0.14) }) }) }) { v =>
                     v.on_click(.EqPreset(i))
-                    v.text("t", preset_name(i), v.style(type_of(14.0, HALF, if on { 0xffffff } else { 0xc9bfc1 })))
+                    v.text("t", preset_name(i), v.style(type_of(14.0, HALF, if on { 0xffffff } else { t_text(light) })))
                 }
             }
         }
@@ -107,7 +108,12 @@ pub fn preset_name(i: u64) -> str {
 
 /// A panel that floats over the rest at a place of its own.
 fn float(mut v: ui.View<Msg>, key: str, x: f32, y: f32, w: f32, h: f32, body: (mut ui.View<Msg>) -> ()) {
+    float_t(mut v, key, x, y, w, h, false, body)
+}
+
+/// The same, themed for light or dark mode.
+fn float_t(mut v: ui.View<Msg>, key: str, x: f32, y: f32, w: f32, h: f32, light: bool, body: (mut ui.View<Msg>) -> ()) {
     v.col(key, ui.Box { w: px(x + w), h: px(y + h), pad: ui.Insets { left: x, top: y, right: 0.0, bottom: 0.0 }, style: v.style(ui.Style { overlay: true, blocks_input: false }) }) { v =>
-        v.stack("panel", ui.Box { w: px(w), h: px(h), style: v.style(ui.Style { radius: R_LG, squircle: true, bg: .Some(ink(RAISED, 0.94)), border_w: 1.0, border: .Some(white(0.10)), shadow_blur: 48.0, shadow_dy: 18.0, shadow_alpha: 0.6, clip_children: true }) }) { v => body(mut v) }
+        v.stack("panel", ui.Box { w: px(w), h: px(h), style: v.style(ui.Style { radius: R_LG, squircle: true, bg: .Some(t_raised(light)), border_w: 1.0, border: .Some(t_line(light, 0.12)), shadow_blur: 48.0, shadow_dy: 18.0, shadow_alpha: if light { 0.18 } else { 0.6 }, clip_children: true }) }) { v => body(mut v) }
     }
 }

@@ -491,6 +491,13 @@ priv fn State.happen(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
             s.wishes.push(.ClearCache)
             s.say("Кэш очищен (офлайн-треки сохранены)", .Plain, mut cmds)
         }
+        .ClearOffline => {
+            s.downloading_ids.clear()
+            s.wishes.push(.ClearOffline)
+            if s.place.key() == OFFLINE { s.go(.Home) }
+            s.say("Скачанные треки удалены", .Plain, mut cmds)
+        }
+        .ToggleHidden(uri) => s.toggle_hidden_ym(uri, mut cmds)
         .UpdateCheck => {
             s.update_checking = true
             s.wishes.push(.UpdateCheck(true))
@@ -762,12 +769,11 @@ priv fn State.show(mut s: State, move p: Place) {
             }
         }
         else if u.starts_with(YM_PL) {
-            if s.lib.list(u) is .None {
-                if s.ym_enabled && !s.ym_user.is_empty() && !s.offline { s.wishes.push(.YmPlaylist(u.replace(YM_PL, ""))) }
-                else {
-                    let base = s.known_of(u) ?? List { uri: u.clone(), name: "Плейлист", cover: u.clone() }
-                    s.lib.fresh(List { rows: [], total: 0, can_edit: false, ..base })
-                }
+            if s.ym_enabled && !s.ym_user.is_empty() {
+                s.wishes.push(.YmPlaylist(u.replace(YM_PL, "")))
+            } else if s.lib.list(u) is .None {
+                let base = s.known_of(u) ?? List { uri: u.clone(), name: "Плейлист", cover: u.clone() }
+                s.lib.fresh(List { rows: [], total: 0, can_edit: false, ..base })
             }
         }
         else if u == LOCAL {
@@ -1423,8 +1429,14 @@ priv fn State.right_click(mut s: State, move on: Spot, x: f32, y: f32) {
             }
             if !(sort is .Artist) && !mine { items.push(Choice { label: "Радио", symbol: "dot.radiowaves.left.and.right", act: .Radio }) }
             if d.list.starts_with("spotify:") { items.push(Choice { label: "Копировать ссылку", symbol: "link", act: .CopyLink }) }
-            if mine && d.list != WAVE && d.list != OFFLINE && d.list != LIKED {
-                items.push(Choice { label: if d.list.starts_with("ym:") { "Скрыть" } else { "Удалить" }, symbol: "trash", act: .DeleteList, line: true, grave: true })
+            if d.list == YM_LIKED || d.list.starts_with(YM_PL) {
+                if s.ym_hidden.contains(d.list) {
+                    items.push(Choice { label: "Убрать из скрытых", symbol: "eye", act: .ToggleHidden, line: true })
+                } else {
+                    items.push(Choice { label: "Добавить в скрытые", symbol: "eye.slash", act: .ToggleHidden, line: true, grave: true })
+                }
+            } else if mine && d.list != WAVE && d.list != OFFLINE && d.list != LIKED {
+                items.push(Choice { label: "Удалить", symbol: "trash", act: .DeleteList, line: true, grave: true })
             }
         }
     } else if !d.songs.is_empty() {
@@ -1572,6 +1584,7 @@ priv fn State.act(mut s: State, a: Act, mut cmds: ui.Cmds<Msg>) {
             let name = s.name_of(m.uri)
             s.dialog = .Some(.Delete { list: m.uri.clone(), name })
         }
+        .ToggleHidden => if !m.uri.is_empty() { s.toggle_hidden_ym(m.uri.clone(), mut cmds) }
         .Follow => {
             if m.uri.is_empty() { return }
             if s.lib.side.any({ x => x.uri == m.uri }) {
@@ -1590,6 +1603,56 @@ priv fn State.act(mut s: State, a: Act, mut cmds: ui.Cmds<Msg>) {
 }
 
 // The panel for playlists
+
+priv fn State.toggle_hidden_ym(mut s: State, uri: str, mut cmds: ui.Cmds<Msg>) {
+    if uri.is_empty() { return }
+    if s.ym_hidden.contains(uri) {
+        s.ym_hidden.retain { u => u != uri }
+        let found = Side { uri: uri.clone(), name: if uri == YM_LIKED { "Мне нравится (Яндекс)" } else { s.name_of(uri) }, by: "Яндекс Музыка", cover: uri.clone(), mine: true, pinned: 100 }
+        for x in s.ym_all_playlists {
+            if x.uri == uri { found = x.clone() }
+        }
+        if !s.lib.side.any({ x => x.uri == uri }) {
+            if uri == YM_LIKED { s.lib.side.insert(0, found) ?? {} }
+            else { s.lib.side.push(found) }
+        }
+        let ym_cards: Vec<Card> = []
+        for x in s.lib.side {
+            if x.uri.starts_with("ym:") {
+                ym_cards.push(Card { uri: x.uri.clone(), name: x.name.clone(), by: "Яндекс Музыка", cover: x.cover.clone() })
+            }
+        }
+        let had_shelf = false
+        for sh in mut s.home {
+            if sh.name == "Яндекс Музыка · Плейлисты" {
+                sh.cards = ym_cards.clone()
+                had_shelf = true
+            }
+        }
+        if !had_shelf && !ym_cards.is_empty() {
+            s.home.push(Shelf { name: "Яндекс Музыка · Плейлисты", cards: ym_cards })
+        }
+        if s.ym_hidden.is_empty() && s.browse.kind is .Hidden {
+            s.browse.kind = .All
+        }
+        s.lib.rev += 1
+        s.shelf_rev += 1
+        s.shelve()
+        s.say("Плейлист убран из скрытых", .Plain, mut cmds)
+    } else {
+        s.ym_hidden.push(uri.clone())
+        s.lib.side.retain { x => x.uri != uri }
+        for sh in mut s.home {
+            if sh.name == "Яндекс Музыка · Плейлисты" {
+                sh.cards.retain { c => c.uri != uri }
+            }
+        }
+        s.lib.rev += 1
+        s.shelf_rev += 1
+        s.shelve()
+        s.say("Плейлист добавлен в скрытые", .Plain, mut cmds)
+    }
+}
 
 priv fn State.open_adder(mut s: State, which: Vec<u32>, x: f32, y: f32, mut cmds: ui.Cmds<Msg>) {
     let real = which.clone()

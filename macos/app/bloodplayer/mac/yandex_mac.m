@@ -18,7 +18,7 @@
 extern void bl_push_event_ext(int32_t what, double value);
 extern void bl_push_thumb_ext(const char *msg, size_t len);
 
-#define BLOOD_APP_VERSION "1.1.0"
+#define BLOOD_APP_VERSION "1.1.1"
 #define BLOOD_UPDATE_REPO "Smolenskiy1/BloodPlayer"
 
 // Event codes (kept distinct from macOS menu/nav codes 40..43 and yt-dlp codes 51..56):
@@ -623,6 +623,25 @@ static void write_tracks_tsv(const char *json, FILE *out_tsv) {
         if (du && du < end) json_num(du, "durationMs", dur, sizeof(dur));
         const char *cv = strstr(p, "\"coverUri\"");
         if (cv && cv < end) json_str(cv, "coverUri", cover, sizeof(cover));
+        if (!cover[0]) {
+            const char *og = strstr(brace, "\"ogImage\"");
+            if (og && og < end) json_str(og, "ogImage", cover, sizeof(cover));
+        }
+        if (!cover[0]) {
+            const char *sub = strstr(p, "\"substituted\"");
+            if (sub && sub < end) {
+                const char *sub_brace = strchr(sub, '{');
+                if (sub_brace) {
+                    const char *sub_end = find_obj_end(sub_brace, p + strlen(p));
+                    const char *scv = strstr(sub_brace, "\"coverUri\"");
+                    if (scv && scv < sub_end) json_str(scv, "coverUri", cover, sizeof(cover));
+                    if (!cover[0]) {
+                        const char *sog = strstr(sub_brace, "\"ogImage\"");
+                        if (sog && sog < sub_end) json_str(sog, "ogImage", cover, sizeof(cover));
+                    }
+                }
+            }
+        }
 
         int is_explicit = range_has_explicit(brace, end) ? 1 : 0;
         int is_lossless = range_has_lossless(brace, end) ? 1 : 0;
@@ -651,31 +670,102 @@ static bool ym_ensure_account(NSString *cacheDir) {
     return g_ym_uid[0] != '\0';
 }
 
+static bool ym_is_valid_image_bytes(const uint8_t *b, size_t n) {
+    if (!b || n < 4) return false;
+    if (b[0] == 0xFF && b[1] == 0xD8 && b[2] == 0xFF) return true; // JPEG
+    if (b[0] == 0x89 && b[1] == 0x50 && b[2] == 0x4E && b[3] == 0x47) return true; // PNG
+    if (n >= 12 && memcmp(b, "RIFF", 4) == 0 && memcmp(b + 8, "WEBP", 4) == 0) return true; // WebP
+    return false;
+}
+
+static bool ym_valid_cached_cover(NSString *path) {
+    if (!path || path.length == 0) return false;
+    FILE *f = fopen(path.fileSystemRepresentation, "rb");
+    if (!f) return false;
+    uint8_t hdr[12];
+    size_t got = fread(hdr, 1, sizeof(hdr), f);
+    fclose(f);
+    if (ym_is_valid_image_bytes(hdr, got)) return true;
+    [[NSFileManager defaultManager] removeItemAtPath:path error:nil];
+    return false;
+}
+
+static NSURLSession *ym_cover_session(void) {
+    static NSURLSession *s_session = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSURLSessionConfiguration *cfg = [NSURLSessionConfiguration ephemeralSessionConfiguration];
+        cfg.HTTPMaximumConnectionsPerHost = 8;
+        cfg.timeoutIntervalForRequest = 15.0;
+        cfg.timeoutIntervalForResource = 30.0;
+        cfg.URLCache = nil;
+        s_session = [NSURLSession sessionWithConfiguration:cfg];
+    });
+    return s_session;
+}
+
+static bool ym_download_cover_url(NSString *urlStr, NSString *dst) {
+    if (!urlStr || !dst || ![urlStr hasPrefix:@"https://"]) return false;
+    NSURL *url = [NSURL URLWithString:urlStr];
+    if (!url) return false;
+    __block NSData *imgData = nil;
+    dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+    NSURLSessionDataTask *task = [ym_cover_session() dataTaskWithURL:url completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
+        if (!err && data && data.length >= 12 && [resp isKindOfClass:[NSHTTPURLResponse class]]) {
+            NSInteger code = ((NSHTTPURLResponse *)resp).statusCode;
+            if (code == 200 && ym_is_valid_image_bytes((const uint8_t *)data.bytes, data.length)) {
+                imgData = data;
+            }
+        }
+        dispatch_semaphore_signal(sem);
+    }];
+    [task resume];
+    long timedOut = dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(16 * NSEC_PER_SEC)));
+    if (timedOut != 0) {
+        [task cancel];
+        return false;
+    }
+    if (!imgData) return false;
+    return [imgData writeToFile:dst atomically:YES] ? true : false;
+}
+
 static void ym_spawn_covers(NSString *tsvPath) {
     NSString *cacheDir = ym_cache_dir();
+    NSString *offlineDir = ym_offline_dir();
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
         @autoreleasepool {
             NSString *raw = [NSString stringWithContentsOfFile:tsvPath encoding:NSUTF8StringEncoding error:nil];
             if (!raw || raw.length == 0) return;
-            NSMutableArray<NSArray<NSString *> *> *items = [NSMutableArray array];
+            NSMutableArray<NSArray<NSString *> *> *trackItems = [NSMutableArray array];
+            NSMutableArray<NSArray<NSString *> *> *artistItems = [NSMutableArray array];
+            NSMutableSet<NSString *> *seenTracks = [NSMutableSet set];
+            NSMutableSet<NSString *> *seenArtistUrls = [NSMutableSet set];
             for (NSString *line in [raw componentsSeparatedByString:@"\n"]) {
-                if (items.count >= 250) break;
                 NSString *t = [line stringByTrimmingCharactersInSet:[NSCharacterSet newlineCharacterSet]];
                 if (t.length == 0) continue;
                 NSArray<NSString *> *cols = [t componentsSeparatedByString:@"\t"];
                 if (cols.count >= 5 && cols[0].length > 0 && [cols[4] hasPrefix:@"https://"]) {
-                    [items addObject:@[[NSString stringWithFormat:@"ym:%@", cols[0]],
-                                       [NSString stringWithFormat:@"ym_c_%@.jpg", cols[0]],
-                                       cols[4]]];
+                    if (trackItems.count < 4000 && ![seenTracks containsObject:cols[0]]) {
+                        [seenTracks addObject:cols[0]];
+                        [trackItems addObject:@[[NSString stringWithFormat:@"ym:%@", cols[0]],
+                                                [NSString stringWithFormat:@"ym_c_%@.jpg", cols[0]],
+                                                cols[4]]];
+                    }
                 }
                 if (cols.count >= 8 && cols[0].length > 0 && [cols[7] hasPrefix:@"https://"]) {
-                    [items addObject:@[[NSString stringWithFormat:@"ym:ar:%@", cols[0]],
-                                       [NSString stringWithFormat:@"ym_ar_%@.jpg", cols[0]],
-                                       cols[7]]];
+                    if (artistItems.count < 40 && ![seenArtistUrls containsObject:cols[7]]) {
+                        [seenArtistUrls addObject:cols[7]];
+                        [artistItems addObject:@[[NSString stringWithFormat:@"ym:ar:%@", cols[0]],
+                                                 [NSString stringWithFormat:@"ym_ar_%@.jpg", cols[0]],
+                                                 cols[7]]];
+                    }
                 }
             }
+            NSMutableArray<NSArray<NSString *> *> *items = [NSMutableArray arrayWithCapacity:trackItems.count + artistItems.count];
+            [items addObjectsFromArray:trackItems];
+            [items addObjectsFromArray:artistItems];
             if (items.count == 0) return;
-            dispatch_semaphore_t sem = dispatch_semaphore_create(6);
+            dispatch_semaphore_t sem = dispatch_semaphore_create(8);
             for (NSArray<NSString *> *triple in items) {
                 dispatch_semaphore_wait(sem, DISPATCH_TIME_FOREVER);
                 dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
@@ -683,13 +773,20 @@ static void ym_spawn_covers(NSString *tsvPath) {
                         NSString *key = triple[0];
                         NSString *fname = triple[1];
                         NSString *url = triple[2];
+                        NSString *offDst = [offlineDir stringByAppendingPathComponent:fname];
                         NSString *dst = [cacheDir stringByAppendingPathComponent:fname];
-                        bool ok = ym_file_nonempty(dst);
-                        if (!ok) ok = ym_curl_to_file(url.UTF8String, NULL, NULL, dst);
-                        if (ok) {
-                            NSString *msg = [NSString stringWithFormat:@"%@\nfile:%@", key, dst];
+                        if ([fname hasPrefix:@"ym_c_"] && ym_valid_cached_cover(offDst)) {
+                            NSString *msg = [NSString stringWithFormat:@"%@\nfile:%@", key, offDst];
                             const char *u = msg.UTF8String;
                             if (u) bl_push_thumb_ext(u, strlen(u));
+                        } else {
+                            bool ok = ym_valid_cached_cover(dst);
+                            if (!ok) ok = ym_download_cover_url(url, dst);
+                            if (ok) {
+                                NSString *msg = [NSString stringWithFormat:@"%@\nfile:%@", key, dst];
+                                const char *u = msg.UTF8String;
+                                if (u) bl_push_thumb_ext(u, strlen(u));
+                            }
                         }
                     }
                     dispatch_semaphore_signal(sem);
@@ -723,17 +820,188 @@ static void ym_spawn_playlist_covers(NSString *plTsvPath) {
                         NSString *kind = pair[0];
                         NSString *url = pair[1];
                         NSString *dst = [cacheDir stringByAppendingPathComponent:[NSString stringWithFormat:@"ym_pl_%@.jpg", kind]];
-                        bool ok = ym_file_nonempty(dst);
-                        if (!ok) ok = ym_curl_to_file(url.UTF8String, NULL, NULL, dst);
+                        bool ok = ym_valid_cached_cover(dst);
+                        if (!ok) ok = ym_download_cover_url(url, dst);
                         if (ok) {
-                            NSString *msg = [NSString stringWithFormat:@"ym:pl:%@\nfile:%@", kind, dst];
-                            const char *u = msg.UTF8String;
-                            if (u) bl_push_thumb_ext(u, strlen(u));
+                        NSString *msg = [NSString stringWithFormat:@"ym:pl:%@\nfile:%@", kind, dst];
+                        const char *u = msg.UTF8String;
+                        if (u) bl_push_thumb_ext(u, strlen(u));
+                    }
+                }
+                dispatch_semaphore_signal(sem);
+            });
+        }
+    }
+});
+}
+
+static _Atomic bool g_ym_off_cov_running = false;
+
+static void ym_spawn_offline_covers(void) {
+    bool expected = false;
+    if (!__c11_atomic_compare_exchange_strong(&g_ym_off_cov_running, &expected, true, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) {
+        return;
+    }
+    NSString *offlineDir = ym_offline_dir();
+    NSString *cacheDir = ym_cache_dir();
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        @autoreleasepool {
+            NSFileManager *fm = [NSFileManager defaultManager];
+            NSArray<NSString *> *items = [fm contentsOfDirectoryAtPath:offlineDir error:nil];
+            NSMutableSet<NSString *> *offIds = [NSMutableSet set];
+            for (NSString *name in items) {
+                if (![name hasPrefix:@"ym_"]) continue;
+                NSString *ext = [[name pathExtension] lowercaseString];
+                if (![ext isEqualToString:@"flac"] && ![ext isEqualToString:@"m4a"] && ![ext isEqualToString:@"mp3"]) continue;
+                NSString *stem = [name stringByDeletingPathExtension];
+                if (stem.length <= 3) continue;
+                NSString *tid = [stem substringFromIndex:3];
+                if (tid.length > 0) [offIds addObject:tid];
+            }
+            if (offIds.count == 0) {
+                __c11_atomic_store(&g_ym_off_cov_running, false, __ATOMIC_SEQ_CST);
+                return;
+            }
+            NSMutableDictionary<NSString *, NSString *> *urlMap = [NSMutableDictionary dictionary];
+            for (NSString *name in items) {
+                if (![name hasSuffix:@".tsv"] || [name isEqualToString:@"ym_playlists.tsv"]) continue;
+                NSString *tsvPath = [offlineDir stringByAppendingPathComponent:name];
+                NSString *raw = [NSString stringWithContentsOfFile:tsvPath encoding:NSUTF8StringEncoding error:nil];
+                if (!raw || raw.length == 0) continue;
+                for (NSString *line in [raw componentsSeparatedByString:@"\n"]) {
+                    NSString *t = [line stringByTrimmingCharactersInSet:[NSCharacterSet newlineCharacterSet]];
+                    if (t.length == 0) continue;
+                    NSArray<NSString *> *cols = [t componentsSeparatedByString:@"\t"];
+                    if (cols.count >= 5 && cols[0].length > 0 && [offIds containsObject:cols[0]] && [cols[4] hasPrefix:@"https://"]) {
+                        if (!urlMap[cols[0]]) urlMap[cols[0]] = cols[4];
+                    }
+                }
+            }
+            NSMutableArray<NSArray<NSString *> *> *toDownload = [NSMutableArray array];
+            NSMutableArray<NSString *> *unresolvedIds = [NSMutableArray array];
+            for (NSString *tid in offIds) {
+                NSString *fname = [NSString stringWithFormat:@"ym_c_%@.jpg", tid];
+                NSString *offDst = [offlineDir stringByAppendingPathComponent:fname];
+                NSString *cacheDst = [cacheDir stringByAppendingPathComponent:fname];
+                if (ym_valid_cached_cover(offDst)) {
+                    NSString *msg = [NSString stringWithFormat:@"ym:%@\nfile:%@", tid, offDst];
+                    const char *u = msg.UTF8String;
+                    if (u) bl_push_thumb_ext(u, strlen(u));
+                } else if (ym_valid_cached_cover(cacheDst)) {
+                    NSData *d = [NSData dataWithContentsOfFile:cacheDst];
+                    if (d && [d writeToFile:offDst atomically:YES]) {
+                        NSString *msg = [NSString stringWithFormat:@"ym:%@\nfile:%@", tid, offDst];
+                        const char *u = msg.UTF8String;
+                        if (u) bl_push_thumb_ext(u, strlen(u));
+                    } else if (urlMap[tid]) {
+                        [toDownload addObject:@[tid, offDst, urlMap[tid]]];
+                    }
+                } else if (urlMap[tid]) {
+                    [toDownload addObject:@[tid, offDst, urlMap[tid]]];
+                } else {
+                    [unresolvedIds addObject:tid];
+                }
+            }
+            ym_load_token();
+            if (unresolvedIds.count > 0 && g_ym_token[0]) {
+                NSMutableSet<NSString *> *unresolvedSet = [NSMutableSet setWithArray:unresolvedIds];
+                for (NSUInteger i = 0; i < unresolvedIds.count; i += 100) {
+                    NSUInteger end = MIN(i + 100, unresolvedIds.count);
+                    NSMutableString *body = [NSMutableString stringWithString:@"track-ids="];
+                    for (NSUInteger j = i; j < end; j++) {
+                        if (j > i) [body appendString:@","];
+                        [body appendString:unresolvedIds[j]];
+                    }
+                    NSString *jtmp = [cacheDir stringByAppendingPathComponent:@"ym_off_tr.json"];
+                    if (ym_curl_to_file("https://api.music.yandex.net/tracks", g_ym_token, body.UTF8String, jtmp)) {
+                        char *js = ym_read_file_all(jtmp, NULL);
+                        [fm removeItemAtPath:jtmp error:nil];
+                        if (js) {
+                            const char *jp = js;
+                            while ((jp = strstr(jp, "\"realId\"")) != NULL) {
+                                const char *next_tr = strstr(jp + 8, "\"realId\"");
+                                const char *jend = next_tr ? next_tr : (jp + strlen(jp));
+                                const char *obj_start = (jp - js > 256) ? (jp - 256) : js;
+                                const char *jbrace = jp;
+                                while (jbrace > obj_start && *jbrace != '{') jbrace--;
+                                char rid[64], oid[64], jcov[512], jurl[600];
+                                rid[0] = oid[0] = jcov[0] = jurl[0] = '\0';
+                                json_num(jp, "realId", rid, sizeof(rid));
+                                json_num(jbrace, "id", oid, sizeof(oid));
+                                const char *jcv = strstr(jp, "\"coverUri\"");
+                                if (jcv && jcv < jend) json_str(jcv, "coverUri", jcov, sizeof(jcov));
+                                if (!jcov[0]) {
+                                    const char *jog = strstr(jbrace, "\"ogImage\"");
+                                    if (jog && jog < jend) json_str(jog, "ogImage", jcov, sizeof(jcov));
+                                }
+                                if (!jcov[0]) {
+                                    const char *jsub = strstr(jp, "\"substituted\"");
+                                    if (jsub && jsub < jend) {
+                                        const char *sb = strchr(jsub, '{');
+                                        if (sb) {
+                                            const char *se = find_obj_end(sb, jp + strlen(jp));
+                                            const char *scv = strstr(sb, "\"coverUri\"");
+                                            if (scv && scv < se) json_str(scv, "coverUri", jcov, sizeof(jcov));
+                                            if (!jcov[0]) {
+                                                const char *sog = strstr(sb, "\"ogImage\"");
+                                                if (sog && sog < se) json_str(sog, "ogImage", jcov, sizeof(jcov));
+                                            }
+                                        }
+                                    }
+                                }
+                                if (jcov[0]) {
+                                    format_cover_url(jcov, jurl, sizeof(jurl));
+                                    if (jurl[0]) {
+                                        NSString *urlStr = [NSString stringWithUTF8String:jurl];
+                                        if (oid[0]) {
+                                            NSString *os = [NSString stringWithUTF8String:oid];
+                                            if (os && [unresolvedSet containsObject:os]) {
+                                                [unresolvedSet removeObject:os];
+                                                NSString *offDst = [offlineDir stringByAppendingPathComponent:[NSString stringWithFormat:@"ym_c_%@.jpg", os]];
+                                                [toDownload addObject:@[os, offDst, urlStr]];
+                                            }
+                                        }
+                                        if (rid[0]) {
+                                            NSString *rs = [NSString stringWithUTF8String:rid];
+                                            if (rs && [unresolvedSet containsObject:rs]) {
+                                                [unresolvedSet removeObject:rs];
+                                                NSString *offDst = [offlineDir stringByAppendingPathComponent:[NSString stringWithFormat:@"ym_c_%@.jpg", rs]];
+                                                [toDownload addObject:@[rs, offDst, urlStr]];
+                                            }
+                                        }
+                                    }
+                                }
+                                jp += 8;
+                            }
+                            free(js);
                         }
                     }
-                    dispatch_semaphore_signal(sem);
-                });
+                }
             }
+            if (toDownload.count > 0) {
+                dispatch_semaphore_t sem = dispatch_semaphore_create(8);
+                dispatch_group_t grp = dispatch_group_create();
+                for (NSArray<NSString *> *triple in toDownload) {
+                    dispatch_semaphore_wait(sem, DISPATCH_TIME_FOREVER);
+                    dispatch_group_async(grp, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+                        @autoreleasepool {
+                            NSString *tid = triple[0];
+                            NSString *offDst = triple[1];
+                            NSString *url = triple[2];
+                            bool ok = ym_valid_cached_cover(offDst);
+                            if (!ok) ok = ym_download_cover_url(url, offDst);
+                            if (ok) {
+                                NSString *msg = [NSString stringWithFormat:@"ym:%@\nfile:%@", tid, offDst];
+                                const char *u = msg.UTF8String;
+                                if (u) bl_push_thumb_ext(u, strlen(u));
+                            }
+                        }
+                        dispatch_semaphore_signal(sem);
+                    });
+                }
+                dispatch_group_wait(grp, DISPATCH_TIME_FOREVER);
+            }
+            __c11_atomic_store(&g_ym_off_cov_running, false, __ATOMIC_SEQ_CST);
         }
     });
 }
@@ -1074,6 +1342,7 @@ static void ym_do_sync(void) {
             ym_spawn_playlist_covers(plTsv);
             ym_spawn_covers(likedTsv);
             ym_spawn_covers(newTsv);
+            ym_spawn_offline_covers();
         }
     });
 }
@@ -1168,6 +1437,7 @@ void bl_ym_playlist(const uint8_t *kind, uint64_t n) {
                 int rn = snprintf(res, sizeof(res), "%s\nПлейлист\n%s", kindStr.UTF8String, outTsv.UTF8String);
                 ym_set_buf(g_ym_pl_res, &g_ym_pl_len, sizeof(g_ym_pl_res), res, (rn > 0) ? (size_t)rn : 0);
                 bl_push_event_ext(62, 0.0);
+                ym_spawn_covers(outTsv);
                 return;
             }
             bl_push_event_ext(62, 1.0);
@@ -1208,6 +1478,17 @@ void bl_ym_download_offline(const uint8_t *track_id, uint64_t n) {
             int is_lossless = 0, is_explicit = 0;
             NSString *local = ym_download_track_to(tid, ym_offline_dir(), ym_cache_dir(), &is_lossless, &is_explicit);
             if (!local) { bl_push_event_ext(63, 1.0); return; }
+            NSString *cfname = [NSString stringWithFormat:@"ym_c_%@.jpg", tid];
+            NSString *offCov = [ym_offline_dir() stringByAppendingPathComponent:cfname];
+            NSString *cacheCov = [ym_cache_dir() stringByAppendingPathComponent:cfname];
+            if (!ym_valid_cached_cover(offCov) && ym_valid_cached_cover(cacheCov)) {
+                NSData *d = [NSData dataWithContentsOfFile:cacheCov];
+                if (d && [d writeToFile:offCov atomically:YES]) {
+                    NSString *tmsg = [NSString stringWithFormat:@"ym:%@\nfile:%@", tid, offCov];
+                    const char *tu = tmsg.UTF8String;
+                    if (tu) bl_push_thumb_ext(tu, strlen(tu));
+                }
+            }
             char res[2048];
             int rn = snprintf(res, sizeof(res), "%s\nfile:%s\n%d\n%d", tid.UTF8String, local.UTF8String, is_lossless, is_explicit);
             ym_push_track(res, (rn > 0) ? (size_t)rn : 0);
@@ -1381,6 +1662,10 @@ void bl_ym_remove_offline(const uint8_t *track_id, uint64_t n) {
                 [fm removeItemAtPath:path error:nil];
             }
         }
+        NSString *cpath = [dir stringByAppendingPathComponent:[NSString stringWithFormat:@"ym_c_%@.jpg", tid]];
+        if ([fm fileExistsAtPath:cpath]) {
+            [fm removeItemAtPath:cpath error:nil];
+        }
     }
 }
 
@@ -1411,6 +1696,7 @@ uint64_t bl_ym_offline_list(uint8_t *out, uint64_t cap) {
             memcpy(out + written, u, (size_t)len);
             written += len;
         }
+        if (written > 0) ym_spawn_offline_covers();
         return written;
     }
 }
@@ -1815,8 +2101,8 @@ static void ym_spawn_url_cover(NSString *key, NSString *fname, NSString *url) {
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
         @autoreleasepool {
             NSString *dst = [cacheDir stringByAppendingPathComponent:fname];
-            bool ok = ym_file_nonempty(dst);
-            if (!ok) ok = ym_curl_to_file(url.UTF8String, NULL, NULL, dst);
+            bool ok = ym_valid_cached_cover(dst);
+            if (!ok) ok = ym_download_cover_url(url, dst);
             if (ok) {
                 NSString *msg = [NSString stringWithFormat:@"%@\nfile:%@", key, dst];
                 const char *u = msg.UTF8String;

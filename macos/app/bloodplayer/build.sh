@@ -7,7 +7,7 @@ if [ "$1" = swap ]; then
   if pgrep -x bloodPlayer > /dev/null; then echo "bloodPlayer is still running"; exit 1; fi
   rm -rf out/bloodPlayer.app; mv out/bloodPlayer-next.app out/bloodPlayer.app; echo "out/bloodPlayer.app is the new one"; exit
 fi
-id=com.bloodplayer.macos; version=1.1.0; new=out/.bloodPlayer.app; app=out/bloodPlayer.app; tmp=$(mktemp -d); trap 'rm -rf "$tmp" "$new"' EXIT
+id=com.bloodplayer.macos; version=1.1.1; new=out/.bloodPlayer.app; app=out/bloodPlayer.app; tmp=$(mktemp -d); trap 'rm -rf "$tmp" "$new"' EXIT
 rm -rf "$new"; mkdir -p "$new/Contents/MacOS" "$new/Contents/Resources/fonts"
 blood build --release --opt z --lto full bloodplayer.main -o "$new/Contents/MacOS/bloodPlayer"
 chmod 755 "$new/Contents/MacOS/bloodPlayer"

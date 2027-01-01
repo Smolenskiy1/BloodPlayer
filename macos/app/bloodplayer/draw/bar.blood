@@ -33,7 +33,7 @@ fn draw_vein(mut v: ui.View<Msg>, look: Look, s: State, w: f32) {
             v.decorative()
             v.row("l", ui.Box { h: px(thick) }) { v =>
                 v.rect("on", ui.Box { w: px(x), h: .Fill, style: v.style(ui.Style { gradient: .Some(ui.Gradient { from: ink(0x5e0716), to: ink(BRIGHT) }) }) })
-                v.rect("off", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(white(0.10)) }) })
+                v.rect("off", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(t_surf(s.is_light(), 0.12)) }) })
             }
         }
         if s.play.song is .Some(_) {
@@ -47,20 +47,23 @@ fn draw_vein(mut v: ui.View<Msg>, look: Look, s: State, w: f32) {
 }
 
 fn draw_transport(mut v: ui.View<Msg>, look: Look, s: State, big: f32) {
-    let st = v.style(ui.Style { corners: .Circle, bg: .Some(ink(TEXT)), hover_bg: .Some(ink(0xffffff)), pressed_bg: .Some(ink(0xd8cfd0)) })
+    let lt = s.is_light()
+    let bg_rgb = t_text(lt)
+    let fg_rgb: u32 = if lt { 0xffffff } else { BACK }
+    let st = v.style(ui.Style { corners: .Circle, bg: .Some(ink(bg_rgb)), hover_bg: .Some(ink(if lt { 0x2c2326 } else { 0xffffff })), pressed_bg: .Some(ink(if lt { 0x3f3337 } else { 0xd8cfd0 })) })
     v.row("transport", ui.Box { w: .Hug, gap: 10.0, align: .Center }) { v =>
         if !s.slim() { switch(mut v, s.way(), "mix", "shuffle", if s.queue.shuffle { "Перемешивание вкл." } else { "Перемешать" }, lamp(s.queue.shuffle), 36.0, 17.0, .Shuffle) }
-        icon(mut v, s.way(), "back", "backward.fill", "Предыдущий", 40.0, 19.0, TEXT, .Previous)
+        icon(mut v, s.way(), "back", "backward.fill", "Предыдущий", 40.0, 19.0, t_text(lt), .Previous)
         v.stack("play", ui.Box { w: px(big), h: px(big), style: st }) { v =>
             unseen(mut v, "b", if s.play.on { "Пауза" } else { "Пуск" }, ui.Style { corners: .Circle, bg: .Some(ui.Color.clear()) }, .Toggle)
             if s.play.loading {
-                spinner(mut v, "wait", big, ink(BACK))
+                spinner(mut v, "wait", big, ink(fg_rgb))
             } else {
-                sign(mut v, look, "i", if s.play.on { "pause" } else { "play" }, big, big * 0.46, BACK, false)
+                sign(mut v, look, "i", if s.play.on { "pause" } else { "play" }, big, big * 0.46, fg_rgb, lt)
             }
         }
         tip(mut v, if s.play.on { "Пауза" } else { "Пуск" }, (!s.rolling && v.hover_within(v.scope_id().child("play"))))
-        icon(mut v, s.way(), "next", "forward.fill", "Следующий", 40.0, 19.0, TEXT, .Next)
+        icon(mut v, s.way(), "next", "forward.fill", "Следующий", 40.0, 19.0, t_text(lt), .Next)
         if !s.slim() { switch(mut v, s.way(), "again", if s.queue.repeat is .One { "repeat.1" } else { "repeat" }, "Повтор", lamp(!(s.queue.repeat is .Off)), 36.0, 17.0, .Repeat) }
     }
 }
@@ -93,7 +96,7 @@ fn draw_bar(mut v: ui.View<Msg>, look: Look, s: State) {
 /// Words that lead somewhere: they light up under the pointer.
 fn words_button(mut v: ui.View<Msg>, key: str, text: str, st: ui.Style, move msg: Msg) {
     let h = std.f32.ceil(st.font.size_pt * 1.42)
-    v.button_box(key, text, .Hug, px(h), v.style(ui.Style { hover_color: .Some(ink(0xffffff)), bg: .Some(ui.Color.clear()), pad: ui.Insets.zero(), text_align: .Some(.Left), ..st }), msg)
+    v.button_box(key, text, .Hug, px(h), v.style(ui.Style { hover_color: .Some(ink(BLOOD)), bg: .Some(ui.Color.clear()), pad: ui.Insets.zero(), text_align: .Some(.Left), ..st }), msg)
 }
 
 /// The artists of a song, each leading to its page. The words are drawn as one line, so nothing moves when the links come;
@@ -120,7 +123,7 @@ fn artists(mut v: ui.View<Msg>, key: str, song: Song, st: ui.Style, room: f32) {
                     unseen(mut v, "b", names[i], ui.Style { bg: .Some(ui.Color.clear()) }, .Go(.List(uris[i].clone())))
                     if hot { v.col("u", ui.Box { h: .Fill, justify: .End }) { v =>
                         v.decorative()
-                        v.rect("l", ui.Box { h: px(1.0), style: v.style(ui.Style { bg: .Some(ink(TEXT)) }) })
+                        v.rect("l", ui.Box { h: px(1.0), style: v.style(ui.Style { bg: .Some(st.color ?? ink(TEXT)) }) })
                     } }
                 }
             }
@@ -129,6 +132,7 @@ fn artists(mut v: ui.View<Msg>, key: str, song: Song, st: ui.Style, room: f32) {
 }
 
 fn draw_parts(mut v: ui.View<Msg>, look: Look, s: State, side: f32) {
+    let lt = s.is_light()
     v.row("parts", ui.Box { h: .Fill, align: .Center, pad: ui.Insets { left: 0.0, top: 12.0, right: 0.0, bottom: 0.0 } }) { v =>
         v.row("now", ui.Box { w: px(side), gap: 14.0, align: .Center, pad: ui.Insets { left: 16.0, top: 0.0, right: 12.0, bottom: 0.0 } }) { v =>
             if s.song_now() is .Some(song) {
@@ -146,14 +150,14 @@ fn draw_parts(mut v: ui.View<Msg>, look: Look, s: State, side: f32) {
                 tip(mut v, "Визуализатор", art_hot && !s.rolling)
                 v.col("w", ui.Box { w: .Hug, max_w: std.f32.max(side - if s.slim() { 134.0 } else { 226.0 }, 60.0) }) { v =>
                     v.row("trow", ui.Box { w: .Hug, gap: 6.0, align: .Center }) { v =>
-                        words_button(mut v, "t", song.name, type_of(16.0, MEDIUM, TEXT), .Act(.Album))
-                        if song.explicit { badge_e(mut v, false) }
+                        words_button(mut v, "t", song.name, type_of(16.0, MEDIUM, t_text(lt)), .Act(.Album))
+                        if song.explicit { badge_e(mut v, false, lt) }
                         if song.lossless || song.uri.lower().ends_with(".flac") { badge_flac(mut v, false) }
                     }
                     if s.play.loading && s.play.waited >= WAIT_LONG && !song.uri.starts_with("file:") {
-                        line(mut v, "b", if s.play.waited < 12 { "Загрузка трека…" } else { "Всё ещё загружается…" }, .Hug, type_of(14.0, REGULAR, DIM))
+                        line(mut v, "b", if s.play.waited < 12 { "Загрузка трека…" } else { "Всё ещё загружается…" }, .Hug, type_of(14.0, REGULAR, t_dim(lt)))
                     } else if s.play.trouble.is_empty() {
-                        artists(mut v, "b", song, type_of(14.0, REGULAR, DIM), std.f32.max(side - if s.slim() { 134.0 } else { 226.0 }, 60.0))
+                        artists(mut v, "b", song, type_of(14.0, REGULAR, t_dim(lt)), std.f32.max(side - if s.slim() { 134.0 } else { 226.0 }, 60.0))
                     } else {
                         line(mut v, "b", s.play.trouble, .Hug, type_of(14.0, REGULAR, BRIGHT))
                     }
@@ -175,7 +179,7 @@ fn draw_parts(mut v: ui.View<Msg>, look: Look, s: State, side: f32) {
                     }
                 }
             } else {
-                line(mut v, "none", "Ничего не играет", .Fill, type_of(14.5, REGULAR, FAINT))
+                line(mut v, "none", "Ничего не играет", .Fill, type_of(14.5, REGULAR, t_faint(lt)))
             }
         }
         v.on_input { move e => match e.kind { .Down { button: .Right, .. } => .Send(.RightClick { on: .Now, x: e.rect.x + e.x, y: e.rect.y + e.y }), _ => .Pass } }
@@ -188,7 +192,7 @@ fn draw_parts(mut v: ui.View<Msg>, look: Look, s: State, side: f32) {
             // A narrow window has no room for it; the line above tells the place too.
             if s.w >= 1200.0 && s.song_now() is .Some(song) {
                 let at = if s.play.held is .Some(x) { (x * song.ms.to_f32()).to_u64() } else { s.play.at_ms }
-                v.text_box("time", "${clock(at)} / ${clock(song.ms)}", px(116.0), px(21.0), v.style(ui.Style { color: .Some(ink(FAINT)), font: ui.Font.aligned(14.0, DIGITS, .Right) }))
+                v.text_box("time", "${clock(at)} / ${clock(song.ms)}", px(116.0), px(21.0), v.style(ui.Style { color: .Some(ink(t_faint(lt))), font: ui.Font.aligned(14.0, DIGITS, .Right) }))
                 v.spacer("sp", px(8.0), px(1.0))
             }
             switch(mut v, s.way(), "now", "play.square", "Сейчас играет", lamp(s.right is .Now), 36.0, 18.0, .Show(.Now))

@@ -839,6 +839,16 @@ final class PlayerStore {
         return ymPlaylists.filter { !ymHidden.contains($0.uri) }
     }
 
+    var hiddenYMPlaylists: [Playlist] {
+        guard isYMActive else { return [] }
+        var out: [Playlist] = []
+        if ymHidden.contains(SpecialURI.ymLiked), let liked = playlist(for: SpecialURI.ymLiked) {
+            out.append(liked)
+        }
+        out.append(contentsOf: ymPlaylists.filter { ymHidden.contains($0.uri) })
+        return out
+    }
+
     var allUserPlaylists: [Playlist] {
         let combined = localPlaylists + visibleYMPlaylists
         return sortPlaylists(combined)
@@ -1171,11 +1181,22 @@ final class PlayerStore {
         schedulePersist()
     }
 
+    func toggleHidden(playlistURI uri: String) {
+        if ymHidden.contains(uri) {
+            ymHidden.remove(uri)
+            showToast("Убрано из скрытых", systemImage: "eye", style: .success)
+        } else {
+            ymHidden.insert(uri)
+            pinnedPlaylistURIs.removeAll { $0 == uri }
+            showToast("Добавлено в скрытые", systemImage: "eye.slash")
+        }
+        schedulePersist()
+    }
+
     func deleteOrHide(playlist: Playlist) {
         if playlist.isYandex {
-            ymHidden.insert(playlist.uri)
-            pinnedPlaylistURIs.removeAll { $0 == playlist.uri }
-            showToast("Плейлист скрыт", systemImage: "eye.slash")
+            toggleHidden(playlistURI: playlist.uri)
+            return
         } else {
             let removedIndex = localPlaylists.firstIndex(where: { $0.uri == playlist.uri }) ?? 0
             localPlaylists.removeAll { $0.uri == playlist.uri }
@@ -2032,14 +2053,14 @@ final class PlayerStore {
             var merged: [Playlist] = []
             var seenURIs = Set<String>()
             for var pl in ownPlaylists + likedPlaylists {
-                guard !ymHidden.contains(pl.uri), seenURIs.insert(pl.uri).inserted else { continue }
+                guard seenURIs.insert(pl.uri).inserted else { continue }
                 if pl.songIDs.isEmpty, let old = existingByURI[pl.uri], !old.songIDs.isEmpty {
                     pl.songIDs = old.songIDs
                 }
                 merged.append(pl)
             }
             // Keep any previously cached playlist that still has offline-downloaded tracks
-            for old in ymPlaylists where !seenURIs.contains(old.uri) && !ymHidden.contains(old.uri) {
+            for old in ymPlaylists where !seenURIs.contains(old.uri) {
                 if old.songIDs.contains(where: { offlineFiles[$0] != nil }) {
                     merged.append(old)
                 }

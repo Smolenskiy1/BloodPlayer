@@ -51,14 +51,19 @@ const R_MD: f32 = 8.0
 const R_LG: f32 = 12.0
 
 /// Theme-aware semantic color helpers (`light` = true -> Warm Porcelain, false -> Blood Obsidian).
-fn t_back(light: bool) -> ui.Color { ink(if light { 0xf7f4f5 } else { BACK }) }
-fn t_side(light: bool) -> ui.Color { ink(if light { 0xefeaec } else { SIDE_BG }) }
-fn t_bar(light: bool) -> ui.Color { ink(if light { 0xfbf9fa } else { BAR_BG }) }
-fn t_raised(light: bool) -> ui.Color { ink(if light { 0xffffff } else { RAISED }, if light { 0.96 } else { 0.94 }) }
-fn t_text(light: bool) -> u32 { if light { 0x181214 } else { TEXT } }
-fn t_dim(light: bool) -> u32 { if light { 0x5e5356 } else { DIM } }
-fn t_faint(light: bool) -> u32 { if light { 0x8c8083 } else { FAINT } }
-fn t_line(light: bool, a: f32) -> ui.Color { if light { ink(0x000000, a * 1.4) } else { white(a) } }
+fn t_back(light: bool) -> ui.Color { ink(if light { 0xf8f6f7 } else { BACK }) }
+fn t_side(light: bool) -> ui.Color { ink(if light { 0xf0ecef } else { SIDE_BG }) }
+fn t_bar(light: bool) -> ui.Color { ink(if light { 0xffffff } else { BAR_BG }) }
+fn t_raised(light: bool) -> ui.Color { ink(if light { 0xffffff } else { RAISED }, if light { 0.98 } else { 0.94 }) }
+fn t_text(light: bool) -> u32 { if light { 0x161113 } else { TEXT } }
+fn t_dim(light: bool) -> u32 { if light { 0x4f4548 } else { DIM } }
+fn t_faint(light: bool) -> u32 { if light { 0x75696c } else { FAINT } }
+fn t_surf(light: bool, a: f32) -> ui.Color { if light { ink(0x161113, a * 0.80) } else { white(a) } }
+fn t_line(light: bool, a: f32) -> ui.Color { if light { ink(0x161113, a * 1.6) } else { white(a) } }
+fn t_ink(light: bool, rgb: u32) -> u32 {
+    if !light { return rgb }
+    if rgb == TEXT { 0x161113 } else if rgb == DIM { 0x4f4548 } else if rgb == FAINT { 0x75696c } else { rgb }
+}
 
 /// What `draw` reads besides the state: pictures that have been loaded. Where the song is stands in the state alone: a click
 /// changes it and is drawn in the same breath.
@@ -99,10 +104,11 @@ fn sign(mut v: ui.View<Msg>, look: Look, key: str, name: str, box: f32, size: f3
 /// The heart that likes a song, or takes it back.
 fn heart(mut v: ui.View<Msg>, look: Look, s: State, key: str, on: bool, box: f32, size: f32, move msg: Msg) {
     let hot = !s.rolling && v.hover_within(v.scope_id().child(key))
+    let lt = s.is_light()
     let label: str = if on { "Убрать из любимых" } else { "В любимые" }
     v.stack(key, ui.Box { w: px(box), h: px(box) }) { v =>
-        unseen(mut v, "b", label, ui.Style { corners: .Circle, bg: .Some(ui.Color.clear()), hover_bg: .Some(white(0.09)), pressed_bg: .Some(white(0.16)) }, msg)
-        sign(mut v, look, "i", if on { "heart" } else { "hollow" }, box, size, if on { if hot { BRIGHT } else { BLOOD } } else if hot { TEXT } else { DIM }, true)
+        unseen(mut v, "b", label, ui.Style { corners: .Circle, bg: .Some(ui.Color.clear()), hover_bg: .Some(t_surf(lt, 0.09)), pressed_bg: .Some(t_surf(lt, 0.16)) }, msg)
+        sign(mut v, look, "i", if on { "heart" } else { "hollow" }, box, size, if on { if hot { BRIGHT } else { BLOOD } } else if hot { t_text(lt) } else { t_dim(lt) }, !lt)
         v.decorative()
     }
     tip(mut v, label, hot)
@@ -119,7 +125,7 @@ fn bits(x: f32) -> u64 { std.f32.to_bits(x).to_u64() }
 /// What any part of the window may depend on. Everything that is done or told counts in `stirs`; what is left out there is
 /// here, or drawn apart from the parts that are replayed.
 fn State.window_stamp(s: State, look: Look) -> Vec<u64> {
-    [if s.rolling { s.roll * 2 + 1 } else { 0 }, (s.today_ms / 3_600_000).to_u64(), bits(look.k), s.stirs, s.lib.rev, s.browse_rev, look.covers.rev, bits(look.fade), bits(look.wide), s.playing, if s.play.on { 1 } else { 0 }, if s.play.loading { 1 } else { 0 }, bits(s.w), bits(s.h)]
+    [if s.rolling { s.roll * 2 + 1 } else { 0 }, (s.today_ms / 3_600_000).to_u64(), bits(look.k), s.stirs, s.lib.rev, s.browse_rev, look.covers.rev, bits(look.fade), bits(look.wide), s.playing, if s.play.on { 1 } else { 0 }, if s.play.loading { 1 } else { 0 }, if s.is_light() { 1 } else { 0 }, bits(s.w), bits(s.h)]
 }
 
 /// Whether parts of the window may be replayed: not while something is dragged, or a field is written in.
@@ -152,8 +158,8 @@ fn wide(mut v: ui.View<Msg>, text: str, st: ui.Style) -> f32 { std.f32.ceil(v.me
 
 /// What a sign needs to know of the window: whether the page rolls, and how many of the screen's pixels a point is.
 @derive(Copy)
-struct Way { still: bool, k: f32 }
-fn State.way(s: State) -> Way { Way { still: s.rolling, k: s.scale * s.zoom } }
+struct Way { still: bool, k: f32, light: bool = false }
+fn State.way(s: State) -> Way { Way { still: s.rolling, k: s.scale * s.zoom, light: s.is_light() } }
 /// The nearest length that is a whole number of pixels. A sign is drawn once for its size; stretched by a part of a pixel
 /// it would be blurred.
 fn Way.snap(w: Way, x: f32) -> f32 { if w.k > 0.0 { std.f32.round(x * w.k) / w.k } else { x } }
@@ -184,8 +190,8 @@ fn unseen(mut v: ui.View<Msg>, key: str, label: str, st: ui.Style, move msg: Msg
 fn icon(mut v: ui.View<Msg>, way: Way, key: str, name: str, label: str, box: f32, size: f32, rgb: u32, move msg: Msg) {
     let hot = (!way.still && v.hover_within(v.scope_id().child(key)))
     v.stack(key, ui.Box { w: px(box), h: px(box) }) { v =>
-        unseen(mut v, "b", label, ui.Style { corners: .Circle, bg: .Some(ui.Color.clear()), hover_bg: .Some(white(0.09)), pressed_bg: .Some(white(0.16)) }, msg)
-        symbol(mut v, way, "i", name, box, size, 2, ink(if !hot { rgb } else if rgb == BLOOD { BRIGHT } else { TEXT }))
+        unseen(mut v, "b", label, ui.Style { corners: .Circle, bg: .Some(ui.Color.clear()), hover_bg: .Some(t_surf(way.light, 0.09)), pressed_bg: .Some(t_surf(way.light, 0.16)) }, msg)
+        symbol(mut v, way, "i", name, box, size, 2, ink(if !hot { t_ink(way.light, rgb) } else if rgb == BLOOD { BRIGHT } else { t_text(way.light) }))
         v.decorative()
     }
     tip(mut v, label, hot)
@@ -249,27 +255,27 @@ fn switch(mut v: ui.View<Msg>, way: Way, key: str, name: str, label: str, lit: L
 }
 
 /// A pill with words in it.
-fn pill(mut v: ui.View<Msg>, key: str, label: str, symbol_name: str, strong: bool, move msg: Msg) {
-    let fg = if strong { 0xffffffu32 } else { TEXT }
+fn pill(mut v: ui.View<Msg>, key: str, label: str, symbol_name: str, strong: bool, move msg: Msg, light: bool = false) {
+    let fg = if strong { 0xffffffu32 } else { t_text(light) }
     let st = v.style(ui.Style {
         corners: .Capsule
-        bg: .Some(if strong { ink(BLOOD) } else { white(0.09) })
-        hover_bg: .Some(if strong { ink(BRIGHT) } else { white(0.15) })
-        pressed_bg: .Some(if strong { ink(0xb80d24) } else { white(0.2) })
+        bg: .Some(if strong { ink(BLOOD) } else { t_surf(light, 0.08) })
+        hover_bg: .Some(if strong { ink(BRIGHT) } else { t_surf(light, 0.14) })
+        pressed_bg: .Some(if strong { ink(0xb80d24) } else { t_surf(light, 0.20) })
         border_w: if strong { 0.0 } else { 1.0 }
-        border: .Some(white(0.08))
+        border: .Some(t_line(light, 0.10))
     })
     v.row(key, ui.Box { w: .Hug, h: px(36.0), gap: 8.0, align: .Center, pad: ui.Insets.xy(18.0, 0.0), style: st }) { v =>
         v.on_click(msg)
-        if !symbol_name.is_empty() { symbol(mut v, Way { still: false, k: 0.0 }, "i", symbol_name, 16.0, 13.0, 2, ink(fg)) }
+        if !symbol_name.is_empty() { symbol(mut v, Way { still: false, k: 0.0, light }, "i", symbol_name, 16.0, 13.0, 2, ink(fg)) }
         v.text("t", label, v.style(type_of(14.5, HALF, fg)))
     }
 }
 
 /// Unified Explicit (`E`) badge shared across track rows and player bar.
-fn badge_e(mut v: ui.View<Msg>, dimmed: bool) {
-    v.col("e", ui.Box { w: px(16.0), h: px(16.0), align: .Center, justify: .Center, style: v.style(ui.Style { radius: 3.0, bg: .Some(white(if dimmed { 0.10 } else { 0.24 })) }) }) { v =>
-        v.text("e", "E", v.style(ui.Style { color: .Some(ink(if dimmed { DIM } else { TEXT })), font: ui.Font.aligned(10.0, BOLD, .Center) }))
+fn badge_e(mut v: ui.View<Msg>, dimmed: bool, light: bool = false) {
+    v.col("e", ui.Box { w: px(16.0), h: px(16.0), align: .Center, justify: .Center, style: v.style(ui.Style { radius: 3.0, bg: .Some(t_surf(light, if dimmed { 0.08 } else { 0.15 })) }) }) { v =>
+        v.text("e", "E", v.style(ui.Style { color: .Some(ink(if dimmed { t_dim(light) } else { t_text(light) })), font: ui.Font.aligned(10.0, BOLD, .Center) }))
     }
 }
 
@@ -376,13 +382,13 @@ fn slider_held(mut v: ui.View<Msg>, way: Way, key: str, label: str, at: f32, w: 
         v.on_key(.Right, ui.Mods {}, send(std.f32.min(at + 0.05, 1.0), false))
         v.row("t", ui.Box { h: .Fill, align: .Center }) { v =>
             v.decorative()
-            v.rect("on", ui.Box { w: px(x), h: px(4.0), style: v.style(ui.Style { corners: .Capsule, bg: .Some(ink(if hot { BLOOD } else { TEXT })) }) })
-            v.rect("off", ui.Box { w: .Fill, h: px(4.0), style: v.style(ui.Style { corners: .Capsule, bg: .Some(white(0.16)) }) })
+            v.rect("on", ui.Box { w: px(x), h: px(4.0), style: v.style(ui.Style { corners: .Capsule, bg: .Some(ink(if hot { BLOOD } else { t_text(way.light) })) }) })
+            v.rect("off", ui.Box { w: .Fill, h: px(4.0), style: v.style(ui.Style { corners: .Capsule, bg: .Some(t_surf(way.light, 0.18)) }) })
         }
         if hot {
             v.row("h", ui.Box { h: .Fill, align: .Center, pad: ui.Insets { left: std.f32.clamp(x - 6.0, 0.0, w - 12.0), top: 0.0, right: 0.0, bottom: 0.0 } }) { v =>
                 v.decorative()
-                v.rect("k", ui.Box { w: px(12.0), h: px(12.0), style: v.style(ui.Style { corners: .Circle, bg: .Some(ink(TEXT)) }) })
+                v.rect("k", ui.Box { w: px(12.0), h: px(12.0), style: v.style(ui.Style { corners: .Circle, bg: .Some(ink(t_text(way.light))) }) })
             }
         }
     }

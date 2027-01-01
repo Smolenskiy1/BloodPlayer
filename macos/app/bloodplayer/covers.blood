@@ -4,8 +4,8 @@ namespace bloodplayer
 /// How many stay in memory: small ones for rows (48 points), big ones for cards and pages (208). On a screen with two
 /// pixels to a point that is at most 4 MB of the one and 11 MB of the other, on a plain one a quarter of it. What shows is
 /// never let go, and one that went is back from the disk in a few ms.
-const SMALL_MOST: u64 = 90
-const BIG_MOST: u64 = 48
+const SMALL_MOST: u64 = 180
+const BIG_MOST: u64 = 40
 const SMALL: f32 = 48.0
 const BIG: f32 = 208.0
 
@@ -162,28 +162,102 @@ pub fn Covers.put(mut c: Covers, move key: Want, image: ui.ImageId, tint: u32, m
 /// no picture; but whenever one came everything was drawn anew, so what wasn't asked for since doesn't show.
 pub fn Covers.trim(mut c: Covers) -> Vec<ui.ImageId> {
     let gone: Vec<ui.ImageId> = []
-    if c.came == 0 || c.frame < c.came + 3 { return gone }
     for kind in 0u64..3 {
-        let have: u64 = 0
-        let oldest: u64 = std.u64.MAX
-        let who: Option<Want> = .None
-        for k in c.all.keys_view() {
-            if k.kind() != kind { continue }
-            have += 1
-            if c.all.get_view(k) is .Some(x) && x.used.get() < oldest {
-                oldest = x.used.get()
-                who = .Some(k.clone())
+        let limit = [SMALL_MOST, BIG_MOST, 1][kind]
+        loop {
+            let have: u64 = 0
+            let oldest: u64 = std.u64.MAX
+            let who: Option<Want> = .None
+            for k in c.all.keys_view() {
+                if k.kind() != kind || k.url.starts_with("sign:") { continue }
+                have += 1
+                if c.all.get_view(k) is .Some(x) && x.used.get() < oldest {
+                    oldest = x.used.get()
+                    who = .Some(k.clone())
+                }
+            }
+            if have > limit && oldest + 2 < c.frame && who is .Some(k) {
+                if c.all.remove(k) is .Some(x) {
+                    gone.push(x.image)
+                    c.rev += 1
+                }
+            } else {
+                break
             }
         }
-        if have > [SMALL_MOST, BIG_MOST, 1][kind] && oldest < c.came && who is .Some(k) { if c.all.remove(k) is .Some(x) { gone.push(x.image) } }
     }
     if gone.is_empty() { c.came = 0 }
     gone
 }
 
+/// Evicts oldest non-visible covers of the same size class before uploading a new one.
+pub fn Covers.evict_for(mut c: Covers, want: Want) -> Vec<ui.ImageId> {
+    let gone: Vec<ui.ImageId> = []
+    if want.url.starts_with("sign:") { return gone }
+    let kind = want.kind()
+    let limit = [SMALL_MOST, BIG_MOST, 1][kind]
+    loop {
+        let have: u64 = 0
+        let oldest: u64 = std.u64.MAX
+        let who: Option<Want> = .None
+        for k in c.all.keys_view() {
+            if k.kind() != kind || k.url.starts_with("sign:") { continue }
+            have += 1
+            if c.all.get_view(k) is .Some(x) && x.used.get() + 2 < c.frame && x.used.get() < oldest {
+                oldest = x.used.get()
+                who = .Some(k.clone())
+            }
+        }
+        if have >= limit && who is .Some(k) {
+            if c.all.remove(k) is .Some(x) {
+                gone.push(x.image)
+                c.rev += 1
+            }
+        } else {
+            break
+        }
+    }
+    gone
+}
+
+/// Emergency eviction across all cover sizes when GPU image upload returns none.
+pub fn Covers.evict_any(mut c: Covers, max_n: u64) -> Vec<ui.ImageId> {
+    let gone: Vec<ui.ImageId> = []
+    while gone.len() < max_n {
+        let oldest: u64 = std.u64.MAX
+        let who: Option<Want> = .None
+        for k in c.all.keys_view() {
+            if k.url.starts_with("sign:") { continue }
+            if c.all.get_view(k) is .Some(x) && x.used.get() + 2 < c.frame && x.used.get() < oldest {
+                oldest = x.used.get()
+                who = .Some(k.clone())
+            }
+        }
+        if who is .Some(k) {
+            if c.all.remove(k) is .Some(x) {
+                gone.push(x.image)
+                c.rev += 1
+            }
+        } else {
+            break
+        }
+    }
+    gone
+}
+
+/// Clears `key` from `asked` so a failed GPU upload can retry on a later frame.
+pub fn Covers.drop_asked(mut c: Covers, key: Want) { let _ = c.asked.remove(key) }
+
 /// It can't be had. It is asked for again after `forget_missing`.
 pub fn Covers.missing(mut c: Covers, move key: Want) { c.asked.insert(key, true) }
 pub fn Covers.forget_missing(mut c: Covers) { c.asked = Map.new() }
+pub fn Covers.unmiss(mut c: Covers, url: str) {
+    let drop: Vec<Want> = []
+    for k in c.asked.keys_view() {
+        if k.url == url { drop.push(k.clone()) }
+    }
+    for k in drop { let _ = c.asked.remove(k) }
+}
 
 /// The strongest colour among what `visuals.cover_tokens` found.
 pub fn tint_of(tokens: Vec<shader.Setting>) -> u32 {

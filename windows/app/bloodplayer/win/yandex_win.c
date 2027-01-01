@@ -17,7 +17,7 @@
 extern void bl_push_event_ext(int32_t what, double value);
 extern void bl_push_thumb_ext(const char *msg, size_t len);
 
-#define BLOOD_APP_VERSION "1.1.0"
+#define BLOOD_APP_VERSION "1.1.1"
 #define BLOOD_UPDATE_REPO "Smolenskiy1/BloodPlayer"
 
 // Event codes (Windows):
@@ -800,6 +800,25 @@ static void write_tracks_tsv(const char *json, FILE *out_tsv) {
         if (du && du < end) json_num(du, "durationMs", dur, sizeof(dur));
         const char *cv = strstr(p, "\"coverUri\"");
         if (cv && cv < end) json_str(cv, "coverUri", cover, sizeof(cover));
+        if (!cover[0]) {
+            const char *og = strstr(brace, "\"ogImage\"");
+            if (og && og < end) json_str(og, "ogImage", cover, sizeof(cover));
+        }
+        if (!cover[0]) {
+            const char *sub = strstr(p, "\"substituted\"");
+            if (sub && sub < end) {
+                const char *sub_brace = strchr(sub, '{');
+                if (sub_brace) {
+                    const char *sub_end = find_obj_end(sub_brace, p + strlen(p));
+                    const char *scv = strstr(sub_brace, "\"coverUri\"");
+                    if (scv && scv < sub_end) json_str(scv, "coverUri", cover, sizeof(cover));
+                    if (!cover[0]) {
+                        const char *sog = strstr(sub_brace, "\"ogImage\"");
+                        if (sog && sog < sub_end) json_str(sog, "ogImage", cover, sizeof(cover));
+                    }
+                }
+            }
+        }
 
         int is_explicit = range_has_explicit(brace, end) ? 1 : 0;
         int is_lossless = range_has_lossless(brace, end) ? 1 : 0;
@@ -830,13 +849,63 @@ static bool ym_ensure_account(const wchar_t *cache_dir) {
     return g_ym_uid[0] != '\0';
 }
 
+static bool ym_valid_image_file_w(const wchar_t *path) {
+    if (!path || !path[0]) return false;
+    FILE *f = _wfopen(path, L"rb");
+    if (!f) return false;
+    uint8_t hdr[12];
+    size_t got = fread(hdr, 1, sizeof(hdr), f);
+    fclose(f);
+    bool ok = false;
+    if (got >= 4) {
+        if (hdr[0] == 0xFF && hdr[1] == 0xD8 && hdr[2] == 0xFF) ok = true; // JPEG
+        else if (hdr[0] == 0x89 && hdr[1] == 0x50 && hdr[2] == 0x4E && hdr[3] == 0x47) ok = true; // PNG
+        else if (got >= 12 && memcmp(hdr, "RIFF", 4) == 0 && memcmp(hdr + 8, "WEBP", 4) == 0) ok = true; // WebP
+    }
+    if (!ok) DeleteFileW(path);
+    return ok;
+}
+
 typedef struct YmCovItem { char key[96]; char fname[96]; char url[512]; } YmCovItem;
 typedef struct YmCovBatch {
-    YmCovItem items[250];
+    YmCovItem *items;
     int count;
+    int cap;
     volatile LONG next;
     wchar_t cache_dir[MAX_PATH];
 } YmCovBatch;
+
+static bool ym_batch_push(YmCovBatch *b, const char *key, const char *fname, const char *url) {
+    if (!b || b->count >= 4000) return false;
+    if (b->count >= b->cap) {
+        int ncap = (b->cap < 64) ? 64 : b->cap * 2;
+        if (ncap > 4000) ncap = 4000;
+        YmCovItem *ni = (YmCovItem *)realloc(b->items, (size_t)ncap * sizeof(YmCovItem));
+        if (!ni) return false;
+        b->items = ni;
+        b->cap = ncap;
+    }
+    YmCovItem *it = &b->items[b->count++];
+    memset(it, 0, sizeof(*it));
+    snprintf(it->key, sizeof(it->key), "%s", key);
+    snprintf(it->fname, sizeof(it->fname), "%s", fname);
+    strncpy(it->url, url, sizeof(it->url) - 1);
+    return true;
+}
+
+static bool ym_batch_has_key(const YmCovBatch *b, const char *key) {
+    for (int i = 0; i < b->count; i++) {
+        if (strcmp(b->items[i].key, key) == 0) return true;
+    }
+    return false;
+}
+
+static bool ym_batch_has_url(const YmCovBatch *b, const char *url) {
+    for (int i = 0; i < b->count; i++) {
+        if (strcmp(b->items[i].url, url) == 0) return true;
+    }
+    return false;
+}
 
 static DWORD WINAPI ym_cov_worker(LPVOID param) {
     YmCovBatch *b = (YmCovBatch *)param;
@@ -847,9 +916,38 @@ static DWORD WINAPI ym_cov_worker(LPVOID param) {
         if (!wfname) continue;
         wchar_t dst[MAX_PATH];
         _snwprintf_s(dst, MAX_PATH, _TRUNCATE, L"%s\\%s", b->cache_dir, wfname);
+        if (strncmp(b->items[i].fname, "ym_c_", 5) == 0) {
+            wchar_t off_dir[MAX_PATH], off_dst[MAX_PATH];
+            if (ym_offline_dir(off_dir, MAX_PATH)) {
+                _snwprintf_s(off_dst, MAX_PATH, _TRUNCATE, L"%s\\%s", off_dir, wfname);
+                if (ym_valid_image_file_w(off_dst)) {
+                    free(wfname);
+                    char dst_u8[MAX_PATH * 3];
+                    int dl = WideCharToMultiByte(CP_UTF8, 0, off_dst, -1, dst_u8, (int)sizeof(dst_u8) - 1, NULL, NULL);
+                    if (dl > 1) {
+                        char msg[1024];
+                        int mn = snprintf(msg, sizeof(msg), "%s\nfile:%s", b->items[i].key, dst_u8);
+                        if (mn > 0) bl_push_thumb_ext(msg, (size_t)mn);
+                    }
+                    continue;
+                }
+            }
+        }
         free(wfname);
-        bool ok = ym_file_nonempty_w(dst);
-        if (!ok) ok = ym_curl_to_file(b->items[i].url, NULL, NULL, dst);
+        bool ok = ym_valid_image_file_w(dst);
+        if (!ok) {
+            wchar_t tmp[MAX_PATH];
+            _snwprintf_s(tmp, MAX_PATH, _TRUNCATE, L"%s.tmp", dst);
+            if (ym_curl_to_file(b->items[i].url, NULL, NULL, tmp) && ym_valid_image_file_w(tmp)) {
+                if (MoveFileExW(tmp, dst, MOVEFILE_REPLACE_EXISTING)) {
+                    ok = true;
+                } else {
+                    DeleteFileW(tmp);
+                }
+            } else {
+                DeleteFileW(tmp);
+            }
+        }
         if (ok) {
             char dst_u8[MAX_PATH * 3];
             int dl = WideCharToMultiByte(CP_UTF8, 0, dst, -1, dst_u8, (int)sizeof(dst_u8) - 1, NULL, NULL);
@@ -868,10 +966,15 @@ static DWORD WINAPI ym_cov_thread(LPVOID param) {
     FILE *f = _wfopen(tsv, L"rb");
     if (!f) { free(tsv); return 0; }
     YmCovBatch *b = (YmCovBatch *)calloc(1, sizeof(YmCovBatch));
-    if (!b) { fclose(f); free(tsv); return 0; }
+    YmCovBatch *ar_b = (YmCovBatch *)calloc(1, sizeof(YmCovBatch));
+    if (!b || !ar_b) {
+        if (b) free(b);
+        if (ar_b) free(ar_b);
+        fclose(f); free(tsv); return 0;
+    }
     ym_cache_dir(b->cache_dir, MAX_PATH);
     char line[2560];
-    while (b->count < 250 && fgets(line, sizeof(line), f)) {
+    while (fgets(line, sizeof(line), f)) {
         size_t ll = strlen(line);
         while (ll > 0 && (line[ll - 1] == '\n' || line[ll - 1] == '\r')) line[--ll] = '\0';
         char *cols[8] = {0};
@@ -879,25 +982,34 @@ static DWORD WINAPI ym_cov_thread(LPVOID param) {
         char *p = line;
         cols[nc++] = p;
         while (*p && nc < 8) { if (*p == '\t') { *p = '\0'; cols[nc++] = p + 1; } p++; }
-        if (nc >= 5 && cols[0] && cols[0][0] && cols[4] && strncmp(cols[4], "https://", 8) == 0 && b->count < 250) {
-            snprintf(b->items[b->count].key, sizeof(b->items[0].key), "ym:%s", cols[0]);
-            snprintf(b->items[b->count].fname, sizeof(b->items[0].fname), "ym_c_%s.jpg", cols[0]);
-            strncpy(b->items[b->count].url, cols[4], sizeof(b->items[0].url) - 1);
-            b->count++;
+        if (nc >= 5 && cols[0] && cols[0][0] && cols[4] && strncmp(cols[4], "https://", 8) == 0 && b->count < 4000) {
+            char key[96], fname[96];
+            snprintf(key, sizeof(key), "ym:%s", cols[0]);
+            snprintf(fname, sizeof(fname), "ym_c_%s.jpg", cols[0]);
+            if (!ym_batch_has_key(b, key)) {
+                ym_batch_push(b, key, fname, cols[4]);
+            }
         }
-        if (nc >= 8 && cols[0] && cols[0][0] && cols[7] && strncmp(cols[7], "https://", 8) == 0 && b->count < 250) {
-            snprintf(b->items[b->count].key, sizeof(b->items[0].key), "ym:ar:%s", cols[0]);
-            snprintf(b->items[b->count].fname, sizeof(b->items[0].fname), "ym_ar_%s.jpg", cols[0]);
-            strncpy(b->items[b->count].url, cols[7], sizeof(b->items[0].url) - 1);
-            b->count++;
+        if (nc >= 8 && cols[0] && cols[0][0] && cols[7] && strncmp(cols[7], "https://", 8) == 0 && ar_b->count < 40) {
+            if (!ym_batch_has_url(ar_b, cols[7])) {
+                char key[96], fname[96];
+                snprintf(key, sizeof(key), "ym:ar:%s", cols[0]);
+                snprintf(fname, sizeof(fname), "ym_ar_%s.jpg", cols[0]);
+                ym_batch_push(ar_b, key, fname, cols[7]);
+            }
         }
     }
     fclose(f);
     free(tsv);
+    for (int i = 0; i < ar_b->count; i++) {
+        ym_batch_push(b, ar_b->items[i].key, ar_b->items[i].fname, ar_b->items[i].url);
+    }
+    free(ar_b->items);
+    free(ar_b);
     if (b->count > 0) {
-        HANDLE th[6];
+        HANDLE th[8];
         int spawned = 0;
-        int want = (b->count < 6) ? b->count : 6;
+        int want = (b->count < 8) ? b->count : 8;
         for (int i = 0; i < want; i++) {
             th[spawned] = CreateThread(NULL, 0, ym_cov_worker, b, 0, NULL);
             if (th[spawned]) spawned++;
@@ -907,6 +1019,7 @@ static DWORD WINAPI ym_cov_thread(LPVOID param) {
             for (int i = 0; i < spawned; i++) CloseHandle(th[i]);
         }
     }
+    free(b->items);
     free(b);
     return 0;
 }
@@ -928,7 +1041,7 @@ static DWORD WINAPI ym_pl_cov_thread(LPVOID param) {
     if (!b) { fclose(f); free(tsv); return 0; }
     ym_cache_dir(b->cache_dir, MAX_PATH);
     char line[2048];
-    while (b->count < 100 && fgets(line, sizeof(line), f)) {
+    while (b->count < 200 && fgets(line, sizeof(line), f)) {
         size_t ll = strlen(line);
         while (ll > 0 && (line[ll - 1] == '\n' || line[ll - 1] == '\r')) line[--ll] = '\0';
         char *cols[4] = {0};
@@ -937,10 +1050,10 @@ static DWORD WINAPI ym_pl_cov_thread(LPVOID param) {
         cols[nc++] = p;
         while (*p && nc < 4) { if (*p == '\t') { *p = '\0'; cols[nc++] = p + 1; } p++; }
         if (nc >= 4 && cols[0] && cols[0][0] && cols[3] && strncmp(cols[3], "https://", 8) == 0) {
-            snprintf(b->items[b->count].key, sizeof(b->items[0].key), "ym:pl:%s", cols[0]);
-            snprintf(b->items[b->count].fname, sizeof(b->items[0].fname), "ym_pl_%s.jpg", cols[0]);
-            strncpy(b->items[b->count].url, cols[3], sizeof(b->items[0].url) - 1);
-            b->count++;
+            char key[96], fname[96];
+            snprintf(key, sizeof(key), "ym:pl:%s", cols[0]);
+            snprintf(fname, sizeof(fname), "ym_pl_%s.jpg", cols[0]);
+            ym_batch_push(b, key, fname, cols[3]);
         }
     }
     fclose(f);
@@ -958,6 +1071,7 @@ static DWORD WINAPI ym_pl_cov_thread(LPVOID param) {
             for (int i = 0; i < spawned; i++) CloseHandle(th[i]);
         }
     }
+    free(b->items);
     free(b);
     return 0;
 }
@@ -969,6 +1083,243 @@ static void ym_spawn_playlist_covers(const wchar_t *pl_tsv_path) {
     HANDLE th = CreateThread(NULL, 0, ym_pl_cov_thread, copy, 0, NULL);
     if (th) CloseHandle(th);
     else free(copy);
+}
+
+static volatile LONG g_ym_off_cov_running = 0;
+
+typedef struct YmOffId { char tid[64]; char url[512]; } YmOffId;
+
+static DWORD WINAPI ym_off_cov_thread(LPVOID param) {
+    (void)param;
+    wchar_t offline_dir[MAX_PATH], cache_dir[MAX_PATH];
+    if (!ym_offline_dir(offline_dir, MAX_PATH) || !ym_cache_dir(cache_dir, MAX_PATH)) {
+        InterlockedExchange(&g_ym_off_cov_running, 0);
+        return 0;
+    }
+    int cap = 256, count = 0;
+    YmOffId *list = (YmOffId *)calloc((size_t)cap, sizeof(YmOffId));
+    if (!list) {
+        InterlockedExchange(&g_ym_off_cov_running, 0);
+        return 0;
+    }
+    wchar_t pat[MAX_PATH];
+    _snwprintf_s(pat, MAX_PATH, _TRUNCATE, L"%s\\ym_*.*", offline_dir);
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW(pat, &fd);
+    if (h != INVALID_HANDLE_VALUE) {
+        do {
+            if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+            if (fd.nFileSizeHigh == 0 && fd.nFileSizeLow == 0) continue;
+            const wchar_t *name = fd.cFileName;
+            if (_wcsnicmp(name, L"ym_", 3) != 0) continue;
+            const wchar_t *dot = wcsrchr(name, L'.');
+            if (!dot || dot <= name + 3) continue;
+            if (_wcsicmp(dot, L".flac") != 0 && _wcsicmp(dot, L".m4a") != 0 && _wcsicmp(dot, L".mp3") != 0) continue;
+            size_t id_wlen = (size_t)(dot - (name + 3));
+            if (id_wlen == 0 || id_wlen >= 63) continue;
+            wchar_t tid_w[64];
+            memcpy(tid_w, name + 3, id_wlen * sizeof(wchar_t));
+            tid_w[id_wlen] = L'\0';
+            char tid[64];
+            if (WideCharToMultiByte(CP_UTF8, 0, tid_w, -1, tid, (int)sizeof(tid) - 1, NULL, NULL) <= 1) continue;
+            bool dup = false;
+            for (int i = 0; i < count; i++) {
+                if (strcmp(list[i].tid, tid) == 0) { dup = true; break; }
+            }
+            if (dup || count >= 4000) continue;
+            if (count >= cap) {
+                int ncap = cap * 2;
+                if (ncap > 4000) ncap = 4000;
+                YmOffId *nl = (YmOffId *)realloc(list, (size_t)ncap * sizeof(YmOffId));
+                if (!nl) break;
+                list = nl;
+                cap = ncap;
+            }
+            memset(&list[count], 0, sizeof(YmOffId));
+            strncpy(list[count].tid, tid, sizeof(list[count].tid) - 1);
+            count++;
+        } while (FindNextFileW(h, &fd));
+        FindClose(h);
+    }
+    if (count == 0) {
+        free(list);
+        InterlockedExchange(&g_ym_off_cov_running, 0);
+        return 0;
+    }
+    // Scan offline/*.tsv for cover URLs of downloaded tracks
+    _snwprintf_s(pat, MAX_PATH, _TRUNCATE, L"%s\\*.tsv", offline_dir);
+    h = FindFirstFileW(pat, &fd);
+    if (h != INVALID_HANDLE_VALUE) {
+        do {
+            if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+            if (_wcsicmp(fd.cFileName, L"ym_playlists.tsv") == 0) continue;
+            wchar_t tsv_path[MAX_PATH];
+            _snwprintf_s(tsv_path, MAX_PATH, _TRUNCATE, L"%s\\%s", offline_dir, fd.cFileName);
+            FILE *f = _wfopen(tsv_path, L"rb");
+            if (!f) continue;
+            char line[2560];
+            while (fgets(line, sizeof(line), f)) {
+                size_t ll = strlen(line);
+                while (ll > 0 && (line[ll - 1] == '\n' || line[ll - 1] == '\r')) line[--ll] = '\0';
+                char *cols[6] = {0};
+                int nc = 0;
+                char *p = line;
+                cols[nc++] = p;
+                while (*p && nc < 6) { if (*p == '\t') { *p = '\0'; cols[nc++] = p + 1; } p++; }
+                if (nc >= 5 && cols[0] && cols[0][0] && cols[4] && strncmp(cols[4], "https://", 8) == 0) {
+                    for (int i = 0; i < count; i++) {
+                        if (!list[i].url[0] && strcmp(list[i].tid, cols[0]) == 0) {
+                            strncpy(list[i].url, cols[4], sizeof(list[i].url) - 1);
+                            break;
+                        }
+                    }
+                }
+            }
+            fclose(f);
+        } while (FindNextFileW(h, &fd));
+        FindClose(h);
+    }
+    // Fallback: query /tracks for offline tracks still missing a cover URL (handles id != realId)
+    ym_load_token();
+    if (g_ym_token[0]) {
+        int i = 0;
+        while (i < count) {
+            char body[4096];
+            int blen = snprintf(body, sizeof(body), "track-ids=");
+            int batch = 0;
+            while (i < count && batch < 100 && blen < (int)sizeof(body) - 80) {
+                if (!list[i].url[0]) {
+                    wchar_t *wtid = ym_utf8_to_wide(list[i].tid, strlen(list[i].tid));
+                    bool need = true;
+                    if (wtid) {
+                        wchar_t off_dst[MAX_PATH], cache_dst[MAX_PATH];
+                        _snwprintf_s(off_dst, MAX_PATH, _TRUNCATE, L"%s\\ym_c_%s.jpg", offline_dir, wtid);
+                        _snwprintf_s(cache_dst, MAX_PATH, _TRUNCATE, L"%s\\ym_c_%s.jpg", cache_dir, wtid);
+                        free(wtid);
+                        if (ym_valid_image_file_w(off_dst) || ym_valid_image_file_w(cache_dst)) need = false;
+                    }
+                    if (need) {
+                        if (batch > 0) body[blen++] = ',';
+                        blen += snprintf(body + blen, sizeof(body) - (size_t)blen, "%s", list[i].tid);
+                        batch++;
+                    }
+                }
+                i++;
+            }
+            if (batch == 0) continue;
+            wchar_t jtmp[MAX_PATH];
+            _snwprintf_s(jtmp, MAX_PATH, _TRUNCATE, L"%s\\ym_off_tr.json", cache_dir);
+            if (ym_curl_to_file("https://api.music.yandex.net/tracks", g_ym_token, body, jtmp)) {
+                size_t jlen = 0;
+                char *js = ym_read_file_all(jtmp, &jlen);
+                DeleteFileW(jtmp);
+                if (js) {
+                    const char *jp = js;
+                    while ((jp = strstr(jp, "\"realId\"")) != NULL) {
+                        const char *next_tr = strstr(jp + 8, "\"realId\"");
+                        const char *jend = next_tr ? next_tr : (jp + strlen(jp));
+                        const char *obj_start = (jp - js > 256) ? (jp - 256) : js;
+                        const char *jbrace = jp;
+                        while (jbrace > obj_start && *jbrace != '{') jbrace--;
+                        char rid[64], oid[64], jcov[512], jurl[600];
+                        rid[0] = oid[0] = jcov[0] = jurl[0] = '\0';
+                        json_num(jp, "realId", rid, sizeof(rid));
+                        json_num(jbrace, "id", oid, sizeof(oid));
+                        const char *jcv = strstr(jp, "\"coverUri\"");
+                        if (jcv && jcv < jend) json_str(jcv, "coverUri", jcov, sizeof(jcov));
+                        if (!jcov[0]) {
+                            const char *jog = strstr(jbrace, "\"ogImage\"");
+                            if (jog && jog < jend) json_str(jog, "ogImage", jcov, sizeof(jcov));
+                        }
+                        if (!jcov[0]) {
+                            const char *jsub = strstr(jp, "\"substituted\"");
+                            if (jsub && jsub < jend) {
+                                const char *sb = strchr(jsub, '{');
+                                if (sb) {
+                                    const char *se = find_obj_end(sb, jp + strlen(jp));
+                                    const char *scv = strstr(sb, "\"coverUri\"");
+                                    if (scv && scv < se) json_str(scv, "coverUri", jcov, sizeof(jcov));
+                                    if (!jcov[0]) {
+                                        const char *sog = strstr(sb, "\"ogImage\"");
+                                        if (sog && sog < se) json_str(sog, "ogImage", jcov, sizeof(jcov));
+                                    }
+                                }
+                            }
+                        }
+                        if (jcov[0]) {
+                            format_cover_url(jcov, jurl, sizeof(jurl));
+                            if (jurl[0]) {
+                                for (int k = 0; k < count; k++) {
+                                    if (!list[k].url[0] &&
+                                        ((oid[0] && strcmp(list[k].tid, oid) == 0) ||
+                                         (rid[0] && strcmp(list[k].tid, rid) == 0))) {
+                                        strncpy(list[k].url, jurl, sizeof(list[k].url) - 1);
+                                    }
+                                }
+                            }
+                        }
+                        jp += 8;
+                    }
+                    free(js);
+                }
+            }
+        }
+    }
+    YmCovBatch *b = (YmCovBatch *)calloc(1, sizeof(YmCovBatch));
+    if (b) {
+        wcsncpy(b->cache_dir, offline_dir, MAX_PATH - 1);
+        for (int i = 0; i < count; i++) {
+            wchar_t *wtid = ym_utf8_to_wide(list[i].tid, strlen(list[i].tid));
+            if (!wtid) continue;
+            wchar_t off_dst[MAX_PATH], cache_dst[MAX_PATH];
+            _snwprintf_s(off_dst, MAX_PATH, _TRUNCATE, L"%s\\ym_c_%s.jpg", offline_dir, wtid);
+            _snwprintf_s(cache_dst, MAX_PATH, _TRUNCATE, L"%s\\ym_c_%s.jpg", cache_dir, wtid);
+            free(wtid);
+            bool have = ym_valid_image_file_w(off_dst);
+            if (!have && ym_valid_image_file_w(cache_dst)) {
+                if (CopyFileW(cache_dst, off_dst, FALSE)) have = true;
+            }
+            if (have) {
+                char dst_u8[MAX_PATH * 3];
+                int dl = WideCharToMultiByte(CP_UTF8, 0, off_dst, -1, dst_u8, (int)sizeof(dst_u8) - 1, NULL, NULL);
+                if (dl > 1) {
+                    char msg[1024];
+                    int mn = snprintf(msg, sizeof(msg), "ym:%s\nfile:%s", list[i].tid, dst_u8);
+                    if (mn > 0) bl_push_thumb_ext(msg, (size_t)mn);
+                }
+            } else if (list[i].url[0]) {
+                char key[96], fname[96];
+                snprintf(key, sizeof(key), "ym:%s", list[i].tid);
+                snprintf(fname, sizeof(fname), "ym_c_%s.jpg", list[i].tid);
+                ym_batch_push(b, key, fname, list[i].url);
+            }
+        }
+        if (b->count > 0) {
+            HANDLE th[8];
+            int spawned = 0;
+            int want = (b->count < 8) ? b->count : 8;
+            for (int i = 0; i < want; i++) {
+                th[spawned] = CreateThread(NULL, 0, ym_cov_worker, b, 0, NULL);
+                if (th[spawned]) spawned++;
+            }
+            if (spawned > 0) {
+                WaitForMultipleObjects((DWORD)spawned, th, TRUE, INFINITE);
+                for (int i = 0; i < spawned; i++) CloseHandle(th[i]);
+            }
+        }
+        free(b->items);
+        free(b);
+    }
+    free(list);
+    InterlockedExchange(&g_ym_off_cov_running, 0);
+    return 0;
+}
+
+static void ym_spawn_offline_covers(void) {
+    if (InterlockedCompareExchange(&g_ym_off_cov_running, 1, 0) != 0) return;
+    HANDLE th = CreateThread(NULL, 0, ym_off_cov_thread, NULL, 0, NULL);
+    if (th) CloseHandle(th);
+    else InterlockedExchange(&g_ym_off_cov_running, 0);
 }
 
 static bool ym_find_local_track(const char *tid, wchar_t *out_path, size_t cap, int *out_lossless) {
@@ -1335,6 +1686,7 @@ static DWORD WINAPI ym_sync_thread(LPVOID param) {
     ym_spawn_playlist_covers(pl_tsv);
     ym_spawn_covers(liked_tsv);
     ym_spawn_covers(new_tsv);
+    ym_spawn_offline_covers();
     return 0;
 }
 
@@ -1386,6 +1738,7 @@ static DWORD WINAPI ym_playlist_thread(LPVOID param) {
         ym_set_buf(g_ym_pl_res, &g_ym_pl_len, sizeof(g_ym_pl_res), res, (rn > 0) ? (size_t)rn : 0);
         free(j);
         bl_push_event_ext(52, 0.0);
+        ym_spawn_covers(out_tsv);
         return 0;
     }
     free(j);
@@ -1411,6 +1764,26 @@ static DWORD WINAPI ym_fetch_thread(LPVOID param) {
         ok = ym_download_track_to(j->id, j->offline ? off_dir : cache_dir, cache_dir, out_w, MAX_PATH, &is_lossless, &is_explicit);
     }
     if (!ok) { free(j); bl_push_event_ext(53, 1.0); return 0; }
+    if (j->offline) {
+        wchar_t *wtid = ym_utf8_to_wide(j->id, strlen(j->id));
+        if (wtid) {
+            wchar_t off_cov[MAX_PATH], cache_cov[MAX_PATH];
+            _snwprintf_s(off_cov, MAX_PATH, _TRUNCATE, L"%s\\ym_c_%s.jpg", off_dir, wtid);
+            _snwprintf_s(cache_cov, MAX_PATH, _TRUNCATE, L"%s\\ym_c_%s.jpg", cache_dir, wtid);
+            free(wtid);
+            if (!ym_valid_image_file_w(off_cov) && ym_valid_image_file_w(cache_cov)) {
+                if (CopyFileW(cache_cov, off_cov, FALSE)) {
+                    char cov_u8[MAX_PATH * 3];
+                    int cl = WideCharToMultiByte(CP_UTF8, 0, off_cov, -1, cov_u8, (int)sizeof(cov_u8) - 1, NULL, NULL);
+                    if (cl > 1) {
+                        char tmsg[1024];
+                        int tn = snprintf(tmsg, sizeof(tmsg), "ym:%s\nfile:%s", j->id, cov_u8);
+                        if (tn > 0) bl_push_thumb_ext(tmsg, (size_t)tn);
+                    }
+                }
+            }
+        }
+    }
     char path_u8[MAX_PATH * 3];
     WideCharToMultiByte(CP_UTF8, 0, out_w, -1, path_u8, (int)sizeof(path_u8) - 1, NULL, NULL);
     char res[2048];
@@ -1672,6 +2045,9 @@ void bl_ym_remove_offline(const uint8_t *track_id, uint64_t n) {
         _snwprintf_s(path, MAX_PATH, _TRUNCATE, L"%s\\ym_%s.%s", dir, wid, exts[i]);
         DeleteFileW(path);
     }
+    wchar_t cpath[MAX_PATH];
+    _snwprintf_s(cpath, MAX_PATH, _TRUNCATE, L"%s\\ym_c_%s.jpg", dir, wid);
+    DeleteFileW(cpath);
     free(wid);
 }
 
@@ -1714,6 +2090,7 @@ uint64_t bl_ym_offline_list(uint8_t *out, uint64_t cap) {
         written += (uint64_t)ln;
     } while (FindNextFileW(h, &fd));
     FindClose(h);
+    if (written > 0) ym_spawn_offline_covers();
     return written;
 }
 

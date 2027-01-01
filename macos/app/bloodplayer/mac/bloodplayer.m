@@ -41,13 +41,14 @@ int32_t bl_visible(void) { return atomic_load(&g_visible) || (bl_testing == 1); 
 // ---- what the menus, the media keys and the folder panel say, for the window to fetch
 
 typedef struct { int32_t what; double value; } Said;
-#define EV_CAP 128
+#define EV_CAP 512
 static Said g_said[EV_CAP];
 static uint32_t g_head, g_tail;
 static NSMutableArray<NSString *> *g_paths;
 
 static NSMutableArray<NSString *> *g_thumb_q;
 static NSMutableArray<NSString *> *g_pre_q;
+static BOOL g_thumb_notified = NO;
 static _Atomic uint64_t g_fetch_gen = 0;
 static _Atomic uint64_t g_pre_seq = 0;
 
@@ -69,8 +70,11 @@ void bl_push_thumb_ext(const char *msg, size_t len) {
     if (!s) return;
     dispatch_async(dispatch_get_main_queue(), ^{
         ensure_queues();
-        if (g_thumb_q.count < 2048) [g_thumb_q addObject:s];
-        say(55, 0.0);
+        if (g_thumb_q.count < 8192) [g_thumb_q addObject:s];
+        if (!g_thumb_notified) {
+            g_thumb_notified = YES;
+            say(55, 0.0);
+        }
     });
 }
 static void push_prefetch(NSString *msg) {
@@ -83,7 +87,10 @@ static void push_prefetch(NSString *msg) {
 }
 uint64_t bl_thumb(uint8_t *out, uint64_t room) {
     ensure_queues();
-    if (g_thumb_q.count == 0) return 0;
+    if (g_thumb_q.count == 0) {
+        g_thumb_notified = NO;
+        return 0;
+    }
     const char *p = g_thumb_q[0].UTF8String;
     if (!p) { [g_thumb_q removeObjectAtIndex:0]; return 0; }
     uint64_t n = strlen(p);

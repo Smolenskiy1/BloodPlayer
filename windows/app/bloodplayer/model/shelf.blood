@@ -6,15 +6,15 @@ pub enum By { Recents, Added, Alphabet, Creator, Custom }
 @derive(Copy, Eq)
 pub enum Shape { Compact, List, Small, Large }
 @derive(Copy, Eq)
-pub enum Kind { All, Playlists, Podcasts, Albums, Artists }
+pub enum Kind { All, Playlists, Podcasts, Albums, Artists, Hidden }
 @derive(Copy, Eq)
 pub enum Whose { Anyone, Mine, Spotify }
 
 pub const ORDERS: [By; 5] = [.Recents, .Added, .Alphabet, .Creator, .Custom]
 pub const SHAPES: [Shape; 4] = [.Compact, .List, .Small, .Large]
-pub const KINDS: [Kind; 5] = [.All, .Playlists, .Podcasts, .Albums, .Artists]
+pub const KINDS: [Kind; 6] = [.All, .Playlists, .Podcasts, .Albums, .Artists, .Hidden]
 pub fn By.name(b: By) -> str { match b { .Recents => "Недавние", .Added => "По дате добавления", .Alphabet => "По алфавиту", .Creator => "По автору", .Custom => "Свой порядок" } }
-pub fn Kind.name(k: Kind) -> str { match k { .All => "Всё", .Playlists => "Плейлисты", .Podcasts => "Подкасты", .Albums => "Альбомы", .Artists => "Авторы" } }
+pub fn Kind.name(k: Kind) -> str { match k { .All => "Всё", .Playlists => "Плейлисты", .Podcasts => "Подкасты", .Albums => "Альбомы", .Artists => "Авторы", .Hidden => "Скрытые" } }
 
 pub struct Browse {
     pub kind: Kind = .All
@@ -41,6 +41,7 @@ priv fn Browse.wants(v: Browse, x: Side) -> bool {
         .Podcasts => sort_of(x.uri) is .Show
         .Albums => sort_of(x.uri) is .Album
         .Artists => sort_of(x.uri) is .Artist
+        .Hidden => false
     }
 }
 

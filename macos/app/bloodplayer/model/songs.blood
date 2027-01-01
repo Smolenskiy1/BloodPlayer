@@ -90,6 +90,51 @@ pub fn Songs.mark_quality(mut t: Songs, n: u32, lossless: bool, explicit: bool) 
     if explicit { t.all[i].explicit = true }
 }
 
+/// Updates cover for a Yandex Music track whether it is still `ym:<id>` or already resolved to a local file.
+pub fn Songs.set_cover_by_ym_id(mut t: Songs, tid: str, cover: str) -> bool {
+    let ym_uri = "ym:$tid"
+    let needle = "ym_${tid}."
+    let hit = false
+    for i in 0..t.all.len() {
+        let u = t.all[i].uri.clone()
+        if u == ym_uri || (u.starts_with("file:") && u.contains(needle)) {
+            t.all[i].cover = cover.clone()
+            hit = true
+        }
+    }
+    hit
+}
+
+/// Reverts a deleted offline track's `file:.../offline/ym_<tid>.*` URI back to `ym:<tid>` so it remains playable online.
+pub fn Songs.unresolve_ym_offline(mut t: Songs, tid: str) {
+    let needle = "ym_${tid}."
+    let ym_uri = "ym:$tid"
+    for i in 0..t.all.len() {
+        let u = t.all[i].uri.clone()
+        if u.starts_with("file:") && (u.contains("/offline/") || u.contains("\\offline\\")) && u.contains(needle) {
+            let _ = t.at.remove(u)
+            t.all[i].uri = ym_uri.clone()
+            if t.at.get_cloned(ym_uri) is .None { t.at.insert(ym_uri.clone(), i.to_u32()) }
+        }
+    }
+}
+
+/// Reverts every song whose URI points into `offline/` (and is not in `keep_ids`) back to `ym:<id>`.
+pub fn Songs.prune_missing_offline(mut t: Songs, keep_ids: Set<str>) {
+    for i in 0..t.all.len() {
+        let u = t.all[i].uri.clone()
+        if u.starts_with("file:") && (u.contains("/offline/") || u.contains("\\offline\\")) {
+            let yid = ym_id_of(u.clone())
+            if !yid.is_empty() && !keep_ids.contains(yid) {
+                let ym_uri = "ym:$yid"
+                let _ = t.at.remove(u)
+                t.all[i].uri = ym_uri.clone()
+                if t.at.get_cloned(ym_uri) is .None { t.at.insert(ym_uri.clone(), i.to_u32()) }
+            }
+        }
+    }
+}
+
 /// One row of a list. `mark` is what tells it from another row with the same song.
 @derive(Eq, std.Json, bind.Pack)
 pub struct Row { pub song: u32, pub mark: str = "", pub added_ms: i64 = 0 }

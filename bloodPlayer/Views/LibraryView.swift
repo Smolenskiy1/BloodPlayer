@@ -73,6 +73,7 @@ struct LibraryView: View {
         case playlists = "Плейлисты"
         case albums = "Альбомы"
         case artists = "Авторы"
+        case hidden = "Скрытые"
     }
 
     var body: some View {
@@ -328,7 +329,7 @@ struct LibraryView: View {
             Section {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
-                        ForEach(LibraryFilter.allCases, id: \.self) { filter in
+                        ForEach(LibraryFilter.allCases.filter { $0 != .hidden || !store.ymHidden.isEmpty || activeFilter == .hidden }, id: \.self) { filter in
                             PillButton(
                                 title: filter.rawValue,
                                 isSelected: activeFilter == filter,
@@ -343,6 +344,67 @@ struct LibraryView: View {
                 .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 8, trailing: 16))
                 .listRowSeparator(.hidden)
                 .listRowBackground(Palette.background)
+            }
+
+            // Hidden Yandex playlists filter
+            if activeFilter == .hidden {
+                Section {
+                    if store.hiddenYMPlaylists.isEmpty {
+                        Text("Нет скрытых плейлистов")
+                            .font(.system(size: 14))
+                            .foregroundStyle(Palette.dim)
+                            .frame(maxWidth: .infinity, alignment: .center)
+                            .padding(.vertical, 28)
+                            .listRowSeparator(.hidden)
+                            .listRowBackground(Palette.background)
+                    } else {
+                        ForEach(store.hiddenYMPlaylists) { playlist in
+                            HStack(spacing: 12) {
+                                NavigationLink {
+                                    PlaylistDetailView(playlistURI: playlist.uri)
+                                } label: {
+                                    HStack(spacing: 12) {
+                                        CoverView(
+                                            coverRef: playlist.coverRef,
+                                            placeholder: .ymLiked,
+                                            cornerRadius: 8
+                                        )
+                                        .frame(width: 48, height: 48)
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(playlist.title)
+                                                .font(.system(size: 15, weight: .semibold))
+                                                .foregroundStyle(Palette.text)
+                                                .lineLimit(1)
+                                            Text("Скрыт · Яндекс Музыка")
+                                                .font(.system(size: 12))
+                                                .foregroundStyle(Palette.dim)
+                                                .lineLimit(1)
+                                        }
+                                    }
+                                }
+                                Spacer()
+                                Button {
+                                    store.toggleHidden(playlistURI: playlist.uri)
+                                } label: {
+                                    Image(systemName: "eye")
+                                        .font(.system(size: 15))
+                                        .foregroundStyle(Palette.bright)
+                                        .frame(width: 34, height: 34)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                            .contextMenu {
+                                Button {
+                                    store.toggleHidden(playlistURI: playlist.uri)
+                                } label: {
+                                    Label("Убрать из скрытых", systemImage: "eye")
+                                }
+                            }
+                            .listRowSeparator(.hidden)
+                            .listRowBackground(Palette.background)
+                        }
+                    }
+                }
             }
 
             // Pinned System Rows (Wave lives on Home hero card; link playlists are saved here)
@@ -376,7 +438,7 @@ struct LibraryView: View {
                         .listRowBackground(Palette.background)
                     }
 
-                    if store.isYMActive {
+                    if store.isYMActive && !store.ymHidden.contains(SpecialURI.ymLiked) {
                         NavigationLink {
                             PlaylistDetailView(playlistURI: SpecialURI.ymLiked)
                         } label: {
@@ -386,6 +448,13 @@ struct LibraryView: View {
                                 placeholder: .ymLiked,
                                 isActive: store.queue.sourcePlaylistURI == SpecialURI.ymLiked
                             )
+                        }
+                        .contextMenu {
+                            Button(role: .destructive) {
+                                store.toggleHidden(playlistURI: SpecialURI.ymLiked)
+                            } label: {
+                                Label("Добавить в скрытые", systemImage: "eye.slash")
+                            }
                         }
                         .listRowSeparator(.hidden)
                         .listRowBackground(Palette.background)
@@ -610,7 +679,8 @@ struct LibraryView: View {
                             Button(role: .destructive) {
                                 store.deleteOrHide(playlist: playlist)
                             } label: {
-                                Label(playlist.isYandex ? "Скрыть" : "Удалить", systemImage: "trash")
+                                Label(playlist.isYandex ? "Добавить в скрытые" : "Удалить",
+                                      systemImage: playlist.isYandex ? "eye.slash" : "trash")
                             }
                         }
                     }

@@ -25,6 +25,48 @@ pub struct Mode {
     pub h: f32 = 820.0
 }
 
+priv fn touch_visible_covers(s: State, look: Look) {
+    let pc = s.page_cover(look)
+    if !pc.is_empty() { look.covers.touch(pc, true) }
+    if s.song_now() is .Some(sg) {
+        if !sg.cover.is_empty() {
+            look.covers.touch(sg.cover, false)
+            look.covers.touch(sg.cover, true)
+        }
+    }
+    if s.place is .List(_) | .Search {
+        let page = s.page()
+        let sp = page.span(std.f32.min(s.off(), s.most()), s.main_h())
+        for b in sp.first..sp.end {
+            if b >= 2 && b < 2 + page.rows {
+                let i = b - 2
+                if s.place is .Search {
+                    if i < s.found.songs.len() {
+                        let cov = s.lib.songs.get(s.found.songs[i]).cover
+                        if !cov.is_empty() { look.covers.touch(cov, false) }
+                    }
+                } else if s.row(i) is .Some(r) {
+                    let cov = s.lib.songs.get(r.song).cover
+                    if !cov.is_empty() { look.covers.touch(cov, false) }
+                }
+            }
+        }
+    }
+}
+
+priv fn ym_cached_cover(ym_thumbs: Map<str, str>, offline_dir: str, streams_dir: str, key: str, fname: str) -> str needs { std.sys.Fs } {
+    if !offline_dir.is_empty() && !fname.is_empty() {
+        let p = std.path.join(offline_dir.clone(), fname.clone())
+        if (try std.sys.Fs.exists(p)).ok() == .Some(true) { return "file:$p" }
+    }
+    if ym_thumbs.get_cloned(key) is .Some(c) && !c.is_empty() { return c }
+    if !streams_dir.is_empty() && !fname.is_empty() {
+        let p = std.path.join(streams_dir.clone(), fname)
+        if (try std.sys.Fs.exists(p)).ok() == .Some(true) { return "file:$p" }
+    }
+    ""
+}
+
 struct Dirs { state: str, cache: str, visuals: str, covers: str, fonts: str }
 
 priv fn dirs(m: Mode) -> Dirs needs { std.sys.Env, std.sys.Fs, WinWindow } {
@@ -160,6 +202,8 @@ priv fn window_loop(
     let ym_wave_autoplay: bool = false
     let ym_wave_seen: Set<str> = Set.new()
     let ym_thumbs: Map<str, str> = Map.new()
+    let ym_offline_dir = std.path.join(d.state.clone(), "offline")
+    let ym_streams_dir = std.path.join((try std.path.parent(d.cache.clone())).ok() ?? d.cache.clone(), "streams")
     let lrc_tried_for: u32 = 0
     WinWindow.ym_set_anticensor(if s.ym_anti_censor { 1 } else { 0 })
     WinWindow.ym_set_datasaver(if s.data_saver { 1 } else { 0 })
@@ -170,7 +214,7 @@ priv fn window_loop(
     let ob = WinWindow.cache_size(1)
     if ob > 0 { s.offline_bytes = ob.to_u64() }
     if !mode.quiet { WinWindow.update_check(0) }
-    sync_offline_list(mut s)
+    sync_offline_list(mut s, ym_offline_dir, ym_streams_dir)
     if s.queue.from == WAVE && s.queue.context.any({ n => let u = s.lib.songs.get(n).uri; u.starts_with("ym:") || (u.contains("ym_") && (u.ends_with(".mp3") || u.ends_with(".flac") || u.ends_with(".m4a"))) }) {
         s.wave_mode = 1
         s.filter = ""
@@ -435,7 +479,13 @@ priv fn window_loop(
                         if key.starts_with("ym:") {
                             ym_thumbs.insert(key.clone(), cover.clone())
                         }
-                        if s.lib.songs.find(key) is .Some(idx) {
+                        look.covers.unmiss(cover.clone())
+                        if key.starts_with("ym:") && !key.starts_with("ym:ar:") && !key.starts_with("ym:pl:") && !key.starts_with("ym:album:") {
+                            if s.lib.songs.set_cover_by_ym_id(key.replace("ym:", ""), cover.clone()) {
+                                s.stirs += 1
+                                changed = true
+                            }
+                        } else if s.lib.songs.find(key) is .Some(idx) {
                             let old = s.lib.songs.get(idx).to_owned()
                             let _ = s.lib.songs.put(Song { cover: cover.clone(), ..old })
                             s.stirs += 1
@@ -533,7 +583,7 @@ priv fn window_loop(
                             let al_title = if c.len() >= 11 { c[10].trim() } else { "" }
                             let ar_uri: Vec<str> = if !by.is_empty() { [if !ar_id.is_empty() { "ym:artist:$ar_id:$by" } else { "ym:artist:$by" }] } else { [] }
                             let al_uri = if !al_id.is_empty() { "ym:album:$al_id" } else { "" }
-                            let idx = s.lib.songs.put(Song { uri: "ym:$id", name: title, by, by_uris: ar_uri, album: al_title, album_uri: al_uri, cover: ym_thumbs.get_cloned("ym:$id") ?? "", ms, explicit: ex, lossless: ll })
+                            let idx = s.lib.songs.put(Song { uri: "ym:$id", name: title, by, by_uris: ar_uri, album: al_title, album_uri: al_uri, cover: ym_cached_cover(ym_thumbs, ym_offline_dir, ym_streams_dir, "ym:$id", "ym_c_$id.jpg"), ms, explicit: ex, lossless: ll })
                             lrows.push(Row { mark: "yml:$id", song: idx })
                         }
                         s.lib.fresh(List { uri: YM_LIKED, name: "Мне нравится (Яндекс)", about: "Яндекс Музыка", cover: YM_LIKED, rows: lrows.clone(), total: lrows.len(), can_edit: false })
@@ -547,10 +597,12 @@ priv fn window_loop(
                             }
                         }
                         let next_pin: u64 = 100
+                        let all_ym: Vec<Side> = []
+                        let ym_liked_side = Side { uri: YM_LIKED, name: "Мне нравится (Яндекс)", by: "Яндекс Музыка", cover: YM_LIKED, mine: true, pinned: if s.ym_unpinned.contains(YM_LIKED) { 0u64 } else { prev_pins.get_cloned(YM_LIKED) ?? next_pin } }
+                        all_ym.push(ym_liked_side.clone())
                         if !s.ym_hidden.contains(YM_LIKED) {
-                            let lp = if s.ym_unpinned.contains(YM_LIKED) { 0u64 } else { prev_pins.get_cloned(YM_LIKED) ?? next_pin }
                             next_pin += 1
-                            side.insert(0, Side { uri: YM_LIKED, name: "Мне нравится (Яндекс)", by: "Яндекс Музыка", cover: YM_LIKED, mine: true, pinned: lp }) ?? {}
+                            side.insert(0, ym_liked_side) ?? {}
                         }
                         // Load playlists list
                         let pls_raw = (try std.sys.Fs.read_text("$cdir\\ym_playlists.tsv")).ok() ?? ""
@@ -562,13 +614,20 @@ priv fn window_loop(
                             let kind = c[0].trim()
                             let pname = c[1].trim()
                             let u = "$YM_PL$kind"
-                            if s.ym_hidden.contains(u) || side.any({ x => x.uri == u }) { continue }
+                            let pl_cov = if c.len() >= 4 && c[3].trim().starts_with("https://") {
+                                let pc = ym_cached_cover(ym_thumbs, ym_offline_dir, ym_streams_dir, "ym:pl:$kind", "ym_pl_$kind.jpg")
+                                if !pc.is_empty() { pc } else { "ym:pl:$kind" }
+                            } else { u.clone() }
                             let pp = if s.ym_unpinned.contains(u) { 0u64 } else { prev_pins.get_cloned(u) ?? next_pin }
+                            let ps = Side { uri: u.clone(), name: pname, by: "Яндекс Музыка", cover: pl_cov, mine: true, pinned: pp }
+                            if !all_ym.any({ x => x.uri == u }) { all_ym.push(ps.clone()) }
+                            if s.ym_hidden.contains(u) || side.any({ x => x.uri == u }) { continue }
                             next_pin += 1
-                            let pl_cov = if c.len() >= 4 && c[3].trim().starts_with("https://") { "ym:pl:$kind" } else { u.clone() }
-                            side.push(Side { uri: u.clone(), name: pname, by: "Яндекс Музыка", cover: pl_cov, mine: true, pinned: pp })
+                            side.push(ps)
                         }
+                        s.ym_all_playlists = all_ym
                         s.lib.side = side
+                        s.shelve()
                         // Build Home shelves for Yandex Music playlists and chart/new tracks
                         let home: Vec<Shelf> = []
                         for sh in s.home { if !sh.name.starts_with("Яндекс Музыка") { home.push(sh.clone()) } }
@@ -605,18 +664,22 @@ priv fn window_loop(
                             let ar_uri_str = if !ar_id.is_empty() { "ym:artist:$ar_id:$by" } else { "ym:artist:$by" }
                             let al_uri_str = if !al_id.is_empty() { "ym:album:$al_id" } else { "" }
                             let ar_uris: Vec<str> = if !by.is_empty() { [ar_uri_str.clone()] } else { [] }
-                            let idx = s.lib.songs.put(Song { uri: "ym:$id", name: title.clone(), by: by.clone(), by_uris: ar_uris, album: al_title.clone(), album_uri: al_uri_str.clone(), cover: ym_thumbs.get_cloned("ym:$id") ?? "", ms, explicit: ex, lossless: ll })
+                            let tr_cov = ym_cached_cover(ym_thumbs, ym_offline_dir, ym_streams_dir, "ym:$id", "ym_c_$id.jpg")
+                            let idx = s.lib.songs.put(Song { uri: "ym:$id", name: title.clone(), by: by.clone(), by_uris: ar_uris, album: al_title.clone(), album_uri: al_uri_str.clone(), cover: tr_cov.clone(), ms, explicit: ex, lossless: ll })
                             new_rows.push(Row { mark: "ymc:$id", song: idx })
                             if new_cards.len() < 24 {
-                                new_cards.push(Card { uri: "ym:chart:$id", name: title, by: by.clone(), cover: "ym:$id" })
+                                new_cards.push(Card { uri: "ym:chart:$id", name: title, by: by.clone(), cover: if !tr_cov.is_empty() { tr_cov.clone() } else { "ym:$id" } })
                             }
                             if !al_id.is_empty() && !al_title.is_empty() && !seen_al.contains(al_id) && al_cards.len() < 24 {
                                 seen_al.insert(al_id.clone())
-                                al_cards.push(Card { uri: al_uri_str, name: al_title, by: by.clone(), cover: "ym:$id" })
+                                al_cards.push(Card { uri: al_uri_str, name: al_title, by: by.clone(), cover: if !tr_cov.is_empty() { tr_cov.clone() } else { "ym:$id" } })
                             }
                             if !by.is_empty() && !seen_ar.contains(by) && ar_cards.len() < 24 {
                                 seen_ar.insert(by.clone())
-                                let ar_cov = if c.len() >= 8 && c[7].trim().starts_with("https://") { "ym:ar:$id" } else { "ym:$id" }
+                                let ar_cov = if c.len() >= 8 && c[7].trim().starts_with("https://") {
+                                    let ac = ym_cached_cover(ym_thumbs, ym_offline_dir, ym_streams_dir, "ym:ar:$id", "ym_ar_$id.jpg")
+                                    if !ac.is_empty() { ac } else { "ym:ar:$id" }
+                                } else if !tr_cov.is_empty() { tr_cov } else { "ym:$id" }
                                 ar_cards.push(Card { uri: ar_uri_str, name: by, by: "Автор", cover: ar_cov })
                             }
                         }
@@ -667,7 +730,7 @@ priv fn window_loop(
                             let al_title = if c.len() >= 11 { c[10].trim() } else { "" }
                             let ar_uri: Vec<str> = if !by.is_empty() { [if !ar_id.is_empty() { "ym:artist:$ar_id:$by" } else { "ym:artist:$by" }] } else { [] }
                             let al_uri = if !al_id.is_empty() { "ym:album:$al_id" } else { "" }
-                            let idx = s.lib.songs.put(Song { uri: "ym:$id", name: title, by, by_uris: ar_uri, album: al_title, album_uri: al_uri, cover: ym_thumbs.get_cloned("ym:$id") ?? "", ms, explicit: ex, lossless: ll })
+                            let idx = s.lib.songs.put(Song { uri: "ym:$id", name: title, by, by_uris: ar_uri, album: al_title, album_uri: al_uri, cover: ym_cached_cover(ym_thumbs, ym_offline_dir, ym_streams_dir, "ym:$id", "ym_c_$id.jpg"), ms, explicit: ex, lossless: ll })
                             rows.push(Row { mark: "ymp:$kind:$id", song: idx })
                         }
                         let u = "$YM_PL$kind"
@@ -736,7 +799,7 @@ priv fn window_loop(
                         }
                     }
                     if is_offline_dl {
-                        sync_offline_list(mut s)
+                        sync_offline_list(mut s, ym_offline_dir, ym_streams_dir)
                         let cb2 = WinWindow.cache_size(0)
                         if cb2 >= 0 { s.cache_bytes = cb2.to_u64() }
                         let ob2 = WinWindow.cache_size(1)
@@ -785,7 +848,7 @@ priv fn window_loop(
                         let al_title = if c.len() >= 11 { c[10].trim() } else { "" }
                         let ar_uri: Vec<str> = if !by.is_empty() { [if !ar_id.is_empty() { "ym:artist:$ar_id:$by" } else { "ym:artist:$by" }] } else { [] }
                         let al_uri = if !al_id.is_empty() { "ym:album:$al_id" } else { "" }
-                        let idx = s.lib.songs.put(Song { uri: "ym:$id", name: title, by, by_uris: ar_uri, album: al_title, album_uri: al_uri, cover: ym_thumbs.get_cloned("ym:$id") ?? "", ms, explicit: ex, lossless: ll })
+                        let idx = s.lib.songs.put(Song { uri: "ym:$id", name: title, by, by_uris: ar_uri, album: al_title, album_uri: al_uri, cover: ym_cached_cover(ym_thumbs, ym_offline_dir, ym_streams_dir, "ym:$id", "ym_c_$id.jpg"), ms, explicit: ex, lossless: ll })
                         if idxs.is_empty() { first_id = id }
                         idxs.push(idx)
                     }
@@ -881,7 +944,7 @@ priv fn window_loop(
                             let al_title = if c.len() >= 11 { c[10].trim() } else { "" }
                             let ar_uri: Vec<str> = if !by.is_empty() { [if !ar_id.is_empty() { "ym:artist:$ar_id:$by" } else { "ym:artist:$by" }] } else { [] }
                             let al_uri = if !al_id.is_empty() { "ym:album:$al_id" } else { "" }
-                            let idx = s.lib.songs.put(Song { uri: "ym:$id", name: title, by, by_uris: ar_uri, album: al_title, album_uri: al_uri, cover: ym_thumbs.get_cloned("ym:$id") ?? "", ms, explicit: ex, lossless: ll })
+                            let idx = s.lib.songs.put(Song { uri: "ym:$id", name: title, by, by_uris: ar_uri, album: al_title, album_uri: al_uri, cover: ym_cached_cover(ym_thumbs, ym_offline_dir, ym_streams_dir, "ym:$id", "ym_c_$id.jpg"), ms, explicit: ex, lossless: ll })
                             if !s.found.songs.contains(idx) { s.found.songs.push(idx) }
                         }
                         s.stirs += 1
@@ -940,7 +1003,7 @@ priv fn window_loop(
                             let ll = c.len() >= 7 && c[6].trim() == "1"
                             let al_id = if c.len() >= 10 { c[9].trim() } else { "" }
                             let al_title = if c.len() >= 11 { c[10].trim() } else { "" }
-                            let tr_cov = ym_thumbs.get_cloned("ym:$id") ?? ""
+                            let tr_cov = ym_cached_cover(ym_thumbs, ym_offline_dir, ym_streams_dir, "ym:$id", "ym_c_$id.jpg")
                             if tr_cov.is_empty() && !tr_dir.is_empty() {
                                 let p_tr = std.path.join(tr_dir, "ym_c_$id.jpg")
                                 if (try std.sys.Fs.exists(p_tr)).ok() == .Some(true) { tr_cov = "file:$p_tr" }
@@ -1016,7 +1079,8 @@ priv fn window_loop(
                                 let ll = c.len() >= 7 && c[6].trim() == "1"
                                 let ar_id = if c.len() >= 9 { c[8].trim() } else { "" }
                                 let ar_uri: Vec<str> = if !by.is_empty() { [if !ar_id.is_empty() { "ym:artist:$ar_id:$by" } else { "ym:artist:$by" }] } else { [] }
-                                let idx = s.lib.songs.put(Song { uri: "ym:$id", name: tr_title, by, by_uris: ar_uri, album: title.clone(), album_uri: al_uri.clone(), cover: cov.clone(), ms, explicit: ex, lossless: ll })
+                                let tr_cov = ym_cached_cover(ym_thumbs, ym_offline_dir, ym_streams_dir, "ym:$id", "ym_c_$id.jpg")
+                                let idx = s.lib.songs.put(Song { uri: "ym:$id", name: tr_title, by, by_uris: ar_uri, album: title.clone(), album_uri: al_uri.clone(), cover: if !tr_cov.is_empty() { tr_cov } else { cov.clone() }, ms, explicit: ex, lossless: ll })
                                 rows.push(Row { mark: "yal:$al_id:$id", song: idx })
                             }
                             let total = rows.len()
@@ -1111,6 +1175,7 @@ priv fn window_loop(
         }
 
         // Pictures
+        touch_visible_covers(s, look)
         let ps: Vec<Painted> = []
         let _ = painted.drain(mut ps)
         for p in move ps {
@@ -1128,10 +1193,24 @@ priv fn window_loop(
                         look.wide = 0.0
                         look.wide_since = t
                     }
+                    for gone in look.covers.evict_for(x.want.clone()) {
+                        let _ = r.with_window(ui.app.MAIN) { mut w => w.release_image(gone) }
+                    }
                     let id = ui.ImageId.none()
                     let _ = r.with_window(ui.app.MAIN) { mut w => id = w.upload_image(x.pixels, x.side.to_u64(), tall.to_u64()) }
-                    look.covers.put(x.want, id, tint_of(x.tokens), x.tokens, tall.to_f32() / x.side.to_f32())
-                    changed = true
+                    if id.is_none() {
+                        let freed = look.covers.evict_any(8)
+                        if !freed.is_empty() {
+                            for gone in freed { let _ = r.with_window(ui.app.MAIN) { mut w => w.release_image(gone) } }
+                            let _ = r.with_window(ui.app.MAIN) { mut w => id = w.upload_image(x.pixels, x.side.to_u64(), tall.to_u64()) }
+                        }
+                    }
+                    if !id.is_none() {
+                        look.covers.put(x.want, id, tint_of(x.tokens), x.tokens, tall.to_f32() / x.side.to_f32())
+                        changed = true
+                    } else {
+                        look.covers.drop_asked(x.want)
+                    }
                 }
             }
         }
@@ -1195,8 +1274,9 @@ priv fn window_loop(
                 .YmFetch(id) => WinWindow.ym_fetch(id)
                 .YmDownloadOffline(id) => WinWindow.ym_download_offline(id)
                 .YmRemoveOffline(id) => {
-                    WinWindow.ym_remove_offline(id)
-                    sync_offline_list(mut s)
+                    WinWindow.ym_remove_offline(id.clone())
+                    s.lib.songs.unresolve_ym_offline(id)
+                    sync_offline_list(mut s, ym_offline_dir, ym_streams_dir)
                     s.stirs += 1
                     changed = true
                 }
@@ -1212,8 +1292,29 @@ priv fn window_loop(
                 .YmLikePlaylist { owner, kind, add } => WinWindow.ym_like_playlist(owner, kind, if add { 1 } else { 0 })
                 .ClearCache => {
                     WinWindow.clear_cache()
+                    ym_thumbs.clear()
+                    look.covers.forget_missing()
+                    sync_offline_list(mut s, ym_offline_dir, ym_streams_dir)
+                    if s.ym_enabled && !s.ym_user.is_empty() && !s.offline {
+                        WinWindow.ym_sync()
+                    }
                     let cb2 = WinWindow.cache_size(0)
                     s.cache_bytes = if cb2 > 0 { cb2.to_u64() } else { 0 }
+                    let ob2 = WinWindow.cache_size(1)
+                    s.offline_bytes = if ob2 > 0 { ob2.to_u64() } else { 0 }
+                    s.stirs += 1
+                    changed = true
+                }
+                .ClearOffline => {
+                    let ids: Vec<str> = []
+                    for id in s.offline_ids.items_view() { ids.push(id.clone()) }
+                    for id in ids {
+                        WinWindow.ym_remove_offline(id.clone())
+                        s.lib.songs.unresolve_ym_offline(id)
+                    }
+                    s.offline_ids.clear()
+                    s.lib.songs.prune_missing_offline(Set.new())
+                    sync_offline_list(mut s, ym_offline_dir, ym_streams_dir)
                     let ob2 = WinWindow.cache_size(1)
                     s.offline_bytes = if ob2 > 0 { ob2.to_u64() } else { 0 }
                     s.stirs += 1
@@ -1314,7 +1415,7 @@ priv fn window_loop(
 }
 
 /// Rebuilds the pinned "Скачанные треки" (`bloodplayer:offline`) list from tracks stored in `offline/`.
-priv fn sync_offline_list(mut s: State) needs { WinWindow } {
+priv fn sync_offline_list(mut s: State, ym_offline_dir: str, ym_streams_dir: str) needs { WinWindow, std.sys.Fs } {
     let ids: Set<str> = Set.new()
     let b: [u8; 65536] = [0; 65536]
     let k = WinWindow.ym_offline_list(mut b)
@@ -1338,17 +1439,39 @@ priv fn sync_offline_list(mut s: State) needs { WinWindow } {
         }
     }
     s.offline_ids = ids
+    s.lib.songs.prune_missing_offline(s.offline_ids)
     let ob2 = WinWindow.cache_size(1)
     s.offline_bytes = if ob2 > 0 { ob2.to_u64() } else { 0 }
     let rows: Vec<Row> = []
-    for i in 0..s.lib.songs.len() {
-        let u = s.lib.songs.get(i.to_u32()).uri.clone()
-        let yid = ym_id_of(u.clone())
-        if !u.is_empty() && (u.contains("/offline/") || u.contains("\\offline\\") || (!yid.is_empty() && s.offline_ids.contains(yid))) {
-            rows.push(Row { mark: "off:$i", song: i.to_u32() })
+    let seen_off: Set<str> = Set.new()
+    for pass in 0u64..2 {
+        for i in 0..s.lib.songs.len() {
+            let sg = s.lib.songs.get(i.to_u32())
+            let u = sg.uri.clone()
+            let cur_cov = sg.cover.clone()
+            let yid = ym_id_of(u.clone())
+            let has_file = !yid.is_empty() && s.offline_ids.contains(yid)
+            let is_local_off = has_file && (u.contains("/offline/") || u.contains("\\offline\\"))
+            let is_off = if pass == 0 { is_local_off } else { has_file && !is_local_off }
+            if is_off {
+                if seen_off.contains(yid) { continue }
+                seen_off.insert(yid.clone())
+                let p_off = std.path.join(ym_offline_dir.clone(), "ym_c_$yid.jpg")
+                if (try std.sys.Fs.exists(p_off)).ok() == .Some(true) {
+                    let want_cov = "file:$p_off"
+                    if cur_cov != want_cov { let _ = s.lib.songs.set_cover_by_ym_id(yid.clone(), want_cov) }
+                } else if cur_cov.is_empty() {
+                    let p_st = std.path.join(ym_streams_dir.clone(), "ym_c_$yid.jpg")
+                    if (try std.sys.Fs.exists(p_st)).ok() == .Some(true) {
+                        let _ = s.lib.songs.set_cover_by_ym_id(yid.clone(), "file:$p_st")
+                    }
+                }
+                rows.push(Row { mark: "off:$i", song: i.to_u32() })
+            }
         }
     }
     if rows.is_empty() {
+        s.lib.fresh(List { uri: OFFLINE, name: "Скачанные треки", about: "Офлайн-загрузки", cover: OFFLINE, rows: [], total: 0, can_edit: false })
         s.lib.side.retain { x => x.uri != OFFLINE }
         s.lib.rev += 1
         s.shelve()
