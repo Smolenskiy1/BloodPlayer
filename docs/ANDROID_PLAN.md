@@ -1,6 +1,6 @@
 # bloodPlayer — план переноса на Android
 
-> Статус: **утверждён · Этап 6 следующий** · Целевая платформа: Android (`android/` в монорепозитории)
+> Статус: **утверждён · Этап 7 следующий (QA и релиз)** · Целевая платформа: Android (`android/` в монорепозитории)
 > Источники требований: `docs/SPEC.md`, `docs/DESIGN_SYSTEM.md`, `docs/FEATURE_MATRIX.md`, `docs/QA_CHECKLIST.md`, `AGENTS.md`
 > Этап 0 (каркас + CI + токены): выполнено 2027-01-01 — модуль `android/`, `release-android.yml`, столбец Android в `FEATURE_MATRIX.md`, release-keystore (base64 в GitHub Secrets).
 > Этап 1 (аудиодвижок): выполнено 2027-01-02 — Media3 + MediaSessionService (фон, экран блокировки, гарнитура, аудиофокус, `ACTION_AUDIO_BECOMING_NOISY`), `PlaybackHistory`, демо-очередь из WAV-тонов.
@@ -8,6 +8,7 @@
 > Этап 3 (Яндекс Музыка и «Моя волна»): выполнено 2027-01-02 — `YandexMusicApi` (порт Swift-клиента: OkHttp + Kotlinx Serialization), токен в Keystore/EncryptedSharedPreferences, вход/синхронизация (лайки чанками, плейлисты), стриминг Lossless FLAC + fallback MP3 320, анти-цензура, глобальный поиск, волна (Я.Музыка ↔ локальная).
 > Этап 4 (офлайн-режим, обложки и скрытые плейлисты): выполнено 2027-01-02 — Coil 3 (`CoverImage`), `OfflineManager` (`offline/` + `offline_covers/`), скачивание/удаление треков и плейлистов, раздел «Скачанные треки» (`bloodplayer:offline`), сохранение `isHidden` при синке, офлайн-режим и Snackbar-ошибки, размер кэша и офлайн-файлов в Настройках.
 > Этап 5 (тексты, эквалайзер и визуализатор): выполнено 2027-01-02 — `LyricsClient` (LRCLIB + `lyrics_cache`, ленивая загрузка в `LyricsSheet` с перемоткой по строкам), 10-полосный EQ (`DynamicsProcessing` API 28+ / `Equalizer` fallback, 12 пресетов, кривая АЧХ), 5 GLSL ES 3.0 визуализаторов (`GLSurfaceView`, отключение при экономии энергии).
+> Этап 6 (ссылки, виджет и автообновление): выполнено 2027-01-02 — `StreamExtractorClient` (прямое аудио / YouTube InnerTube / `og:audio`), диалог импорта по ссылке в Медиатеке, виджет рабочего стола (`BloodWidgetProvider` ↔ `BloodPlayerService`), `UpdateChecker` + `FileProvider` для установки `.apk` из GitHub Releases.
 
 Android — **4-я платформа** в монорепозитории, рядом с `bloodPlayer/` (iOS), `macos/` и `windows/`.
 Перенос **ручной** (переписывание логики с Swift на Kotlin) — декларативный подход SwiftUI и Jetpack Compose

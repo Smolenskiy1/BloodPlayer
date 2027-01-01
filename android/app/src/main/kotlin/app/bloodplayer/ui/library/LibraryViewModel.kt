@@ -133,4 +133,31 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
     fun removeOffline(ymId: String) {
         viewModelScope.launch { container.offlineManager.removeOffline(ymId) }
     }
+
+    fun importLink(
+        rawUrl: String,
+        saveToLibrary: Boolean,
+        onResult: (Result<Song>) -> Unit,
+    ) {
+        viewModelScope.launch {
+            val extracted = container.streamExtractor.extract(rawUrl)
+            val result = extracted.map { t ->
+                val song = Song(
+                    id = t.id,
+                    uri = "yt:${t.sourceUrl}",
+                    title = t.title,
+                    artist = t.artist,
+                    album = "По ссылке",
+                    durationMs = t.durationMs,
+                    coverRef = t.coverRef,
+                    addedAt = System.currentTimeMillis(),
+                )
+                if (saveToLibrary) {
+                    container.songRepository.upsertAll(listOf(song))
+                }
+                song
+            }
+            onResult(result)
+        }
+    }
 }

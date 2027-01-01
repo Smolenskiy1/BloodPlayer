@@ -13,6 +13,7 @@ import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import app.bloodplayer.BloodPlayerApplication
 import app.bloodplayer.MainActivity
+import app.bloodplayer.widget.BloodWidgetProvider
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -53,6 +54,15 @@ class BloodPlayerService : MediaSessionService() {
         player.addListener(object : Player.Listener {
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                 playbackHistory.record(mediaItem)
+                syncWidget(player)
+            }
+
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                syncWidget(player)
+            }
+
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                syncWidget(player)
             }
         })
 
@@ -89,6 +99,26 @@ class BloodPlayerService : MediaSessionService() {
         mediaSession = MediaSession.Builder(this, player)
             .setSessionActivity(sessionActivity)
             .build()
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val player = mediaSession?.player
+        when (intent?.action) {
+            BloodWidgetProvider.ACTION_PLAY_PAUSE -> player?.let {
+                if (it.isPlaying) it.pause() else it.play()
+                syncWidget(it)
+            }
+            BloodWidgetProvider.ACTION_NEXT -> player?.seekToNextMediaItem()
+            BloodWidgetProvider.ACTION_PREV -> player?.seekToPreviousMediaItem()
+        }
+        return super.onStartCommand(intent, flags, startId)
+    }
+
+    private fun syncWidget(player: Player) {
+        val item = player.currentMediaItem
+        val title = item?.mediaMetadata?.title?.toString().orEmpty()
+        val artist = item?.mediaMetadata?.artist?.toString().orEmpty()
+        BloodWidgetProvider.updateAll(applicationContext, title, artist, player.isPlaying)
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = mediaSession

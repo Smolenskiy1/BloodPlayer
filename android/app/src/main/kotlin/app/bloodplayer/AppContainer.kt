@@ -9,6 +9,8 @@ import app.bloodplayer.data.SongRepository
 import app.bloodplayer.data.db.BloodPlayerDatabase
 import app.bloodplayer.model.Song
 import app.bloodplayer.network.LyricsClient
+import app.bloodplayer.network.StreamExtractorClient
+import app.bloodplayer.network.UpdateChecker
 import app.bloodplayer.network.YandexMusicApi
 import app.bloodplayer.offline.OfflineManager
 import app.bloodplayer.security.TokenStore
@@ -36,6 +38,8 @@ class AppContainer(context: Context) {
     val yandexMusicApi = YandexMusicApi(tokenProvider = { tokenStore.yandexMusicToken })
 
     val lyricsClient = LyricsClient(context = context.applicationContext)
+    val streamExtractor = StreamExtractorClient()
+    val updateChecker = UpdateChecker()
 
     val offlineManager = OfflineManager(
         context = context.applicationContext,

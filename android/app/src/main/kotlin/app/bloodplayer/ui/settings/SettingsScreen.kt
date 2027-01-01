@@ -34,6 +34,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -57,6 +58,11 @@ fun SettingsScreen(
     val offlineIds by settingsViewModel.offlineIds.collectAsState()
     val offlineBytes by settingsViewModel.offlineBytes.collectAsState()
     val cacheBytes by settingsViewModel.cacheBytes.collectAsState()
+    val updateChecking by settingsViewModel.updateChecking.collectAsState()
+    val updateInstalling by settingsViewModel.updateInstalling.collectAsState()
+    val availableUpdate by settingsViewModel.availableUpdate.collectAsState()
+    val updateStatus by settingsViewModel.updateStatus.collectAsState()
+    val context = LocalContext.current
 
     val ymEnabled by ymViewModel.moduleEnabled.collectAsState()
     val account by ymViewModel.account.collectAsState()
@@ -243,9 +249,38 @@ fun SettingsScreen(
 
         HorizontalDivider(modifier = Modifier.padding(vertical = 16.dp))
 
+        SectionLabel("Обновления")
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = updateStatus ?: "Текущая версия: ${settingsViewModel.currentVersionName(context)}",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = { settingsViewModel.checkForUpdates(context) },
+                    enabled = !updateChecking && !updateInstalling,
+                ) {
+                    Text(if (updateChecking) "Проверяю…" else "Проверить")
+                }
+                if (availableUpdate != null && !updateInstalling) {
+                    Button(onClick = { settingsViewModel.downloadAndInstallUpdate(context) }) {
+                        Text("Установить v${availableUpdate!!.version}")
+                    }
+                }
+            }
+        }
+
+        HorizontalDivider(modifier = Modifier.padding(vertical = 16.dp))
+
         SectionLabel("О приложении")
         Text(
-            text = "bloodPlayer · Android · версия 0.5.0",
+            text = "bloodPlayer · Android · версия 0.6.0",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 24.dp),

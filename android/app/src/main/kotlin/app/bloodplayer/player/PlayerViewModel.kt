@@ -168,21 +168,31 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
 
     fun playSong(song: Song) = playSongs(listOf(song), 0)
 
-    /** Для ym:-треков проверяется локальный офлайн-файл, иначе — стрим-URL. */
+    /** Для ym:-треков проверяется локальный офлайн-файл, иначе — стрим-URL; для yt:-треков — StreamExtractorClient. */
     private suspend fun Song.toPlayableMediaItem(offlineOn: Boolean): MediaItem? {
         val localCover = ymId?.takeIf { it.isNotBlank() }?.let { container.offlineManager.localCoverFor(it) }
-        val resolvedArtwork = localCover?.let { Uri.fromFile(it) } ?: coverRef?.let { Uri.parse(it) }
-        val resolvedUri = if (uri.startsWith("ym:")) {
-            val localFile = ymId?.takeIf { it.isNotBlank() }?.let { container.offlineManager.localFileFor(it) }
-            if (localFile != null) {
-                Uri.fromFile(localFile).toString()
-            } else if (offlineOn) {
-                return null
-            } else {
-                ymResolver(this) ?: return null
+        var resolvedArtwork = localCover?.let { Uri.fromFile(it) } ?: coverRef?.let { Uri.parse(it) }
+        val resolvedUri = when {
+            uri.startsWith("ym:") -> {
+                val localFile = ymId?.takeIf { it.isNotBlank() }?.let { container.offlineManager.localFileFor(it) }
+                if (localFile != null) {
+                    Uri.fromFile(localFile).toString()
+                } else if (offlineOn) {
+                    return null
+                } else {
+                    ymResolver(this) ?: return null
+                }
             }
-        } else {
-            uri
+            uri.startsWith("yt:") -> {
+                if (offlineOn) return null
+                val rawUrl = uri.removePrefix("yt:")
+                val extracted = container.streamExtractor.extract(rawUrl).getOrNull() ?: return null
+                if (resolvedArtwork == null && !extracted.coverRef.isNullOrBlank()) {
+                    resolvedArtwork = Uri.parse(extracted.coverRef)
+                }
+                extracted.audioUrl
+            }
+            else -> uri
         }
         return MediaItem.Builder()
             .setMediaId(id)
