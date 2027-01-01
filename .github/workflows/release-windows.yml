@@ -1,0 +1,73 @@
+name: Release Windows
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing release tag to attach Windows artifacts to (e.g. v1.1.0)'
+        required: true
+        default: 'v1.1.0'
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-upload-windows:
+    name: Build & Upload Windows (.exe, .zip)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag }}
+
+      - name: Install Blood 0.0.23 and LLVM clang
+        shell: pwsh
+        run: |
+          $tmp = Join-Path $env:RUNNER_TEMP 'blood'
+          New-Item -ItemType Directory -Force -Path $tmp | Out-Null
+          $zip = Join-Path $env:RUNNER_TEMP 'blood.zip'
+          Invoke-WebRequest -Uri 'https://github.com/anomalyco/blood/releases/download/v0.0.23/blood-0.0.23-windows-x86_64.zip' -OutFile $zip
+          Expand-Archive -Path $zip -DestinationPath $tmp -Force
+          $bloodExe = Get-ChildItem -Path $tmp -Filter 'blood.exe' -Recurse | Select-Object -First 1
+          if (-not $bloodExe) {
+            Write-Error 'blood.exe not found in archive'
+            exit 1
+          }
+          Add-Content -Path $env:GITHUB_PATH -Value $bloodExe.DirectoryName
+          & $bloodExe.FullName --version
+          if (-not (Get-Command clang -ErrorAction SilentlyContinue)) {
+            $llvmBin = 'C:\Program Files\LLVM\bin'
+            if (Test-Path (Join-Path $llvmBin 'clang.exe')) {
+              Add-Content -Path $env:GITHUB_PATH -Value $llvmBin
+            } else {
+              choco install llvm -y --no-progress
+              Add-Content -Path $env:GITHUB_PATH -Value $llvmBin
+            }
+          }
+
+      - name: Build & package Windows app
+        shell: pwsh
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          $ver = $env:TAG -replace '^v', ''
+          cd windows
+          if (Test-Path 'C:\Program Files\LLVM\bin\clang.exe') {
+            $env:BLOOD_CC = 'C:\Program Files\LLVM\bin\clang.exe'
+          }
+          .\build.ps1
+          New-Item -ItemType Directory -Force -Path '..\dist' | Out-Null
+          $exeName = "bloodPlayer-$ver-win-x64.exe"
+          $zipName = "bloodPlayer-$ver-win-x64.zip"
+          Copy-Item 'out\bloodPlayer.exe' "..\dist\$exeName" -Force
+          Compress-Archive -Path 'out\*' -DestinationPath "..\dist\$zipName" -Force
+          Get-ChildItem '..\dist'
+
+      - name: Upload Windows artifacts to GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          $files = (Get-ChildItem 'dist\*').FullName
+          gh release upload $env:TAG $files --repo "${{ github.repository }}" --clobber
