@@ -442,7 +442,7 @@ private fun UnifiedSearchResults(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     CoverImage(
-                        coverRef = first?.coverRef,
+                        coverRef = album.coverRef ?: first?.coverRef,
                         ymId = first?.ymId,
                         seed = album.name,
                         size = 44.dp,
@@ -771,7 +771,7 @@ private fun AlbumList(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 CoverImage(
-                    coverRef = first?.coverRef,
+                    coverRef = album.coverRef ?: first?.coverRef,
                     ymId = first?.ymId,
                     seed = album.name,
                     size = 48.dp,

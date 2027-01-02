@@ -311,6 +311,36 @@ class YandexMusicApi(
         return null
     }
 
+    fun fetchAlbumCover(title: String, artist: String = ""): String? {
+        val cleanTitle = title.trim()
+        if (cleanTitle.isEmpty()) return null
+        val cleanArtist = artist.trim()
+        val queries = buildList {
+            if (cleanArtist.isNotEmpty() && cleanArtist != "Неизвестный исполнитель") {
+                add("$cleanArtist $cleanTitle")
+            }
+            add(cleanTitle)
+        }
+        for (q in queries) {
+            val cover = runCatching {
+                val json = execute(makeRequest("/search", query = mapOf("type" to "album", "text" to q, "page" to "0")), retries = 1)
+                val results = json.obj("result")?.obj("albums")?.arr("results") ?: return@runCatching null
+                val matched = results.firstOrNull {
+                    (it as? JsonObject)?.str("title")?.equals(cleanTitle, ignoreCase = true) == true
+                } ?: results.firstOrNull()
+                val obj = matched as? JsonObject ?: return@runCatching null
+                val raw = obj.str("coverUri")?.takeIf { it.isNotBlank() }
+                    ?: obj.str("ogImage")?.takeIf { it.isNotBlank() }
+                raw?.let {
+                    val normalized = it.replace("%%", "400x400")
+                    if (normalized.startsWith("http://") || normalized.startsWith("https://")) normalized else "https://$normalized"
+                } ?: extractCoverUri(obj.obj("cover"))
+            }.getOrNull()
+            if (!cover.isNullOrBlank()) return cover
+        }
+        return null
+    }
+
     fun fetchArtistCover(artistId: String?, name: String): String? {
         val query = name.trim()
         if (query.isNotEmpty()) {

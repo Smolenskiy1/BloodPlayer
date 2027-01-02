@@ -35,14 +35,20 @@ import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.DownloadDone
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -98,10 +104,11 @@ fun HomeScreen(
 
     val ymEnabled by ymViewModel.moduleEnabled.collectAsState()
     val ymAccount by ymViewModel.account.collectAsState()
+    val waveLoading by ymViewModel.waveLoading.collectAsState()
     val offlineMode by app.container.settingsRepository.offlineMode.collectAsState(initial = false)
     val energySaving by app.container.settingsRepository.energySaving.collectAsState(initial = false)
 
-    val isYmWave = ymEnabled && ymAccount != null && !offlineMode
+    val isYmWave = ymEnabled && (ymAccount != null || ymViewModel.isLoggedIn) && !offlineMode
     val isLight = MaterialTheme.colorScheme.background.luminance() > 0.5f
 
     val greeting = remember {
@@ -161,6 +168,7 @@ fun HomeScreen(
                 isYmWave = isYmWave,
                 isLight = isLight,
                 localCount = songs.size,
+                isLoading = waveLoading,
                 onPlay = {
                     if (isYmWave) ymViewModel.playWave(playerViewModel)
                     else ymViewModel.playLocalWave(songs, playerViewModel)
@@ -282,92 +290,111 @@ private fun WaveAuroraBackground(
     animate: Boolean,
     modifier: Modifier = Modifier,
 ) {
-    val phase = if (animate) {
-        val transition = rememberInfiniteTransition(label = "waveAurora")
-        val value by transition.animateFloat(
-            initialValue = 0f,
-            targetValue = 1f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 6800, easing = FastOutSlowInEasing),
-                repeatMode = RepeatMode.Reverse,
-            ),
-            label = "wavePhase",
-        )
-        value
-    } else {
-        0.5f
+    var timeSec by remember { mutableFloatStateOf(0f) }
+
+    // Непрерывный 60fps таймер, чтобы волна гарантированно двигалась на Android (даже при системном Animator scale = 0)
+    LaunchedEffect(animate) {
+        if (!animate) return@LaunchedEffect
+        val startNanos = withFrameNanos { it }
+        while (true) {
+            withFrameNanos { now ->
+                timeSec = ((now - startNanos) / 1_000_000_000.0).toFloat()
+            }
+        }
     }
 
     val c1 = if (isYmWave) Color(0xFFE11D74) else Color(0xFF7C3AED)
     val c2 = if (isYmWave) Color(0xFFFFD426) else Color(0xFF2563EB)
     val c3 = if (isYmWave) Color(0xFFFF5A1F) else Color(0xFF38BDF8)
 
-    val a1 = if (isLight) 0.22f else 0.48f
-    val a2 = if (isLight) 0.24f else 0.52f
-    val a3 = if (isLight) 0.16f else 0.36f
-    val rayAlpha = if (isLight) 0.08f else 0.16f
+    val a1 = if (isLight) 0.26f else 0.55f
+    val a2 = if (isLight) 0.28f else 0.58f
+    val a3 = if (isLight) 0.20f else 0.42f
+    val rayAlphaBase = if (isLight) 0.10f else 0.20f
 
     Canvas(modifier = modifier) {
         val w = size.width
         val h = size.height
         val cx = w * 0.5f
         val cy = (210.dp.toPx()).coerceAtMost(h * 0.35f)
-        val driftX = (phase - 0.5f) * 56.dp.toPx()
-        val driftY = (phase - 0.5f) * 28.dp.toPx()
-        val rBase = max(w * 0.58f, 240.dp.toPx())
+        val t = timeSec
 
-        // Три мягких радиальных орба без границ
+        val rBase = max(w * 0.56f, 230.dp.toPx())
+        val r1 = rBase * (0.94f + 0.12f * sin(t * 0.9f))
+        val r2 = rBase * (0.90f + 0.14f * cos(t * 0.72f))
+        val r3 = rBase * (0.78f + 0.16f * sin(t * 1.15f + 1.2f))
+
+        val p1 = Offset(cx + sin(t * 0.65f) * w * 0.26f, cy + cos(t * 0.48f) * 64.dp.toPx())
+        val p2 = Offset(cx + cos(t * 0.58f + 1.5f) * w * 0.24f, cy + sin(t * 0.62f) * 58.dp.toPx())
+        val p3 = Offset(cx + sin(t * 0.82f + 2.8f) * w * 0.20f, cy + 48.dp.toPx() + cos(t * 0.7f) * 52.dp.toPx())
+
         drawCircle(
             brush = Brush.radialGradient(
                 colors = listOf(c1.copy(alpha = a1), c1.copy(alpha = a1 * 0.35f), Color.Transparent),
-                center = Offset(cx - w * 0.18f + driftX, cy - 10.dp.toPx() + driftY),
-                radius = rBase,
+                center = p1,
+                radius = r1,
             ),
-            radius = rBase,
-            center = Offset(cx - w * 0.18f + driftX, cy - 10.dp.toPx() + driftY),
+            radius = r1,
+            center = p1,
         )
         drawCircle(
             brush = Brush.radialGradient(
                 colors = listOf(c2.copy(alpha = a2), c2.copy(alpha = a2 * 0.35f), Color.Transparent),
-                center = Offset(cx + w * 0.16f - driftX * 0.8f, cy - 16.dp.toPx() - driftY * 0.7f),
-                radius = rBase * 0.92f,
+                center = p2,
+                radius = r2,
             ),
-            radius = rBase * 0.92f,
-            center = Offset(cx + w * 0.16f - driftX * 0.8f, cy - 16.dp.toPx() - driftY * 0.7f),
+            radius = r2,
+            center = p2,
         )
         drawCircle(
             brush = Brush.radialGradient(
                 colors = listOf(c3.copy(alpha = a3), c3.copy(alpha = a3 * 0.3f), Color.Transparent),
-                center = Offset(cx + driftX * 0.5f, cy + 56.dp.toPx() + driftY * 0.5f),
-                radius = rBase * 0.8f,
+                center = p3,
+                radius = r3,
             ),
-            radius = rBase * 0.8f,
-            center = Offset(cx + driftX * 0.5f, cy + 56.dp.toPx() + driftY * 0.5f),
+            radius = r3,
+            center = p3,
         )
 
-        // Восемь мягких расходящихся лучей
-        val rayLen = max(w * 0.78f, 300.dp.toPx())
-        val rotOffset = (phase - 0.5f) * 0.16f
-        for (i in 0 until 8) {
-            val ang = (i.toFloat() / 8f) * (2f * PI.toFloat()) + rotOffset
-            val half = 0.085f
+        // 10 вращающихся мягких лучей
+        val rayLen = max(w * 0.85f, 320.dp.toPx())
+        val rotOffset = t * 0.28f
+        for (i in 0 until 10) {
+            val ang = (i.toFloat() / 10f) * (2f * PI.toFloat()) + rotOffset
+            val half = 0.08f
             val len = if (i % 2 == 0) rayLen else rayLen * 0.78f
             val col = if (i % 2 == 0) c2 else c1
-            val p0 = Offset(cx + cos(ang - half) * len, cy + sin(ang - half) * len * 0.65f)
-            val p1 = Offset(cx + cos(ang + half) * len, cy + sin(ang + half) * len * 0.65f)
+            val pulse = 0.65f + 0.35f * sin(t * 1.4f + i * 0.9f)
+            val o0 = Offset(cx + cos(ang - half) * len, cy + sin(ang - half) * len * 0.7f)
+            val o1 = Offset(cx + cos(ang + half) * len, cy + sin(ang + half) * len * 0.7f)
             val path = Path().apply {
                 moveTo(cx, cy)
-                lineTo(p0.x, p0.y)
-                lineTo(p1.x, p1.y)
+                lineTo(o0.x, o0.y)
+                lineTo(o1.x, o1.y)
                 close()
             }
             drawPath(
                 path = path,
                 brush = Brush.radialGradient(
-                    colors = listOf(col.copy(alpha = rayAlpha), Color.Transparent),
+                    colors = listOf(col.copy(alpha = rayAlphaBase * pulse), Color.Transparent),
                     center = Offset(cx, cy),
                     radius = len,
                 ),
+            )
+        }
+
+        // 3 расширяющихся кольца-волны от центра кнопки
+        val maxRingRadius = max(w * 0.46f, 180.dp.toPx())
+        val ringBaseColor = if (isYmWave) Color(0xFFFFE033) else Color(0xFF818CF8)
+        for (i in 0 until 3) {
+            val prog = ((t * 0.38f + i / 3f) % 1f)
+            val ringRadius = 38.dp.toPx() + prog * (maxRingRadius - 38.dp.toPx())
+            val ringAlpha = (1f - prog) * (1f - prog) * (if (isLight) 0.32f else 0.45f)
+            drawCircle(
+                color = ringBaseColor.copy(alpha = ringAlpha),
+                radius = ringRadius,
+                center = Offset(cx, cy),
+                style = Stroke(width = (3f - prog * 1.6f).dp.toPx()),
             )
         }
     }
@@ -378,6 +405,7 @@ private fun WaveHeroArea(
     isYmWave: Boolean,
     isLight: Boolean,
     localCount: Int,
+    isLoading: Boolean = false,
     onPlay: () -> Unit,
 ) {
     val btnColor = if (isYmWave) Color(0xFFFFE033) else Color(0xFF6366F1)
@@ -444,12 +472,20 @@ private fun WaveHeroArea(
                 .clickable(onClick = onPlay),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(
-                imageVector = Icons.Filled.PlayArrow,
-                contentDescription = "Запустить волну",
-                tint = btnIconColor,
-                modifier = Modifier.size(38.dp),
-            )
+            if (isLoading) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(30.dp),
+                    strokeWidth = 3.dp,
+                    color = btnIconColor,
+                )
+            } else {
+                Icon(
+                    imageVector = Icons.Filled.PlayArrow,
+                    contentDescription = "Запустить волну",
+                    tint = btnIconColor,
+                    modifier = Modifier.size(38.dp),
+                )
+            }
         }
 
         Spacer(modifier = Modifier.height(14.dp))
@@ -523,7 +559,7 @@ private fun AlbumCard(album: Album, onClick: () -> Unit) {
     ) {
         val firstSong = album.songs.firstOrNull()
         CoverImage(
-            coverRef = firstSong?.coverRef,
+            coverRef = album.coverRef ?: firstSong?.coverRef,
             ymId = firstSong?.ymId,
             seed = album.name,
             size = 140.dp,

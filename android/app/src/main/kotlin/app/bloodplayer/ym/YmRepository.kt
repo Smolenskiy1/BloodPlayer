@@ -8,10 +8,16 @@ import app.bloodplayer.network.YMUser
 import app.bloodplayer.network.YandexMusicApi
 import app.bloodplayer.network.YmError
 import app.bloodplayer.security.TokenStore
+import java.util.Collections
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
 
 /**
@@ -30,6 +36,16 @@ class YmRepository(
 
     /** Дедупликация Я.Волны внутри сессии (ymWaveSeen). */
     private val waveSeen = mutableSetOf<String>()
+
+    /** Приоритетный кэш обложек авторов и альбомов из Яндекс Музыки. */
+    private val _artistCovers = MutableStateFlow<Map<String, String>>(emptyMap())
+    val artistCovers: StateFlow<Map<String, String>> = _artistCovers.asStateFlow()
+
+    private val _albumCovers = MutableStateFlow<Map<String, String>>(emptyMap())
+    val albumCovers: StateFlow<Map<String, String>> = _albumCovers.asStateFlow()
+
+    private val attemptedArtists: MutableSet<String> = Collections.synchronizedSet(mutableSetOf())
+    private val attemptedAlbums: MutableSet<String> = Collections.synchronizedSet(mutableSetOf())
 
     fun isLoggedIn(): Boolean = tokenStore.hasToken()
 
@@ -125,9 +141,65 @@ class YmRepository(
         }
     }
 
-    /** «Моя волна»: свежая пачка без автозапуска при старте (SPEC §6). */
+    /** «Моя волна»: свежая пачка без автозапуска при старте; при исчерпании дедупликации сбрасывает кэш. */
     suspend fun fetchWave(queueLastTrackId: String? = null): List<Song> = withContext(Dispatchers.IO) {
-        api.fetchMyWave(queueLastTrackId).filter { waveSeen.add(it.id) }
+        val raw = api.fetchMyWave(queueLastTrackId)
+        val fresh = raw.filter { waveSeen.add(it.id) }
+        if (fresh.isNotEmpty()) {
+            fresh
+        } else if (raw.isNotEmpty()) {
+            waveSeen.clear()
+            raw.forEach { waveSeen.add(it.id) }
+            raw
+        } else {
+            emptyList()
+        }
+    }
+
+    /** Подгружает аватарки авторов с Яндекс Музыки в приоритете (пачками по 4). */
+    suspend fun ensureArtistCovers(artists: List<Pair<String, String?>>) = withContext(Dispatchers.IO) {
+        if (!settingsRepository.ymEnabled.first() || settingsRepository.offlineMode.first()) return@withContext
+        val pending = artists
+            .filter { (name, _) -> name.isNotBlank() && name != "Неизвестный исполнитель" }
+            .distinctBy { it.first.lowercase() }
+            .filter { (name, _) -> attemptedArtists.add(name.lowercase()) }
+            .take(25)
+        for (chunk in pending.chunked(4)) {
+            val found = coroutineScope {
+                chunk.map { (name, artistId) ->
+                    async {
+                        val cover = runCatching { api.fetchArtistCover(artistId, name) }.getOrNull()
+                        if (!cover.isNullOrBlank()) name.lowercase() to cover else null
+                    }
+                }.awaitAll().filterNotNull()
+            }
+            if (found.isNotEmpty()) {
+                _artistCovers.update { it + found }
+            }
+        }
+    }
+
+    /** Подгружает обложки альбомов с Яндекс Музыки в приоритете (пачками по 4). */
+    suspend fun ensureAlbumCovers(albums: List<Pair<String, String>>) = withContext(Dispatchers.IO) {
+        if (!settingsRepository.ymEnabled.first() || settingsRepository.offlineMode.first()) return@withContext
+        val pending = albums
+            .filter { (title, _) -> title.isNotBlank() && title != "Неизвестный альбом" && title != "Локальные файлы" }
+            .distinctBy { it.first.lowercase() }
+            .filter { (title, _) -> attemptedAlbums.add(title.lowercase()) }
+            .take(25)
+        for (chunk in pending.chunked(4)) {
+            val found = coroutineScope {
+                chunk.map { (title, artist) ->
+                    async {
+                        val cover = runCatching { api.fetchAlbumCover(title, artist) }.getOrNull()
+                        if (!cover.isNullOrBlank()) title.lowercase() to cover else null
+                    }
+                }.awaitAll().filterNotNull()
+            }
+            if (found.isNotEmpty()) {
+                _albumCovers.update { it + found }
+            }
+        }
     }
 
     fun clearWaveSeen() {

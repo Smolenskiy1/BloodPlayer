@@ -35,6 +35,11 @@ class YmViewModel(app: Application) : AndroidViewModel(app) {
     private val _syncState = MutableStateFlow<YmSyncState>(YmSyncState.Idle)
     val syncState: StateFlow<YmSyncState> = _syncState.asStateFlow()
 
+    private val _waveLoading = MutableStateFlow(false)
+    val waveLoading: StateFlow<Boolean> = _waveLoading.asStateFlow()
+
+    val isLoggedIn: Boolean get() = container.ymRepository.isLoggedIn()
+
     init {
         viewModelScope.launch {
             if (container.settingsRepository.ymEnabled.first() && container.ymRepository.isLoggedIn()) {
@@ -88,12 +93,27 @@ class YmViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** «Моя волна»: свежая пачка, дедупликация ymWaveSeen внутри сессии. */
+    /** «Моя волна»: свежая пачка, быстрый старт первого трека и догрузка очереди. */
     fun playWave(player: PlayerViewModel) {
-        if (!moduleEnabled.value) return
+        if (!moduleEnabled.value || _waveLoading.value) return
         viewModelScope.launch {
-            val wave = container.ymRepository.fetchWave()
-            if (wave.isNotEmpty()) player.playSongs(wave)
+            _waveLoading.value = true
+            runCatching { container.ymRepository.fetchWave() }
+                .onSuccess { wave ->
+                    if (wave.isNotEmpty()) {
+                        player.playSongs(wave, startIndex = 0, isWave = true)
+                    } else {
+                        player.showError("Не удалось загрузить треки из Моей волны")
+                    }
+                }
+                .onFailure { e ->
+                    val msg = e.message.orEmpty()
+                    player.showError(
+                        if (msg.contains("401")) "Ошибка авторизации Яндекс Музыки (401). Войдите заново."
+                        else msg.ifBlank { "Ошибка загрузки Моей волны" },
+                    )
+                }
+            _waveLoading.value = false
         }
     }
 

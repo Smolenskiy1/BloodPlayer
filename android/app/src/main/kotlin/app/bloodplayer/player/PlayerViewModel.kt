@@ -16,6 +16,7 @@ import app.bloodplayer.BloodPlayerApplication
 import app.bloodplayer.audio.BloodPlayerService
 import app.bloodplayer.model.Song
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -53,6 +54,10 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     val state: StateFlow<PlayerUiState> = _state.asStateFlow()
 
     private var controller: MediaController? = null
+    private var queueBuildJob: Job? = null
+    private var waveRefillJob: Job? = null
+    private var waveModeActive: Boolean = false
+    private var lastWaveTrackYmId: String? = null
 
     init {
         val context = getApplication<Application>()
@@ -92,8 +97,12 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
             refresh()
             mediaItem?.mediaId?.let { id ->
+                if (id.startsWith("ym:")) {
+                    lastWaveTrackYmId = id.removePrefix("ym:")
+                }
                 viewModelScope.launch { container.recentRepository.record(id) }
             }
+            maybeRefillWave()
         }
         override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) = refresh()
         override fun onRepeatModeChanged(repeatMode: Int) = refresh()
@@ -124,6 +133,10 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
 
     fun clearError() {
         _state.value = _state.value.copy(errorMessage = null)
+    }
+
+    fun showError(message: String) {
+        _state.value = _state.value.copy(errorMessage = message)
     }
 
     fun playPause() {
@@ -160,13 +173,21 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     /** Резолвер URL для воспроизведения ym:-треков (стрим + анти-цензура). */
     private val ymResolver: suspend (Song) -> String? = container.ymPlaybackUrlResolver
 
-    /** Воспроизведение библиотеки: трек или список (плейлист/альбом) с указанной позиции. */
-    fun playSongs(songs: List<Song>, startIndex: Int = 0) {
+    /**
+     * Воспроизведение библиотеки: сначала мгновенно резолвит и запускает целевой трек,
+     * затем догружает остальные треки очереди в фоне (быстрый старт < 1 сек).
+     */
+    fun playSongs(songs: List<Song>, startIndex: Int = 0, isWave: Boolean = false) {
         if (songs.isEmpty()) return
-        viewModelScope.launch {
+        queueBuildJob?.cancel()
+        waveRefillJob?.cancel()
+        waveModeActive = isWave
+
+        val safeStart = startIndex.coerceIn(0, songs.lastIndex)
+        queueBuildJob = viewModelScope.launch {
             val offlineOn = container.settingsRepository.offlineMode.first()
             val ymOn = container.settingsRepository.ymEnabled.first()
-            val targetSong = songs.getOrNull(startIndex) ?: songs.first()
+            val targetSong = songs[safeStart]
             val targetIsYm = targetSong.uri.startsWith("ym:") || !targetSong.ymId.isNullOrBlank()
             val targetOfflineAvailable = container.offlineManager.isOfflineAvailable(targetSong)
             if (!ymOn && targetIsYm && !targetOfflineAvailable) {
@@ -183,20 +204,57 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
                 )
                 return@launch
             }
-            val items = songs.mapNotNull { song ->
-                withContext(Dispatchers.IO) { song.toPlayableMediaItem(offlineOn, ymOn) }
-            }
-            if (items.isEmpty()) {
+
+            // 1. Быстрый старт: резолвим и включаем выбранный трек сразу
+            val firstItem = withContext(Dispatchers.IO) { targetSong.toPlayableMediaItem(offlineOn, ymOn) }
+            if (firstItem == null) {
                 controller?.pause()
-                _state.value = _state.value.copy(errorMessage = "Нет доступных треков для воспроизведения")
+                _state.value = _state.value.copy(errorMessage = "Не удалось загрузить поток для «${targetSong.title}»")
                 return@launch
             }
-            val safeIndex = startIndex.coerceIn(0, items.lastIndex)
             val c = controller ?: return@launch
+            if (isWave) {
+                lastWaveTrackYmId = targetSong.ymId ?: songs.lastOrNull()?.ymId
+            }
             _state.value = _state.value.copy(errorMessage = null)
-            c.setMediaItems(items, safeIndex, 0)
+            c.setMediaItems(listOf(firstItem), 0, 0)
             c.prepare()
             c.play()
+
+            // 2. Прогрессивно догружаем оставшиеся треки после startIndex
+            for (idx in (safeStart + 1) until songs.size) {
+                val item = withContext(Dispatchers.IO) { songs[idx].toPlayableMediaItem(offlineOn, ymOn) }
+                    ?: continue
+                c.addMediaItem(item)
+            }
+            // 3. И треки до startIndex (вставляем в начало, сохраняя текущий порядок)
+            var insertPos = 0
+            for (idx in 0 until safeStart) {
+                val item = withContext(Dispatchers.IO) { songs[idx].toPlayableMediaItem(offlineOn, ymOn) }
+                    ?: continue
+                c.addMediaItem(insertPos, item)
+                insertPos++
+            }
+        }
+    }
+
+    private fun maybeRefillWave() {
+        val c = controller ?: return
+        if (!waveModeActive) return
+        if (waveRefillJob?.isActive == true) return
+        if (c.mediaItemCount == 0 || c.currentMediaItemIndex < c.mediaItemCount - 2) return
+        waveRefillJob = viewModelScope.launch {
+            val offlineOn = container.settingsRepository.offlineMode.first()
+            val ymOn = container.settingsRepository.ymEnabled.first()
+            if (!ymOn || offlineOn) return@launch
+            val nextBatch = runCatching { container.ymRepository.fetchWave(lastWaveTrackYmId) }
+                .getOrDefault(emptyList())
+            for (song in nextBatch) {
+                val item = withContext(Dispatchers.IO) { song.toPlayableMediaItem(offlineOn, ymOn) }
+                    ?: continue
+                lastWaveTrackYmId = song.ymId
+                c.addMediaItem(item)
+            }
         }
     }
 

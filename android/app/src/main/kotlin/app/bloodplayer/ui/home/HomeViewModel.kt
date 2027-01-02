@@ -22,6 +22,7 @@ data class Album(
     val name: String,
     val artist: String,
     val songs: List<Song>,
+    val coverRef: String? = null,
 )
 
 data class HomeArtist(
@@ -73,14 +74,19 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
         list.associateBy { it.id }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
 
-    val albums: StateFlow<List<Album>> = songs.map { list ->
+    val albums: StateFlow<List<Album>> = combine(
+        songs,
+        container.ymRepository.albumCovers,
+    ) { list, ymCovers ->
         list.groupBy { it.album.lowercase() }
             .filterKeys { it.isNotBlank() }
-            .map { (_, group) ->
+            .map { (key, group) ->
+                val localCover = group.firstOrNull { !it.coverRef.isNullOrBlank() }?.coverRef
                 Album(
                     name = group.first().album,
                     artist = group.first().artist,
                     songs = group,
+                    coverRef = ymCovers[key] ?: localCover,
                 )
             }
             .sortedBy { it.name.lowercase() }
@@ -94,7 +100,10 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
         else list.filter { !it.isHidden && it.id.startsWith("ym:") }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    val artists: StateFlow<List<HomeArtist>> = songs.map { list ->
+    val artists: StateFlow<List<HomeArtist>> = combine(
+        songs,
+        container.ymRepository.artistCovers,
+    ) { list, ymCovers ->
         list.filter { it.artist.isNotBlank() && it.artist != "Неизвестный исполнитель" }
             .groupBy { it.artist.lowercase() }
             .values
@@ -103,9 +112,10 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
             .map { group ->
                 val withCover = group.firstOrNull { !it.coverRef.isNullOrBlank() } ?: group.first()
                 val ymArtistId = group.firstOrNull { !it.ymArtistId.isNullOrBlank() }?.ymArtistId
+                val name = group.first().artist
                 HomeArtist(
-                    name = group.first().artist,
-                    coverRef = withCover.coverRef,
+                    name = name,
+                    coverRef = ymCovers[name.lowercase()] ?: withCover.coverRef,
                     ymId = withCover.ymId,
                     ymArtistId = ymArtistId,
                     songs = group,
@@ -136,6 +146,31 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
                         }
                         _ymChart.value = tracks
                     }
+                }
+        }
+        // Приоритетная подгрузка обложек авторов и альбомов с Яндекс Музыки
+        viewModelScope.launch {
+            combine(
+                songs,
+                ymEnabled,
+                container.settingsRepository.offlineMode,
+            ) { list, ymOn, offline -> Triple(list, ymOn, offline) }
+                .collect { (list, ymOn, offline) ->
+                    if (!ymOn || offline || list.isEmpty()) return@collect
+                    val artistPairs = list
+                        .filter { it.artist.isNotBlank() && it.artist != "Неизвестный исполнитель" }
+                        .groupBy { it.artist.lowercase() }
+                        .values
+                        .take(25)
+                        .map { g -> g.first().artist to g.firstOrNull { !it.ymArtistId.isNullOrBlank() }?.ymArtistId }
+                    val albumPairs = list
+                        .filter { it.album.isNotBlank() }
+                        .groupBy { it.album.lowercase() }
+                        .values
+                        .take(25)
+                        .map { g -> g.first().album to g.first().artist }
+                    launch { container.ymRepository.ensureArtistCovers(artistPairs) }
+                    launch { container.ymRepository.ensureAlbumCovers(albumPairs) }
                 }
         }
     }

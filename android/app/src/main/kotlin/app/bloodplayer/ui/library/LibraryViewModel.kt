@@ -23,6 +23,7 @@ data class LibraryAlbum(
     val name: String,
     val artist: String,
     val songs: List<Song>,
+    val coverRef: String? = null,
 )
 
 data class LibraryArtist(
@@ -101,11 +102,20 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
             else list.filter { !it.isHidden && it.name.lowercase().contains(q) }
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    val albumEntries: StateFlow<List<LibraryAlbum>> = songs.map { list ->
+    val albumEntries: StateFlow<List<LibraryAlbum>> = combine(
+        songs,
+        container.ymRepository.albumCovers,
+    ) { list, ymCovers ->
         list.groupBy { it.album }
             .filterKeys { it.isNotBlank() }
             .map { (name, items) ->
-                LibraryAlbum(name = name, artist = items.firstOrNull()?.artist.orEmpty(), songs = items)
+                val localCover = items.firstOrNull { !it.coverRef.isNullOrBlank() }?.coverRef
+                LibraryAlbum(
+                    name = name,
+                    artist = items.firstOrNull()?.artist.orEmpty(),
+                    songs = items,
+                    coverRef = ymCovers[name.lowercase()] ?: localCover,
+                )
             }
             .sortedBy { it.name.lowercase() }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -126,16 +136,20 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
         list.map { it.artist }.filter { it.isNotBlank() }.distinct().sorted()
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    val artistEntries: StateFlow<List<LibraryArtist>> = songs.map { list ->
+    val artistEntries: StateFlow<List<LibraryArtist>> = combine(
+        songs,
+        container.ymRepository.artistCovers,
+    ) { list, ymCovers ->
         list.filter { it.artist.isNotBlank() }
             .groupBy { it.artist.lowercase() }
             .values
             .map { group ->
                 val withCover = group.firstOrNull { !it.coverRef.isNullOrBlank() } ?: group.first()
                 val ymArtistId = group.firstOrNull { !it.ymArtistId.isNullOrBlank() }?.ymArtistId
+                val name = group.first().artist
                 LibraryArtist(
-                    name = group.first().artist,
-                    coverRef = withCover.coverRef,
+                    name = name,
+                    coverRef = ymCovers[name.lowercase()] ?: withCover.coverRef,
                     ymId = withCover.ymId,
                     ymArtistId = ymArtistId,
                     songs = group,
@@ -143,6 +157,30 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
             }
             .sortedBy { it.name.lowercase() }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    init {
+        viewModelScope.launch {
+            combine(songs, ymEnabled, offlineMode) { list, ymOn, offline ->
+                Triple(list, ymOn, offline)
+            }.collect { (list, ymOn, offline) ->
+                if (!ymOn || offline || list.isEmpty()) return@collect
+                val artistPairs = list
+                    .filter { it.artist.isNotBlank() && it.artist != "Неизвестный исполнитель" }
+                    .groupBy { it.artist.lowercase() }
+                    .values
+                    .take(25)
+                    .map { g -> g.first().artist to g.firstOrNull { !it.ymArtistId.isNullOrBlank() }?.ymArtistId }
+                val albumPairs = list
+                    .filter { it.album.isNotBlank() }
+                    .groupBy { it.album.lowercase() }
+                    .values
+                    .take(25)
+                    .map { g -> g.first().album to g.first().artist }
+                launch { container.ymRepository.ensureArtistCovers(artistPairs) }
+                launch { container.ymRepository.ensureAlbumCovers(albumPairs) }
+            }
+        }
+    }
 
     val filteredLocalSongs: StateFlow<List<Song>> =
         combine(songs, _searchQuery) { list, query ->
