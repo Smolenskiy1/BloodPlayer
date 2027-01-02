@@ -364,6 +364,43 @@ static void ym_load_token(void) {
     g_ym_token[n] = '\0';
 }
 
+static int ym_hex_val(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+static void ym_percent_decode_inplace(char *s) {
+    char *r = s, *w = s;
+    while (*r) {
+        if (*r == '%' && r[1] && r[2]) {
+            int hi = ym_hex_val(r[1]), lo = ym_hex_val(r[2]);
+            if (hi >= 0 && lo >= 0) {
+                *w++ = (char)((hi << 4) | lo);
+                r += 3;
+                continue;
+            }
+        }
+        *w++ = *r++;
+    }
+    *w = '\0';
+}
+
+static const char *ym_strcasestr_local(const char *hay, const char *needle) {
+    if (!hay || !needle || !*needle) return hay;
+    size_t nlen = strlen(needle);
+    for (const char *p = hay; *p; p++) {
+        if (_strnicmp(p, needle, nlen) == 0) return p;
+    }
+    return NULL;
+}
+
+static int ym_is_token_char(unsigned char c) {
+    return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+           c == '_' || c == '-' || c == '.';
+}
+
 static void ym_extract_token(const char *raw, size_t len, char *out, size_t cap) {
     out[0] = '\0';
     if (!raw || len == 0 || cap == 0) return;
@@ -371,20 +408,57 @@ static void ym_extract_token(const char *raw, size_t len, char *out, size_t cap)
     if (!tmp) return;
     memcpy(tmp, raw, len);
     tmp[len] = '\0';
+
+    for (int pass = 0; pass < 2; pass++) {
+        if (strchr(tmp, '%')) ym_percent_decode_inplace(tmp);
+    }
+
     char *s = tmp;
-    while (*s == ' ' || *s == '\t' || *s == '\r' || *s == '\n') s++;
+    while (*s == ' ' || *s == '\t' || *s == '\r' || *s == '\n' || *s == '"' || *s == '\'' || *s == '`') s++;
     size_t sl = strlen(s);
-    while (sl > 0 && (s[sl - 1] == ' ' || s[sl - 1] == '\t' || s[sl - 1] == '\r' || s[sl - 1] == '\n')) s[--sl] = '\0';
-    const char *at = strstr(s, "access_token=");
+    while (sl > 0 && (s[sl - 1] == ' ' || s[sl - 1] == '\t' || s[sl - 1] == '\r' || s[sl - 1] == '\n' ||
+                      s[sl - 1] == '"' || s[sl - 1] == '\'' || s[sl - 1] == '`')) s[--sl] = '\0';
+
+    const char *at = ym_strcasestr_local(s, "access_token=");
     if (at) {
         s = (char *)(at + 13);
-        char *amp = strchr(s, '&');
-        if (amp) *amp = '\0';
-        char *hash = strchr(s, '#');
-        if (hash) *hash = '\0';
+    } else {
+        const char *tk = ym_strcasestr_local(s, "token=");
+        if (tk && (tk == s || tk[-1] == '?' || tk[-1] == '&' || tk[-1] == '#')) {
+            s = (char *)(tk + 6);
+        }
     }
-    strncpy(out, s, cap - 1);
-    out[cap - 1] = '\0';
+    if (at || strchr(s, '&') || strchr(s, '#') || strchr(s, '?')) {
+        for (char *p = s; *p; p++) {
+            if (*p == '&' || *p == '#' || *p == '?' || *p == '"' || *p == '\'' ||
+                *p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') {
+                *p = '\0';
+                break;
+            }
+        }
+    }
+
+    if (_strnicmp(s, "OAuth ", 6) == 0) s += 6;
+    else if (_strnicmp(s, "Bearer ", 7) == 0) s += 7;
+
+    const char *y0 = strstr(s, "y0_");
+    if (y0) {
+        size_t o = 0;
+        for (const unsigned char *p = (const unsigned char *)y0;
+             *p && o + 1 < cap && ((*p >= 'A' && *p <= 'Z') || (*p >= 'a' && *p <= 'z') || (*p >= '0' && *p <= '9') || *p == '_' || *p == '-');
+             p++) {
+            out[o++] = (char)*p;
+        }
+        out[o] = '\0';
+        free(tmp);
+        return;
+    }
+
+    size_t o = 0;
+    for (const unsigned char *p = (const unsigned char *)s; *p && o + 1 < cap; p++) {
+        if (ym_is_token_char(*p)) out[o++] = (char)*p;
+    }
+    out[o] = '\0';
     free(tmp);
 }
 

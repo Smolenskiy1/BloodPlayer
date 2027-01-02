@@ -545,6 +545,16 @@ private fun TokenDialog(onDismiss: () -> Unit, onSubmit: (String) -> Unit) {
                     },
                     modifier = Modifier.fillMaxWidth(),
                 )
+                val looksLikeUrl = token.contains("://") || token.contains("access_token", ignoreCase = true)
+                val extracted = if (looksLikeUrl) app.bloodplayer.network.YandexMusicApi.normalizeToken(token) else ""
+                if (extracted.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "Токен распознан из ссылки (${extracted.take(6)}…)",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = app.bloodplayer.designsystem.BloodPalette.Success,
+                    )
+                }
             }
         },
         confirmButton = {

@@ -231,6 +231,15 @@ struct SettingsView: View {
                     .padding(12)
                     .background(Palette.surfaceElevated, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
 
+                    if ymTokenInput.contains("://") || ymTokenInput.lowercased().contains("access_token") {
+                        let extracted = PlayerStore.extractOAuthToken(from: ymTokenInput)
+                        if !extracted.isEmpty {
+                            Text("Токен извлечён из ссылки (\(String(extracted.prefix(6)))…)")
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(.green)
+                        }
+                    }
+
                     Button {
                         let raw = ymTokenInput
                         showYMTokenSheet = false

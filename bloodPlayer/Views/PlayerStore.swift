@@ -2236,23 +2236,38 @@ final class PlayerStore {
     static func extractOAuthToken(from input: String) -> String {
         var cleaned = input
             .trimmingCharacters(in: .whitespacesAndNewlines)
-            .trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
+            .trimmingCharacters(in: CharacterSet(charactersIn: "\"'`"))
 
-        // Decode percent-encoding FIRST so `access_token%3D...` also matches
-        if let decoded = cleaned.removingPercentEncoding, !decoded.isEmpty {
-            cleaned = decoded
+        // Decode percent-encoding up to 2 passes so `access_token%3D...` and double-encoded URLs also match
+        for _ in 0..<2 {
+            if cleaned.contains("%"),
+               let decoded = cleaned.removingPercentEncoding,
+               !decoded.isEmpty,
+               decoded != cleaned {
+                cleaned = decoded
+            }
         }
 
-        // Support full redirect URL (including fragment #access_token=... or query ?access_token=...)
-        if let range = cleaned.range(of: "access_token=") {
-            let tail = cleaned[range.upperBound...]
-            cleaned = String(tail.prefix(while: { $0 != "&" && $0 != "#" && !$0.isWhitespace }))
+        // Support full redirect URL (fragment #access_token=... / query ?access_token=... / token=..., case-insensitive)
+        for key in ["access_token=", "token="] {
+            if let range = cleaned.range(of: key, options: .caseInsensitive) {
+                let tail = cleaned[range.upperBound...]
+                cleaned = String(tail.prefix(while: {
+                    $0 != "&" && $0 != "#" && $0 != "?" && $0 != "\"" && $0 != "'" && !$0.isWhitespace
+                }))
+                break
+            }
         }
+
+        cleaned = cleaned
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "\"'`"))
 
         // Strip accidental "OAuth " or "Bearer " prefix
         for prefix in ["OAuth ", "oauth ", "Bearer ", "bearer "] {
-            if cleaned.hasPrefix(prefix) {
+            if cleaned.lowercased().hasPrefix(prefix.lowercased()) {
                 cleaned = String(cleaned.dropFirst(prefix.count))
+                break
             }
         }
 

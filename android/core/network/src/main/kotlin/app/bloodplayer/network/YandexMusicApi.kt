@@ -801,24 +801,37 @@ class YandexMusicApi(
     }
 
     companion object {
-        private val ACCESS_TOKEN_REGEX = Regex("""(?:[#?&]|\b)access_token=([^&\s#]+)""")
+        private val ACCESS_TOKEN_REGEX = Regex(
+            """(?:[#?&]|\b)(?:access_token|token)=([^&\s#?"']+)""",
+            RegexOption.IGNORE_CASE,
+        )
+        private val Y0_TOKEN_REGEX = Regex("""y0_[A-Za-z0-9_-]+""")
 
         /**
          * Извлекает чистый OAuth-токен из:
-         * - полной redirect-ссылки (`https://music.yandex.ru/#access_token=...&token_type=...`)
+         * - полной redirect-ссылки (`https://music.yandex.ru/#access_token=...&token_type=...`, `?access_token=...`, percent-encoded)
          * - строки с префиксом `OAuth ...` или `Bearer ...`
-         * - самого токена (обрезая пробелы, переводы строк и кавычки).
+         * - произвольного текста, содержащего `y0_...`
+         * - самого токена (обрезая пробелы, переводы строк, невидимые символы и кавычки).
          * Никогда не логирует токен.
          */
         fun normalizeToken(raw: String): String {
             var s = raw.trim().trim('"', '\'', '`', ' ')
             if (s.isEmpty()) return ""
-            ACCESS_TOKEN_REGEX.find(s)?.groupValues?.getOrNull(1)?.let { found ->
-                s = runCatching { java.net.URLDecoder.decode(found, "UTF-8") }.getOrDefault(found)
+            repeat(2) {
+                if (s.contains('%')) {
+                    val decoded = runCatching { java.net.URLDecoder.decode(s, "UTF-8") }.getOrNull()
+                    if (!decoded.isNullOrEmpty() && decoded != s) s = decoded
+                }
             }
+            ACCESS_TOKEN_REGEX.find(s)?.groupValues?.getOrNull(1)?.let { found ->
+                s = found
+            }
+            s = s.trim().trim('"', '\'', '`', ' ')
             if (s.startsWith("OAuth ", ignoreCase = true)) s = s.substring(6)
             if (s.startsWith("Bearer ", ignoreCase = true)) s = s.substring(7)
-            return s.trim().trim('"', '\'', '`', ' ')
+            Y0_TOKEN_REGEX.find(s)?.value?.let { return it }
+            return s.filter { it.code in 0x21..0x7E && (it.isLetterOrDigit() || it == '_' || it == '-' || it == '.') }
         }
     }
 }
