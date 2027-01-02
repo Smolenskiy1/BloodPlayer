@@ -1,5 +1,6 @@
 package app.bloodplayer.ui.home
 
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -131,7 +132,8 @@ fun HomeScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .verticalScroll(scrollState),
+                .verticalScroll(scrollState)
+                .animateContentSize(animationSpec = tween(260)),
         ) {
             // Приветствие по времени суток + бейдж офлайн-режима
             Row(
@@ -234,18 +236,12 @@ fun HomeScreen(
                         .padding(horizontal = 32.dp, vertical = 24.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(
-                            text = "В библиотеке пока пусто.\nДобавьте музыку на устройство и предоставьте доступ к аудио.",
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            textAlign = TextAlign.Center,
-                        )
-                        Spacer(modifier = Modifier.height(16.dp))
-                        OutlinedButton(onClick = { playerViewModel.loadDemo() }) {
-                            Text("Загрузить демо-очередь (тона)")
-                        }
-                    }
+                    Text(
+                        text = "В библиотеке пока пусто.\nДобавьте музыку в Настройках или подключите Яндекс Музыку.",
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                    )
                 }
             }
 

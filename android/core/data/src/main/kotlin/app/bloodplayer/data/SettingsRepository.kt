@@ -15,6 +15,7 @@ private val KEY_THEME = stringPreferencesKey("theme")
 private val KEY_ENERGY_SAVING = booleanPreferencesKey("energy_saving")
 private val KEY_YM_ENABLED = booleanPreferencesKey("ym_enabled")
 private val KEY_OFFLINE_MODE = booleanPreferencesKey("offline_mode")
+private val KEY_LOCK_SCREEN_PLAYER = booleanPreferencesKey("lock_screen_player")
 private val KEY_EQ_ENABLED = booleanPreferencesKey("eq_enabled")
 private val KEY_EQ_PRESET = stringPreferencesKey("eq_preset")
 private val KEY_EQ_BANDS = stringPreferencesKey("eq_bands")
@@ -37,6 +38,10 @@ class SettingsRepository(private val context: Context) {
     /** Офлайн-режим: играют только локальные и скачанные треки. */
     val offlineMode: Flow<Boolean> =
         context.settingsDataStore.data.map { prefs -> prefs[KEY_OFFLINE_MODE] ?: false }
+
+    /** Показывать ли плеер и управление на экране блокировки. */
+    val lockScreenPlayer: Flow<Boolean> =
+        context.settingsDataStore.data.map { prefs -> prefs[KEY_LOCK_SCREEN_PLAYER] ?: true }
 
     /** Состояние 10-полосного эквалайзера (Этап 5). */
     val eqEnabled: Flow<Boolean> =
@@ -70,6 +75,10 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setOfflineMode(enabled: Boolean) {
         context.settingsDataStore.edit { it[KEY_OFFLINE_MODE] = enabled }
+    }
+
+    suspend fun setLockScreenPlayer(enabled: Boolean) {
+        context.settingsDataStore.edit { it[KEY_LOCK_SCREEN_PLAYER] = enabled }
     }
 
     suspend fun setEqEnabled(enabled: Boolean) {

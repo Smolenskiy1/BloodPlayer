@@ -36,6 +36,9 @@ class SettingsViewModel(app: Application) : AndroidViewModel(app) {
     val offlineMode: StateFlow<Boolean> = container.settingsRepository.offlineMode
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
 
+    val lockScreenPlayer: StateFlow<Boolean> = container.settingsRepository.lockScreenPlayer
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
+
     val offlineIds: StateFlow<Set<String>> = container.offlineManager.offlineIds
     val offlineBytes: StateFlow<Long> = container.offlineManager.offlineBytes
     val cacheBytes: StateFlow<Long> = container.offlineManager.cacheBytes
@@ -72,6 +75,10 @@ class SettingsViewModel(app: Application) : AndroidViewModel(app) {
 
     fun setOfflineMode(enabled: Boolean) {
         viewModelScope.launch { container.settingsRepository.setOfflineMode(enabled) }
+    }
+
+    fun setLockScreenPlayer(enabled: Boolean) {
+        viewModelScope.launch { container.settingsRepository.setLockScreenPlayer(enabled) }
     }
 
     fun clearCache() {

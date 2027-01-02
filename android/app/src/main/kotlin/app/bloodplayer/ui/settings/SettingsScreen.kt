@@ -70,6 +70,7 @@ fun SettingsScreen(
     val theme by settingsViewModel.theme.collectAsState()
     val energySaving by settingsViewModel.energySaving.collectAsState()
     val offlineMode by settingsViewModel.offlineMode.collectAsState()
+    val lockScreenPlayer by settingsViewModel.lockScreenPlayer.collectAsState()
     val offlineIds by settingsViewModel.offlineIds.collectAsState()
     val offlineBytes by settingsViewModel.offlineBytes.collectAsState()
     val cacheBytes by settingsViewModel.cacheBytes.collectAsState()
@@ -189,6 +190,26 @@ fun SettingsScreen(
             OutlinedButton(onClick = onOpenEqualizer) {
                 Text("Открыть")
             }
+        }
+        Spacer(modifier = Modifier.height(10.dp))
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("Плеер на экране блокировки", style = MaterialTheme.typography.bodyLarge)
+                Text(
+                    if (lockScreenPlayer) "Показывать управление на экране блокировки" else "Скрыт на экране блокировки",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Switch(
+                checked = lockScreenPlayer,
+                onCheckedChange = { settingsViewModel.setLockScreenPlayer(it) },
+            )
         }
 
         HorizontalDivider(modifier = Modifier.padding(vertical = 16.dp))

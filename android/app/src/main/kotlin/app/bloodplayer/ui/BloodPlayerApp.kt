@@ -1,5 +1,13 @@
 package app.bloodplayer.ui
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.padding
@@ -74,10 +82,16 @@ fun BloodPlayerApp() {
             bottomBar = {
                 if (isTab) {
                     Column {
-                        MiniPlayer(
-                            viewModel = playerViewModel,
-                            onClick = { navController.navigate(Routes.Player) },
-                        )
+                        AnimatedVisibility(
+                            visible = playerState.queueSize > 0,
+                            enter = slideInVertically(tween(240)) { it } + fadeIn(tween(200)),
+                            exit = slideOutVertically(tween(200)) { it } + fadeOut(tween(160)),
+                        ) {
+                            MiniPlayer(
+                                viewModel = playerViewModel,
+                                onClick = { navController.navigate(Routes.Player) },
+                            )
+                        }
                         NavigationBar {
                             Destination.entries.forEach { destination ->
                                 val selected = currentDestination?.hierarchy
@@ -111,6 +125,10 @@ fun BloodPlayerApp() {
                 navController = navController,
                 startDestination = Destination.Home.route,
                 modifier = Modifier.padding(innerPadding),
+                enterTransition = { fadeIn(tween(220)) + slideInHorizontally(tween(240)) { it / 16 } },
+                exitTransition = { fadeOut(tween(160)) },
+                popEnterTransition = { fadeIn(tween(220)) + slideInHorizontally(tween(240)) { -it / 16 } },
+                popExitTransition = { fadeOut(tween(180)) + slideOutHorizontally(tween(220)) { it / 12 } },
             ) {
                 composable(Destination.Home.route) {
                     HomeScreen(
@@ -134,7 +152,13 @@ fun BloodPlayerApp() {
                     )
                 }
 
-                composable(Routes.Player) {
+                composable(
+                    route = Routes.Player,
+                    enterTransition = { slideInVertically(tween(300)) { it } + fadeIn(tween(220)) },
+                    exitTransition = { slideOutVertically(tween(240)) { it } + fadeOut(tween(180)) },
+                    popEnterTransition = { fadeIn(tween(200)) },
+                    popExitTransition = { slideOutVertically(tween(260)) { it } + fadeOut(tween(180)) },
+                ) {
                     PlayerScreen(
                         viewModel = playerViewModel,
                         onBack = { navController.popBackStack() },

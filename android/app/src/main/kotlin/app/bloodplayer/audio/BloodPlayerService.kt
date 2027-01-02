@@ -1,5 +1,6 @@
 package app.bloodplayer.audio
 
+import android.app.Notification
 import android.app.PendingIntent
 import android.content.Intent
 import androidx.media3.common.AudioAttributes
@@ -7,13 +8,18 @@ import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.analytics.AnalyticsListener
+import androidx.media3.session.CommandButton
+import androidx.media3.session.DefaultMediaNotificationProvider
+import androidx.media3.session.MediaNotification
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import app.bloodplayer.BloodPlayerApplication
 import app.bloodplayer.MainActivity
 import app.bloodplayer.widget.BloodWidgetProvider
+import com.google.common.collect.ImmutableList
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -33,13 +39,22 @@ class BloodPlayerService : MediaSessionService() {
     private val eqController = EqualizerController()
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
+    @Volatile
+    private var showOnLockScreen: Boolean = true
+
     /** История сыгранных треков (инвариант очереди). */
     val playbackHistory = PlaybackHistory()
 
     override fun onCreate() {
         super.onCreate()
 
+        // Чанковая буферизация: быстрый старт (~1.5 сек) и плавная докачка чанками до 50 сек.
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(15_000, 50_000, 1_500, 3_000)
+            .build()
+
         val player = ExoPlayer.Builder(this)
+            .setLoadControl(loadControl)
             .setAudioAttributes(
                 AudioAttributes.Builder()
                     .setUsage(C.USAGE_MEDIA)
@@ -79,12 +94,49 @@ class BloodPlayerService : MediaSessionService() {
             eqController.attach(player.audioSessionId)
         }
 
+        val defaultNotificationProvider = DefaultMediaNotificationProvider(this)
+        setMediaNotificationProvider(
+            object : MediaNotification.Provider {
+                override fun createNotification(
+                    mediaSession: MediaSession,
+                    customLayout: ImmutableList<CommandButton>,
+                    actionFactory: MediaNotification.ActionFactory,
+                    onNotificationChangedCallback: MediaNotification.Provider.Callback,
+                ): MediaNotification {
+                    val notification = defaultNotificationProvider.createNotification(
+                        mediaSession,
+                        customLayout,
+                        actionFactory,
+                        onNotificationChangedCallback,
+                    )
+                    notification.notification.visibility = if (showOnLockScreen) {
+                        Notification.VISIBILITY_PUBLIC
+                    } else {
+                        Notification.VISIBILITY_SECRET
+                    }
+                    return notification
+                }
+
+                override fun handleCustomCommand(
+                    session: MediaSession,
+                    action: String,
+                    extras: android.os.Bundle,
+                ): Boolean = defaultNotificationProvider.handleCustomCommand(session, action, extras)
+            },
+        )
+
         val settings = (application as BloodPlayerApplication).container.settingsRepository
         serviceScope.launch {
             combine(settings.eqEnabled, settings.eqBands) { enabled, bands ->
                 enabled to bands
             }.collect { (enabled, bands) ->
                 eqController.apply(enabled, bands)
+            }
+        }
+        serviceScope.launch {
+            settings.lockScreenPlayer.collect { enabled ->
+                showOnLockScreen = enabled
+                mediaSession?.let { onUpdateNotification(it, /* startInForegroundRequired = */ true) }
             }
         }
 

@@ -449,6 +449,30 @@ class YandexMusicApi(
         streamCache.remove(ymId)
     }
 
+    /** Текст песни (LRC/обычный) напрямую из Яндекс Музыки API. */
+    fun fetchTrackLyrics(ymId: String): String? = runCatching {
+        val ts = (System.currentTimeMillis() / 1000).toString()
+        val sign = hmacSha256Base64(fileInfoSecret, "$ymId$ts")
+        val json = execute(
+            makeRequest(
+                "/tracks/$ymId/lyrics",
+                query = mapOf(
+                    "format" to "LRC",
+                    "timeStamp" to ts,
+                    "sign" to sign,
+                ),
+            ),
+            retries = 0,
+        )
+        val downloadUrl = json.obj("result")?.str("downloadUrl")?.takeIf { it.isNotBlank() }
+            ?: return@runCatching null
+        val req = Request.Builder().url(downloadUrl).get().build()
+        client.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) return@runCatching null
+            resp.body?.string()?.takeIf { it.isNotBlank() }
+        }
+    }.getOrNull()
+
     private fun resolveFileInfoStream(ymId: String): ResolvedStream {
         val ts = (System.currentTimeMillis() / 1000).toString()
         val quality = "lossless"

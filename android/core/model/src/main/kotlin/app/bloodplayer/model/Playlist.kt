@@ -8,6 +8,7 @@ data class Playlist(
     val id: String,
     val name: String,
     val isHidden: Boolean = false,
+    val isPinned: Boolean = false,
     val createdAt: Long,
     val songIds: List<String> = emptyList(),
     val coverRef: String? = null,

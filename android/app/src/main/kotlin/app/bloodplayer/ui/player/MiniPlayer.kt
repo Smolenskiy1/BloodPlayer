@@ -1,5 +1,8 @@
 package app.bloodplayer.ui.player
 
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -42,7 +45,6 @@ fun MiniPlayer(
     modifier: Modifier = Modifier,
 ) {
     val state by viewModel.state.collectAsState()
-    if (state.queueSize == 0) return
 
     LaunchedEffect(state.connected, state.isPlaying) {
         while (state.connected && state.isPlaying) {
@@ -51,11 +53,16 @@ fun MiniPlayer(
         }
     }
 
-    val progress = if (state.durationMs > 0) {
+    val rawProgress = if (state.durationMs > 0) {
         (state.positionMs.toFloat() / state.durationMs.toFloat()).coerceIn(0f, 1f)
     } else {
         0f
     }
+    val progress by animateFloatAsState(
+        targetValue = rawProgress,
+        animationSpec = tween(durationMillis = 420, easing = LinearEasing),
+        label = "miniPlayerProgress",
+    )
 
     Surface(
         onClick = onClick,

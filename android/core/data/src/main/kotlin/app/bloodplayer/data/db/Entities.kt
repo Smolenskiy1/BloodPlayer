@@ -27,6 +27,7 @@ data class PlaylistEntity(
     @PrimaryKey val id: String,
     val name: String,
     val isHidden: Boolean = false,
+    val isPinned: Boolean = false,
     val createdAt: Long,
     val coverRef: String? = null,
 )

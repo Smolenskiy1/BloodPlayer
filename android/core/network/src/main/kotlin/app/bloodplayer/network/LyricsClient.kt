@@ -58,6 +58,7 @@ class LyricsClient(context: Context) {
         rawTitle: String,
         rawArtist: String,
         offlineOnly: Boolean = false,
+        ymLyricsProvider: (suspend () -> String?)? = null,
     ): LyricsResult? = withContext(Dispatchers.IO) {
         val (cleanArtist, cleanTitle) = cleanMetadata(rawTitle, rawArtist)
         if (cleanTitle.isBlank()) return@withContext null
@@ -70,7 +71,27 @@ class LyricsClient(context: Context) {
         }
         if (offlineOnly) return@withContext null
 
-        // 2. Каскад запросов: /api/get -> /api/search
+        // 2. Яндекс Музыка (если передан провайдер и модуль включён)
+        if (ymLyricsProvider != null) {
+            val rawYm = runCatching { ymLyricsProvider() }.getOrNull()
+            if (!rawYm.isNullOrBlank()) {
+                val lines = parseLrc(rawYm)
+                val ymResult = if (lines.isNotEmpty()) {
+                    LyricsResult(syncedLines = lines, plainText = null)
+                } else {
+                    LyricsResult(syncedLines = emptyList(), plainText = rawYm.trim())
+                }
+                if (!ymResult.isEmpty) {
+                    saveCached(ymResult, cleanArtist, cleanTitle)
+                    if (primaryArtist != cleanArtist) {
+                        saveCached(ymResult, primaryArtist, cleanTitle)
+                    }
+                    return@withContext ymResult
+                }
+            }
+        }
+
+        // 3. Каскад запросов LRCLIB: /api/get -> /api/search
         val urls = buildCascadeUrls(cleanArtist, primaryArtist, cleanTitle)
         var fallbackPlain: String? = null
 
@@ -160,7 +181,11 @@ class LyricsClient(context: Context) {
         if (primaryArtist.isNotBlank() && primaryArtist != artist) {
             urls += "$baseUrl/api/search?artist_name=${encode(primaryArtist)}&track_name=$encTitle"
         }
+        if (primaryArtist.isNotBlank()) {
+            urls += "$baseUrl/api/search?q=${encode("$primaryArtist $title")}"
+        }
         urls += "$baseUrl/api/search?track_name=$encTitle"
+        urls += "$baseUrl/api/search?q=${encode(title)}"
         return urls
     }
 
@@ -191,7 +216,7 @@ class LyricsClient(context: Context) {
         }.onFailure { tmp.delete() }
     }
 
-    private fun encode(s: String): String = URLEncoder.encode(s, "UTF-8")
+    private fun encode(s: String): String = URLEncoder.encode(s, "UTF-8").replace("+", "%20")
 
     companion object {
         private val PAREN_REGEX = Regex("""\([^)]*\)""")

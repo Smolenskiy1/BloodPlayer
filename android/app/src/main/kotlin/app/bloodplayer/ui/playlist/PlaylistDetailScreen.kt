@@ -89,6 +89,13 @@ fun PlaylistDetailScreen(
                     Icon(Icons.Filled.MoreVert, contentDescription = "Действия")
                 }
                 DropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false }) {
+                    DropdownMenuItem(
+                        text = { Text(if (playlist?.isPinned == true) "Открепить" else "Закрепить") },
+                        onClick = {
+                            detailViewModel.setPinned(playlist?.isPinned != true)
+                            showMenu = false
+                        },
+                    )
                     DropdownMenuItem(text = { Text("Переименовать") }, onClick = { showRename = true; showMenu = false })
                     DropdownMenuItem(
                         text = { Text(if (playlist?.isHidden == true) "Убрать из скрытых" else "Добавить в скрытые") },

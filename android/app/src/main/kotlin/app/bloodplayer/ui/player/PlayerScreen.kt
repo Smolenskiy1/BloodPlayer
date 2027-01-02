@@ -1,7 +1,11 @@
 package app.bloodplayer.ui.player
 
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -46,6 +50,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -55,7 +60,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -87,11 +95,26 @@ fun PlayerScreen(
     val state by viewModel.state.collectAsState()
     val energySaving by app.container.settingsRepository.energySaving.collectAsState(initial = false)
     val offlineMode by app.container.settingsRepository.offlineMode.collectAsState(initial = false)
+    val ymEnabled by app.container.settingsRepository.ymEnabled.collectAsState(initial = false)
 
     var showQueue by remember { mutableStateOf(false) }
     var showLyrics by remember { mutableStateOf(false) }
     var showVisualizer by remember { mutableStateOf(true) }
     var visualizerMode by remember { mutableStateOf(VisualizerMode.CIRCULAR_HALO) }
+
+    val density = LocalDensity.current
+    val dismissThresholdPx = with(density) { 140.dp.toPx() }
+    var dragOffsetY by remember { mutableFloatStateOf(0f) }
+    val animatedDragY by animateFloatAsState(
+        targetValue = dragOffsetY,
+        animationSpec = spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMediumLow),
+        label = "playerDismissY",
+    )
+    val coverScale by animateFloatAsState(
+        targetValue = if (state.isPlaying) 1f else 0.92f,
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessLow),
+        label = "coverScale",
+    )
 
     val visualizerActive = showVisualizer && !energySaving
     val fgPrimary = if (visualizerActive) Color.White else MaterialTheme.colorScheme.onSurface
@@ -104,7 +127,34 @@ fun PlayerScreen(
         }
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .graphicsLayer {
+                translationY = animatedDragY
+                alpha = (1f - animatedDragY / 1200f).coerceIn(0.65f, 1f)
+            }
+            .pointerInput(dismissThresholdPx) {
+                detectVerticalDragGestures(
+                    onVerticalDrag = { change, dragAmount ->
+                        val next = (dragOffsetY + dragAmount).coerceAtLeast(0f)
+                        if (next > 0f || dragAmount > 0f) {
+                            change.consume()
+                            dragOffsetY = next
+                        }
+                    },
+                    onDragEnd = {
+                        if (dragOffsetY >= dismissThresholdPx) {
+                            onBack()
+                        }
+                        dragOffsetY = 0f
+                    },
+                    onDragCancel = {
+                        dragOffsetY = 0f
+                    },
+                )
+            },
+    ) {
         // Слой 1: полноэкранный фон с эффектами позади обложки
         if (visualizerActive) {
             VisualizerView(
@@ -148,10 +198,18 @@ fun PlayerScreen(
                 .fillMaxSize()
                 .padding(horizontal = 24.dp),
         ) {
+            Spacer(modifier = Modifier.height(8.dp))
+            Box(
+                modifier = Modifier
+                    .align(Alignment.CenterHorizontally)
+                    .size(width = 36.dp, height = 4.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(fgSecondary.copy(alpha = 0.45f)),
+            )
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 8.dp),
+                    .padding(top = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 IconButton(onClick = onBack) {
@@ -192,6 +250,10 @@ fun PlayerScreen(
                 radius = 28.dp,
                 modifier = Modifier
                     .align(Alignment.CenterHorizontally)
+                    .graphicsLayer {
+                        scaleX = coverScale
+                        scaleY = coverScale
+                    }
                     .shadow(24.dp, RoundedCornerShape(28.dp)),
             )
 
@@ -339,6 +401,8 @@ fun PlayerScreen(
         LyricsSheet(
             title = state.title,
             artist = state.artist,
+            ymId = state.ymId,
+            ymEnabled = ymEnabled,
             positionMs = state.positionMs,
             offlineOnly = offlineMode,
             onSeek = { viewModel.seekTo(it) },
@@ -352,22 +416,30 @@ fun PlayerScreen(
 private fun LyricsSheet(
     title: String,
     artist: String,
+    ymId: String?,
+    ymEnabled: Boolean,
     positionMs: Long,
     offlineOnly: Boolean,
     onSeek: (Long) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val app = LocalContext.current.applicationContext as BloodPlayerApplication
-    var loading by remember(title, artist) { mutableStateOf(true) }
-    var result by remember(title, artist) { mutableStateOf<LyricsResult?>(null) }
+    var loading by remember(title, artist, ymId) { mutableStateOf(true) }
+    var result by remember(title, artist, ymId) { mutableStateOf<LyricsResult?>(null) }
 
     // Загрузка выполняется ТОЛЬКО при открытии панели текста (инвариант)
-    LaunchedEffect(title, artist, offlineOnly) {
+    LaunchedEffect(title, artist, ymId, ymEnabled, offlineOnly) {
         loading = true
+        val ymProvider: (suspend () -> String?)? = if (ymEnabled && !offlineOnly && !ymId.isNullOrBlank()) {
+            { app.container.yandexMusicApi.fetchTrackLyrics(ymId) }
+        } else {
+            null
+        }
         result = app.container.lyricsClient.fetchLyrics(
             rawTitle = title,
             rawArtist = artist,
             offlineOnly = offlineOnly,
+            ymLyricsProvider = ymProvider,
         )
         loading = false
     }

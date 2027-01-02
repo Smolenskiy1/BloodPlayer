@@ -50,11 +50,16 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
     val ymEnabled: StateFlow<Boolean> = container.settingsRepository.ymEnabled
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
 
+    val offlineIds: StateFlow<Set<String>> = container.offlineManager.offlineIds
+    val downloadingIds: StateFlow<Set<String>> = container.offlineManager.downloadingIds
+
     val songs: StateFlow<List<Song>> = combine(
         container.songRepository.songs,
         container.settingsRepository.ymEnabled,
-    ) { list, enabled ->
-        if (enabled) list else list.filterNot { it.isYandex() }
+        offlineIds,
+    ) { list, enabled, offIds ->
+        if (enabled) list
+        else list.filter { !it.isYandex() || (!it.ymId.isNullOrBlank() && it.ymId in offIds) }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val playlists: StateFlow<List<Playlist>> = combine(
@@ -64,8 +69,6 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
         if (enabled) list else list.filterNot { it.id.startsWith("ym:") }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    val offlineIds: StateFlow<Set<String>> = container.offlineManager.offlineIds
-    val downloadingIds: StateFlow<Set<String>> = container.offlineManager.downloadingIds
     val offlineMode: StateFlow<Boolean> = container.settingsRepository.offlineMode
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
 
@@ -87,7 +90,7 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
         combine(playlists, _filter) { list, f ->
             when (f) {
                 LibraryFilter.HIDDEN -> list.filter { it.isHidden }
-                else -> list.filter { !it.isHidden }
+                else -> list.filter { !it.isHidden }.sortedByDescending { it.isPinned }
             }
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
@@ -236,6 +239,12 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
     fun setPlaylistHidden(id: String, hidden: Boolean) {
         viewModelScope.launch {
             container.playlistRepository.setHidden(id, hidden)
+        }
+    }
+
+    fun setPlaylistPinned(id: String, pinned: Boolean) {
+        viewModelScope.launch {
+            container.playlistRepository.setPinned(id, pinned)
         }
     }
 

@@ -49,19 +49,24 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
     private val container = (app as BloodPlayerApplication).container
 
     private val ymEnabled = container.settingsRepository.ymEnabled
+    private val offlineIds = container.offlineManager.offlineIds
 
     val recent: StateFlow<List<Song>> = combine(
         container.recentRepository.recent,
         ymEnabled,
-    ) { list, enabled ->
-        if (enabled) list else list.filterNot { it.isYandex() }
+        offlineIds,
+    ) { list, enabled, offIds ->
+        if (enabled) list
+        else list.filter { !it.isYandex() || (!it.ymId.isNullOrBlank() && it.ymId in offIds) }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val songs: StateFlow<List<Song>> = combine(
         container.songRepository.songs,
         ymEnabled,
-    ) { list, enabled ->
-        if (enabled) list else list.filterNot { it.isYandex() }
+        offlineIds,
+    ) { list, enabled, offIds ->
+        if (enabled) list
+        else list.filter { !it.isYandex() || (!it.ymId.isNullOrBlank() && it.ymId in offIds) }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val songsById: StateFlow<Map<String, Song>> = songs.map { list ->

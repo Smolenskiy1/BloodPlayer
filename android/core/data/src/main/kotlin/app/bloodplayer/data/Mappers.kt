@@ -42,6 +42,7 @@ fun PlaylistEntity.toDomain(songIds: List<String>): Playlist = Playlist(
     id = id,
     name = name,
     isHidden = isHidden,
+    isPinned = isPinned,
     createdAt = createdAt,
     songIds = songIds,
     coverRef = coverRef,

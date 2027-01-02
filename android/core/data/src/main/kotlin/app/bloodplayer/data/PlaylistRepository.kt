@@ -48,6 +48,10 @@ class PlaylistRepository(
         playlistDao.setHidden(id, hidden)
     }
 
+    suspend fun setPinned(id: String, pinned: Boolean) {
+        playlistDao.setPinned(id, pinned)
+    }
+
     suspend fun addSong(playlistId: String, songId: String) {
         val position = playlistSongDao.nextPosition(playlistId)
         playlistSongDao.insert(PlaylistSongEntity(playlistId, songId, position))
@@ -70,6 +74,7 @@ class PlaylistRepository(
     ) {
         val existing = playlistDao.byId(id)
         val keepHidden = existing?.isHidden ?: hidden
+        val keepPinned = existing?.isPinned ?: false
         val createdAt = existing?.createdAt ?: System.currentTimeMillis()
         val keepCover = coverRef ?: existing?.coverRef
         playlistDao.insert(
@@ -77,6 +82,7 @@ class PlaylistRepository(
                 id = id,
                 name = name,
                 isHidden = keepHidden,
+                isPinned = keepPinned,
                 createdAt = createdAt,
                 coverRef = keepCover,
             )

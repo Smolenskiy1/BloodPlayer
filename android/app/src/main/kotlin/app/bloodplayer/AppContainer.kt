@@ -54,20 +54,16 @@ class AppContainer(context: Context) {
         settingsRepository = settingsRepository,
     )
 
-    /** Резолвер URL для воспроизведения: сначала локальный офлайн-файл, иначе стрим ЯМ. */
+    /** Резолвер URL для воспроизведения: скачанный офлайн-файл играет всегда, онлайн-стрим — только при включённом модуле ЯМ. */
     val ymPlaybackUrlResolver: suspend (Song) -> String? = { song ->
-        if (!settingsRepository.ymEnabled.first()) {
+        val ymId = song.ymId
+        val local = if (!ymId.isNullOrBlank()) offlineManager.localFileFor(ymId) else null
+        if (local != null) {
+            Uri.fromFile(local).toString()
+        } else if (!settingsRepository.ymEnabled.first() || settingsRepository.offlineMode.first()) {
             null
         } else {
-            val ymId = song.ymId
-            val local = if (!ymId.isNullOrBlank()) offlineManager.localFileFor(ymId) else null
-            if (local != null) {
-                Uri.fromFile(local).toString()
-            } else if (settingsRepository.offlineMode.first()) {
-                null
-            } else {
-                ymRepository.resolveStreamUrl(song)
-            }
+            ymRepository.resolveStreamUrl(song)
         }
     }
 }

@@ -43,16 +43,16 @@ class PlaylistDetailViewModel(
 
     val songs: StateFlow<List<Song>> =
         if (isOfflinePlaylist) {
-            combine(container.songRepository.songs, offlineIds, ymEnabledFlow) { all, ids, ymOn ->
-                if (!ymOn) emptyList()
-                else all.filter { !it.ymId.isNullOrBlank() && ids.contains(it.ymId) }
+            combine(container.songRepository.songs, offlineIds) { all, ids ->
+                all.filter { !it.ymId.isNullOrBlank() && ids.contains(it.ymId) }
             }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
         } else {
-            combine(container.songRepository.songs, playlist, ymEnabledFlow) { all, pl, ymOn ->
+            combine(container.songRepository.songs, playlist, ymEnabledFlow, offlineIds) { all, pl, ymOn, offIds ->
                 val ids = pl?.songIds ?: emptyList()
                 val byId = all.associateBy { it.id }
                 val items = ids.mapNotNull { byId[it] }
-                if (ymOn) items else items.filterNot { it.isYandex() }
+                if (ymOn) items
+                else items.filter { !it.isYandex() || (!it.ymId.isNullOrBlank() && it.ymId in offIds) }
             }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
         }
 
@@ -66,6 +66,10 @@ class PlaylistDetailViewModel(
 
     fun setHidden(hidden: Boolean) {
         viewModelScope.launch { container.playlistRepository.setHidden(playlistId, hidden) }
+    }
+
+    fun setPinned(pinned: Boolean) {
+        viewModelScope.launch { container.playlistRepository.setPinned(playlistId, pinned) }
     }
 
     fun removeSong(songId: String) {

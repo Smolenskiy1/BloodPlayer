@@ -37,6 +37,7 @@ data class PlayerUiState(
     val errorMessage: String? = null,
     val isExplicit: Boolean = false,
     val isLossless: Boolean = false,
+    val ymId: String? = null,
 )
 
 /**
@@ -70,10 +71,15 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
             container.settingsRepository.ymEnabled.collect { enabled ->
                 if (!enabled) {
                     val c = controller
-                    if (c?.currentMediaItem?.mediaId?.startsWith("ym:") == true) {
-                        c.stop()
-                        c.clearMediaItems()
-                        refresh(c)
+                    val mediaId = c?.currentMediaItem?.mediaId
+                    if (mediaId != null && mediaId.startsWith("ym:")) {
+                        val ymId = mediaId.removePrefix("ym:")
+                        val hasLocal = container.offlineManager.localFileFor(ymId) != null
+                        if (!hasLocal) {
+                            c.stop()
+                            c.clearMediaItems()
+                            refresh(c)
+                        }
                     }
                 }
             }
@@ -112,6 +118,7 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
             queueSize = c.mediaItemCount,
             isExplicit = c.currentMediaItem?.mediaMetadata?.extras?.getBoolean("isExplicit", false) ?: false,
             isLossless = c.currentMediaItem?.mediaMetadata?.extras?.getBoolean("isLossless", false) ?: false,
+            ymId = c.currentMediaItem?.mediaMetadata?.extras?.getString("ymId")?.takeIf { it.isNotBlank() },
         )
     }
 
@@ -161,14 +168,15 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
             val ymOn = container.settingsRepository.ymEnabled.first()
             val targetSong = songs.getOrNull(startIndex) ?: songs.first()
             val targetIsYm = targetSong.uri.startsWith("ym:") || !targetSong.ymId.isNullOrBlank()
-            if (!ymOn && targetIsYm) {
+            val targetOfflineAvailable = container.offlineManager.isOfflineAvailable(targetSong)
+            if (!ymOn && targetIsYm && !targetOfflineAvailable) {
                 controller?.pause()
                 _state.value = _state.value.copy(
                     errorMessage = "Модуль Яндекс Музыки отключён",
                 )
                 return@launch
             }
-            if (offlineOn && !container.offlineManager.isOfflineAvailable(targetSong)) {
+            if (offlineOn && !targetOfflineAvailable) {
                 controller?.pause()
                 _state.value = _state.value.copy(
                     errorMessage = "Трек «${targetSong.title}» недоступен в офлайн-режиме",
@@ -201,7 +209,6 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         var effectiveLossless = this.isLossless
         val resolvedUri = when {
             uri.startsWith("ym:") -> {
-                if (!ymOn) return null
                 val localFile = ymId?.takeIf { it.isNotBlank() }?.let { container.offlineManager.localFileFor(it) }
                 if (localFile != null) {
                     if (localFile.extension.lowercase() in setOf("flac", "alac", "wav", "aiff", "aif")) {
@@ -209,7 +216,7 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
                         container.songRepository.markLossless(id)
                     }
                     Uri.fromFile(localFile).toString()
-                } else if (offlineOn) {
+                } else if (!ymOn || offlineOn) {
                     return null
                 } else {
                     val url = ymResolver(this) ?: return null
@@ -233,6 +240,7 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         val extras = Bundle().apply {
             putBoolean("isExplicit", isExplicit)
             putBoolean("isLossless", effectiveLossless)
+            ymId?.let { putString("ymId", it) }
         }
         return MediaItem.Builder()
             .setMediaId(id)

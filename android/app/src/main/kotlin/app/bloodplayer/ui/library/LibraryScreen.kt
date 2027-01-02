@@ -1,5 +1,10 @@
 package app.bloodplayer.ui.library
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -30,6 +35,7 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
@@ -249,35 +255,32 @@ fun LibraryScreen(
                 }
             }
 
-            when (filter) {
-                LibraryFilter.ALL -> SongList(
-                    songs = songs,
-                    offlineIds = offlineIds,
-                    downloadingIds = downloadingIds,
-                    offlineMode = offlineMode,
-                    onPlay = { playerViewModel.playSong(it) },
-                    onDownload = { libraryViewModel.downloadSong(it) },
-                    onRemoveOffline = { id -> libraryViewModel.removeOffline(id) },
-                    onMenu = { songMenu = it },
-                )
+            AnimatedContent(
+                targetState = filter,
+                transitionSpec = {
+                    fadeIn(tween(200)) togetherWith fadeOut(tween(140))
+                },
+                label = "libraryFilterContent",
+            ) { currentFilter ->
+                when (currentFilter) {
+                    LibraryFilter.ALL, LibraryFilter.PLAYLISTS, LibraryFilter.HIDDEN -> PlaylistList(
+                        playlists = playlists,
+                        songsById = songsById,
+                        showOfflineRow = currentFilter != LibraryFilter.HIDDEN && offlineIds.isNotEmpty(),
+                        offlineCount = offlineIds.size,
+                        onOpen = onOpenPlaylist,
+                        onMenu = { playlistMenu = it },
+                    )
 
-                LibraryFilter.PLAYLISTS, LibraryFilter.HIDDEN -> PlaylistList(
-                    playlists = playlists,
-                    songsById = songsById,
-                    showOfflineRow = ymEnabled && filter == LibraryFilter.PLAYLISTS && offlineIds.isNotEmpty(),
-                    offlineCount = offlineIds.size,
-                    onOpen = onOpenPlaylist,
-                    onMenu = { playlistMenu = it },
-                )
-
-                LibraryFilter.ALBUMS -> AlbumList(
-                    albums = albumEntries,
-                    onPlay = { onOpenAlbum(it.name, it.artist) },
-                )
-                LibraryFilter.ARTISTS -> ArtistList(
-                    artists = artistEntries,
-                    onPlay = { onOpenArtist(it.name, it.ymArtistId) },
-                )
+                    LibraryFilter.ALBUMS -> AlbumList(
+                        albums = albumEntries,
+                        onPlay = { onOpenAlbum(it.name, it.artist) },
+                    )
+                    LibraryFilter.ARTISTS -> ArtistList(
+                        artists = artistEntries,
+                        onPlay = { onOpenArtist(it.name, it.ymArtistId) },
+                    )
+                }
             }
         }
     }
@@ -345,6 +348,10 @@ fun LibraryScreen(
         PlaylistMenu(
             playlist = playlist,
             onDismiss = { playlistMenu = null },
+            onTogglePinned = {
+                libraryViewModel.setPlaylistPinned(playlist.id, !playlist.isPinned)
+                playlistMenu = null
+            },
             onRename = { renameTarget = playlist; playlistMenu = null },
             onToggleHidden = {
                 libraryViewModel.setPlaylistHidden(playlist.id, !playlist.isHidden)
@@ -624,6 +631,8 @@ private fun PlaylistList(
     onOpen: (String) -> Unit,
     onMenu: (Playlist) -> Unit,
 ) {
+    val pinned = playlists.filter { it.isPinned }
+    val regular = playlists.filterNot { it.isPinned }
     LazyColumn {
         if (showOfflineRow) {
             item(key = PlaylistRepository.OFFLINE_PLAYLIST_ID) {
@@ -665,43 +674,79 @@ private fun PlaylistList(
                 }
             }
         }
+        if (pinned.isNotEmpty()) {
+            item(key = "hdr:pinned") {
+                SearchSectionTitle("Закреплённые")
+            }
+            items(pinned, key = { "pin:${it.id}" }) { playlist ->
+                PlaylistRowItem(playlist = playlist, songsById = songsById, onOpen = onOpen, onMenu = onMenu)
+            }
+            if (regular.isNotEmpty()) {
+                item(key = "hdr:all") {
+                    SearchSectionTitle("Плейлисты")
+                }
+            }
+        }
         if (playlists.isEmpty() && !showOfflineRow) {
             item { EmptyHint("Плейлистов пока нет") }
         }
-        items(playlists, key = { it.id }) { playlist ->
-            val firstSong = playlist.songIds.firstNotNullOfOrNull { songsById[it] }
+        items(regular, key = { it.id }) { playlist ->
+            PlaylistRowItem(playlist = playlist, songsById = songsById, onOpen = onOpen, onMenu = onMenu)
+        }
+    }
+}
+
+@Composable
+private fun PlaylistRowItem(
+    playlist: Playlist,
+    songsById: Map<String, Song>,
+    onOpen: (String) -> Unit,
+    onMenu: (Playlist) -> Unit,
+) {
+    val firstSong = playlist.songIds.firstNotNullOfOrNull { songsById[it] }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onOpen(playlist.id) }
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        CoverImage(
+            coverRef = playlist.coverRef ?: firstSong?.coverRef,
+            ymId = firstSong?.ymId,
+            seed = playlist.name,
+            size = 48.dp,
+            radius = 8.dp,
+        )
+        Spacer(modifier = Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { onOpen(playlist.id) }
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
             ) {
-                CoverImage(
-                    coverRef = playlist.coverRef ?: firstSong?.coverRef,
-                    ymId = firstSong?.ymId,
-                    seed = playlist.name,
-                    size = 48.dp,
-                    radius = 8.dp,
+                if (playlist.isPinned) {
+                    Icon(
+                        imageVector = Icons.Filled.PushPin,
+                        contentDescription = "Закреплён",
+                        tint = BloodPalette.Bright,
+                        modifier = Modifier.size(14.dp),
+                    )
+                }
+                Text(
+                    text = playlist.name,
+                    style = MaterialTheme.typography.bodyLarge,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
-                Spacer(modifier = Modifier.width(12.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = playlist.name,
-                        style = MaterialTheme.typography.bodyLarge,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        text = "${playlist.songIds.size} треков",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                IconButton(onClick = { onMenu(playlist) }) {
-                    Icon(Icons.Filled.MoreVert, contentDescription = "Действия")
-                }
             }
+            Text(
+                text = "${playlist.songIds.size} треков",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        IconButton(onClick = { onMenu(playlist) }) {
+            Icon(Icons.Filled.MoreVert, contentDescription = "Действия")
         }
     }
 }
@@ -976,11 +1021,16 @@ private fun SongMenuDialog(
 private fun PlaylistMenu(
     playlist: Playlist,
     onDismiss: () -> Unit,
+    onTogglePinned: () -> Unit,
     onRename: () -> Unit,
     onToggleHidden: () -> Unit,
     onDelete: () -> Unit,
 ) {
     DropdownMenu(expanded = true, onDismissRequest = onDismiss) {
+        DropdownMenuItem(
+            text = { Text(if (playlist.isPinned) "Открепить" else "Закрепить") },
+            onClick = onTogglePinned,
+        )
         DropdownMenuItem(text = { Text("Переименовать") }, onClick = onRename)
         DropdownMenuItem(
             text = { Text(if (playlist.isHidden) "Убрать из скрытых" else "Добавить в скрытые") },

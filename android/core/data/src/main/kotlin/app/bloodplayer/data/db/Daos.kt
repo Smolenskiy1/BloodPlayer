@@ -50,6 +50,9 @@ interface PlaylistDao {
     @Query("UPDATE playlists SET isHidden = :hidden WHERE id = :id")
     suspend fun setHidden(id: String, hidden: Boolean)
 
+    @Query("UPDATE playlists SET isPinned = :pinned WHERE id = :id")
+    suspend fun setPinned(id: String, pinned: Boolean)
+
     @Query("DELETE FROM playlists WHERE id = :id")
     suspend fun delete(id: String)
 }
